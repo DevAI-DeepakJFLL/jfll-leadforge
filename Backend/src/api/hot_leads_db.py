@@ -6,11 +6,13 @@ and shared across all coordinators without relying on browser local storage.
 """
 
 import logging
+import os
 import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from src.api.config import settings
 from src.api.lead_tracker_db import _DB_LOCK, get_db_connection
 
 logger = logging.getLogger(__name__)
@@ -24,6 +26,16 @@ def init_hot_leads_db(db_path: Path | str | None = None) -> None:
             init_dsql_schema()
     except Exception as err:
         logger.warning("Could not auto-initialize DSQL schema for hot leads: %s", err)
+
+    # In AWS Lambda environment without active DSQL, restore SQLite database from S3 if missing
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
+        try:
+            from src.api.lead_tracker_db import get_storage_path, restore_db_from_s3
+            target_path = Path(db_path) if db_path and db_path != ":memory:" else get_storage_path()
+            if not target_path.exists():
+                restore_db_from_s3(target_path)
+        except Exception as err:
+            logger.debug("Hot Leads: S3 restore check skipped: %s", err)
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -53,6 +65,38 @@ def init_hot_leads_db(db_path: Path | str | None = None) -> None:
 def get_all_hot_lead_contacts(db_path: Path | str | None = None) -> dict[int, dict[str, Any]]:
     """Returns all hot lead contact overrides indexed by sr_no."""
     init_hot_leads_db(db_path)
+
+    # 1. When running in production/runtime (db_path is None or standard storage), query Aurora DSQL first
+    if db_path is None:
+        try:
+            from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
+
+            if is_dsql_enabled():
+                sql = """
+                    SELECT sr_no, customer_name, gstin, phone, contact_person, email, notes, updated_at, updated_by
+                    FROM hot_lead_contacts
+                """
+                rows = execute_dsql_query(sql, fetch_all=True)
+                if rows:
+                    results: dict[int, dict[str, Any]] = {}
+                    for row in rows:
+                        sr = int(row["sr_no"])
+                        results[sr] = {
+                            "sr_no": sr,
+                            "customer_name": row.get("customer_name"),
+                            "gstin": row.get("gstin"),
+                            "phone": row.get("phone"),
+                            "contact_person": row.get("contact_person"),
+                            "email": row.get("email"),
+                            "notes": row.get("notes"),
+                            "updated_at": str(row.get("updated_at") or ""),
+                            "updated_by": row.get("updated_by"),
+                        }
+                    return results
+        except Exception as err:
+            logger.warning("Hot Leads: Failed to query contacts from Aurora DSQL: %s; falling back to SQLite.", err)
+
+    # 2. SQLite local database (or test isolation when custom db_path is provided)
     with _DB_LOCK:
         conn = get_db_connection(db_path)
         try:
@@ -62,8 +106,9 @@ def get_all_hot_lead_contacts(db_path: Path | str | None = None) -> dict[int, di
             """)
             results: dict[int, dict[str, Any]] = {}
             for row in cursor.fetchall():
-                results[row["sr_no"]] = {
-                    "sr_no": row["sr_no"],
+                sr = int(row["sr_no"])
+                results[sr] = {
+                    "sr_no": sr,
                     "customer_name": row["customer_name"],
                     "gstin": row["gstin"],
                     "phone": row["phone"],
@@ -81,6 +126,36 @@ def get_all_hot_lead_contacts(db_path: Path | str | None = None) -> dict[int, di
 def get_hot_lead_contact(sr_no: int, db_path: Path | str | None = None) -> dict[str, Any] | None:
     """Returns contact details for a specific hot lead by sr_no."""
     init_hot_leads_db(db_path)
+
+    # 1. When running in production/runtime (db_path is None), query Aurora DSQL first
+    if db_path is None:
+        try:
+            from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
+
+            if is_dsql_enabled():
+                sql = """
+                    SELECT sr_no, customer_name, gstin, phone, contact_person, email, notes, updated_at, updated_by
+                    FROM hot_lead_contacts
+                    WHERE sr_no = ?
+                """
+                rows = execute_dsql_query(sql, (sr_no,), fetch_all=False)
+                if rows:
+                    row = rows[0]
+                    return {
+                        "sr_no": int(row["sr_no"]),
+                        "customer_name": row.get("customer_name"),
+                        "gstin": row.get("gstin"),
+                        "phone": row.get("phone"),
+                        "contact_person": row.get("contact_person"),
+                        "email": row.get("email"),
+                        "notes": row.get("notes"),
+                        "updated_at": str(row.get("updated_at") or ""),
+                        "updated_by": row.get("updated_by"),
+                    }
+        except Exception as err:
+            logger.warning("Hot Leads: Failed to query contact %d from Aurora DSQL: %s; falling back to SQLite.", sr_no, err)
+
+    # 2. SQLite local database
     with _DB_LOCK:
         conn = get_db_connection(db_path)
         try:
@@ -96,7 +171,7 @@ def get_hot_lead_contact(sr_no: int, db_path: Path | str | None = None) -> dict[
             if not row:
                 return None
             return {
-                "sr_no": row["sr_no"],
+                "sr_no": int(row["sr_no"]),
                 "customer_name": row["customer_name"],
                 "gstin": row["gstin"],
                 "phone": row["phone"],
@@ -186,76 +261,47 @@ def upsert_hot_lead_contact(
     clean_notes = notes.strip() if notes is not None else None
     effective_updater = (updated_by or "").strip() or "Sales Coordinator"
 
+    # Check existing contact across Aurora DSQL (if active) and SQLite so partial edits preserve unmentioned fields
+    existing = get_hot_lead_contact(sr_no, db_path=db_path)
+
+    final_customer = customer_name or (existing.get("customer_name") if existing else None)
+    final_gstin = gstin or (existing.get("gstin") if existing else None)
+    final_phone = clean_phone if phone is not None else (existing.get("phone") if existing else None)
+    final_person = clean_person if contact_person is not None else (existing.get("contact_person") if existing else None)
+    final_email = clean_email if email is not None else (existing.get("email") if existing else None)
+    final_notes = clean_notes if notes is not None else (existing.get("notes") if existing else None)
+
     with _DB_LOCK:
         conn = get_db_connection(db_path)
         try:
             with conn:
-                # Check existing
-                cursor = conn.execute(
-                    "SELECT sr_no, customer_name, gstin, phone, contact_person, email, notes FROM hot_lead_contacts WHERE sr_no = ?",
-                    (sr_no,),
+                conn.execute(
+                    """
+                    INSERT INTO hot_lead_contacts (
+                        sr_no, customer_name, gstin, phone, contact_person, email, notes, updated_at, updated_by
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(sr_no) DO UPDATE SET
+                        customer_name = excluded.customer_name,
+                        gstin = excluded.gstin,
+                        phone = excluded.phone,
+                        contact_person = excluded.contact_person,
+                        email = excluded.email,
+                        notes = excluded.notes,
+                        updated_at = excluded.updated_at,
+                        updated_by = excluded.updated_by
+                    """,
+                    (
+                        sr_no,
+                        final_customer,
+                        final_gstin,
+                        final_phone,
+                        final_person,
+                        final_email,
+                        final_notes,
+                        now_iso,
+                        effective_updater,
+                    ),
                 )
-                existing = cursor.fetchone()
-
-                if existing:
-                    final_customer = customer_name or existing["customer_name"]
-                    final_gstin = gstin or existing["gstin"]
-                    final_phone = clean_phone if phone is not None else existing["phone"]
-                    final_person = clean_person if contact_person is not None else existing["contact_person"]
-                    final_email = clean_email if email is not None else existing["email"]
-                    final_notes = clean_notes if notes is not None else existing["notes"]
-
-                    conn.execute(
-                        """
-                        UPDATE hot_lead_contacts
-                        SET customer_name = ?,
-                            gstin = ?,
-                            phone = ?,
-                            contact_person = ?,
-                            email = ?,
-                            notes = ?,
-                            updated_at = ?,
-                            updated_by = ?
-                        WHERE sr_no = ?
-                        """,
-                        (
-                            final_customer,
-                            final_gstin,
-                            final_phone,
-                            final_person,
-                            final_email,
-                            final_notes,
-                            now_iso,
-                            effective_updater,
-                            sr_no,
-                        ),
-                    )
-                else:
-                    final_customer = customer_name
-                    final_gstin = gstin
-                    final_phone = clean_phone
-                    final_person = clean_person
-                    final_email = clean_email
-                    final_notes = clean_notes
-
-                    conn.execute(
-                        """
-                        INSERT INTO hot_lead_contacts (
-                            sr_no, customer_name, gstin, phone, contact_person, email, notes, updated_at, updated_by
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            sr_no,
-                            final_customer,
-                            final_gstin,
-                            final_phone,
-                            final_person,
-                            final_email,
-                            final_notes,
-                            now_iso,
-                            effective_updater,
-                        ),
-                    )
 
             res = {
                 "sr_no": sr_no,
@@ -279,6 +325,12 @@ def upsert_hot_lead_contact(
                 updated_at=now_iso,
                 updated_by=effective_updater,
             )
+            if os.getenv("AWS_LAMBDA_FUNCTION_NAME") and (db_path is None or db_path != ":memory:"):
+                try:
+                    from src.api.lead_tracker_db import backup_db_to_s3, get_storage_path
+                    backup_db_to_s3(Path(db_path) if db_path else get_storage_path())
+                except Exception as err:
+                    logger.warning("Hot Leads: Failed to trigger S3 backup: %s", err)
             return res
         finally:
             conn.close()

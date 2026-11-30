@@ -30,6 +30,7 @@ import {
   SESSION_SUPERSEDED_EVENT,
   SESSION_REVOKED_EVENT,
   isOfflineSession,
+  AUTH_STORAGE_KEY,
 } from '@/services/authService';
 import { useLeadsFilter } from '@/hooks/useLeadsFilter';
 import { LeadsResponse, Lead, FilterParams } from '@/types/lead';
@@ -1608,7 +1609,7 @@ export const App: React.FC = () => {
   const [session, setSession] = useState<UserSession | null>(getStoredSession);
   const [isSessionSuperseded, setIsSessionSuperseded] = useState(false);
 
-  // Listen for session superseded or revoked events (e.g. from background heartbeats or API 401s)
+  // Listen for session superseded/revoked events and cross-tab storage changes
   useEffect(() => {
     const handleSuperseded = () => {
       clearStoredSession();
@@ -1621,19 +1622,39 @@ export const App: React.FC = () => {
       setSession(null);
     };
 
+    const handleStorageChange = (e: StorageEvent) => {
+      if (e.key === AUTH_STORAGE_KEY) {
+        if (e.newValue) {
+          try {
+            setSession(JSON.parse(e.newValue));
+            setIsSessionSuperseded(false);
+          } catch {
+            setSession(null);
+          }
+        } else {
+          setSession(null);
+        }
+      }
+    };
+
     window.addEventListener(SESSION_SUPERSEDED_EVENT, handleSuperseded);
     window.addEventListener(SESSION_REVOKED_EVENT, handleRevoked);
+    window.addEventListener('storage', handleStorageChange);
     return () => {
       window.removeEventListener(SESSION_SUPERSEDED_EVENT, handleSuperseded);
       window.removeEventListener(SESSION_REVOKED_EVENT, handleRevoked);
+      window.removeEventListener('storage', handleStorageChange);
     };
   }, []);
 
-  // Periodic heartbeat every 20 seconds to guarantee single-device session integrity
+  // Periodic heartbeat every 60 seconds to ensure single-device session integrity
   useEffect(() => {
     if (!session?.token || isOfflineSession(session)) return;
 
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return; // Skip background polling when tab is hidden
+      }
       const res = await checkSessionHeartbeat(session.token);
       if (res.superseded) {
         clearStoredSession();
@@ -1643,7 +1664,7 @@ export const App: React.FC = () => {
         clearStoredSession();
         setSession(null);
       }
-    }, 20000);
+    }, 60000);
 
     return () => clearInterval(interval);
   }, [session]);

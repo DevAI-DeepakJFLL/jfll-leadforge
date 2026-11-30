@@ -19,6 +19,7 @@ import {
   Plus,
   Loader2,
   Database,
+  AlertCircle,
 } from 'lucide-react';
 import { HotLead, HotLeadContactUpdatePayload } from '@/types/hotLeads';
 import { formatInrCurrency, hasHotLeadContact, updateHotLeadContact } from '@/services/hotLeadsService';
@@ -56,11 +57,13 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
   const [editEmail, setEditEmail] = useState<string>('');
   const [isSavingContact, setIsSavingContact] = useState<boolean>(false);
   const [saveSuccess, setSaveSuccess] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     setActiveLead(lead);
     setIsEditingContact(false);
     setSaveSuccess(false);
+    setSaveError(null);
     if (lead) {
       setEditPhone(lead.phone && lead.phone !== '-' ? lead.phone : '');
       setEditPerson(lead.contactPerson && lead.contactPerson !== '-' ? lead.contactPerson : '');
@@ -71,6 +74,7 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
   const handleSaveContact = async () => {
     if (!activeLead || isSavingContact) return;
     setIsSavingContact(true);
+    setSaveError(null);
     try {
       const payload: HotLeadContactUpdatePayload = {
         phone: editPhone.trim(),
@@ -90,8 +94,9 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
       setSaveSuccess(true);
       onLeadUpdated?.(updated);
       setTimeout(() => setSaveSuccess(false), 3000);
-    } catch {
-      // Revert/error
+    } catch (err: any) {
+      console.error('Failed to update contact:', err);
+      setSaveError(err?.message || 'Failed to save contact details. Please try again.');
     } finally {
       setIsSavingContact(false);
     }
@@ -281,9 +286,18 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
                     Saved to database
                   </span>
                 )}
+                {saveError && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200 animate-fade-in" title={saveError}>
+                    <AlertCircle className="w-3 h-3" />
+                    Save failed
+                  </span>
+                )}
                 <button
                   type="button"
-                  onClick={() => setIsEditingContact(!isEditingContact)}
+                  onClick={() => {
+                    setIsEditingContact(!isEditingContact);
+                    setSaveError(null);
+                  }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
                   title="Edit contact details (persists directly to database)"
                 >
@@ -299,6 +313,12 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
                   <Database className="w-3.5 h-3.5 text-blue-600" />
                   <span>Update Contact Details (Persisted to Database)</span>
                 </div>
+                {saveError && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-rose-600 mt-0.5" />
+                    <span className="leading-snug">{saveError}</span>
+                  </div>
+                )}
                 <div className="space-y-2.5">
                   <div>
                     <label className="text-[11px] font-medium text-slate-600 block mb-1">

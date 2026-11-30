@@ -301,11 +301,11 @@ def execute_dsql_query(
     if is_sqlite:
         cur = conn.execute(sql, params)
         if cur.description is not None:
-            rows = (
-                cur.fetchall()
-                if fetch_all
-                else ([cur.fetchone()] if cur.fetchone() else [])
-            )
+            if fetch_all:
+                rows = cur.fetchall()
+            else:
+                one = cur.fetchone()
+                rows = [one] if one is not None else []
             return [dict(r) for r in rows if r is not None]
         conn.commit()
         return []
@@ -316,11 +316,11 @@ def execute_dsql_query(
             cur.execute(pg_sql, params)
             if cur.description is not None:
                 colnames = [desc[0] for desc in cur.description]
-                rows = (
-                    cur.fetchall()
-                    if fetch_all
-                    else ([cur.fetchone()] if cur.fetchone() else [])
-                )
+                if fetch_all:
+                    rows = cur.fetchall()
+                else:
+                    one = cur.fetchone()
+                    rows = [one] if one is not None else []
                 result = []
                 for r in rows:
                     if r is None:

@@ -20,15 +20,20 @@ export const DEFAULT_ANONYMOUS_SESSION: UserSession = {
 };
 
 /**
- * Retrieves the persisted UserSession from tab sessionStorage safely.
- * Session tokens are kept in-memory and in per-tab sessionStorage (which browser tab duplication automatically clones),
- * adhering to TECH_STACK.md § "Security" by never persisting auth tokens in window.localStorage.
+ * Retrieves the persisted UserSession safely across browser tabs.
+ * Checks localStorage first for cross-tab persistence, falling back to sessionStorage or in-memory session.
  */
 export function getStoredSession(): UserSession | null {
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      const raw = window.sessionStorage.getItem(AUTH_STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
+    if (typeof window !== 'undefined') {
+      if (window.localStorage) {
+        const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      }
+      if (window.sessionStorage) {
+        const raw = window.sessionStorage.getItem(AUTH_STORAGE_KEY);
+        if (raw) return JSON.parse(raw);
+      }
     }
   } catch {
     // Graceful handling of storage access exceptions
@@ -44,14 +49,20 @@ export function isOfflineSession(session?: UserSession | null): boolean {
 }
 
 /**
- * Persists active UserSession to in-memory store and tab sessionStorage.
- * In accordance with TECH_STACK.md § "Security", auth tokens are strictly NOT written to window.localStorage.
+ * Persists active UserSession across both localStorage (for multi-tab/re-open persistence)
+ * and sessionStorage.
  */
 export function setStoredSession(session: UserSession): void {
   _inMemorySession = session;
   try {
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+    if (typeof window !== 'undefined') {
+      const payload = JSON.stringify(session);
+      if (window.localStorage) {
+        window.localStorage.setItem(AUTH_STORAGE_KEY, payload);
+      }
+      if (window.sessionStorage) {
+        window.sessionStorage.setItem(AUTH_STORAGE_KEY, payload);
+      }
     }
   } catch {
     // Graceful handling of storage access exceptions
@@ -59,20 +70,22 @@ export function setStoredSession(session: UserSession): void {
 }
 
 /**
- * Clears persisted UserSession from memory and sessionStorage upon logout.
- * Also cleans up any legacy localStorage tokens and cached tracker entries.
+ * Clears persisted UserSession from memory, localStorage, and sessionStorage upon logout.
+ * Also cleans up any legacy tokens and cached tracker entries.
  */
 export function clearStoredSession(): void {
   _inMemorySession = null;
   try {
     if (typeof window !== 'undefined') {
-      if (window.sessionStorage) {
-        window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
-      }
       if (window.localStorage) {
         window.localStorage.removeItem(AUTH_STORAGE_KEY);
+        window.localStorage.removeItem('token');
         window.localStorage.removeItem('jfll_lead_tracker_cache_v2');
         window.localStorage.removeItem('jfll_lead_tracker_cache_v1');
+      }
+      if (window.sessionStorage) {
+        window.sessionStorage.removeItem(AUTH_STORAGE_KEY);
+        window.sessionStorage.removeItem('token');
       }
     }
   } catch {

@@ -79,8 +79,9 @@ def create_token(payload: dict[str, Any], expires_in_hours: int = 24) -> tuple[s
     header = {"alg": "HS256", "typ": "JWT"}
     session_id = payload.get("session_id") or secrets.token_hex(16)
     user_email = payload.get("sub", "").strip().lower()
+    device_fp = payload.get("device_fingerprint")
     if user_email:
-        set_active_session(user_email, session_id)
+        set_active_session(user_email, session_id, device_fingerprint=device_fp)
 
     full_payload = {
         **payload,

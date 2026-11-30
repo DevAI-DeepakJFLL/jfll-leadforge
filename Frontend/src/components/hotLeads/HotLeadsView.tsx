@@ -207,7 +207,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
       }
 
       setEditingCell(null);
-    } catch {
+    } catch (err) {
+      console.error('Failed to update hot lead contact inline:', err);
       // Revert editing on failure
     } finally {
       setIsSavingCell(false);

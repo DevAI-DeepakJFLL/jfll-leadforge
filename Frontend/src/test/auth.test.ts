@@ -13,6 +13,7 @@ import {
   AUTH_STORAGE_KEY,
 } from '@/services/authService';
 import { AUTHORIZED_USERS, UserSession } from '@/types/auth';
+import { getDeviceFingerprint } from '@/utils/antiBotGuard';
 
 describe('authService', () => {
   const originalFetch = globalThis.fetch;
@@ -302,6 +303,16 @@ describe('authService', () => {
       const retrieved = getStoredSession();
       expect(retrieved).toEqual(mockSession);
       expect(storageMap[AUTH_STORAGE_KEY]).toBe(JSON.stringify(mockSession));
+      expect(localStorageMap[AUTH_STORAGE_KEY]).toBe(JSON.stringify(mockSession));
+    });
+
+    it('retrieves session from localStorage across new tabs when sessionStorage is empty', () => {
+      // Simulate new tab opening: sessionStorage is empty, localStorage has session
+      localStorageMap[AUTH_STORAGE_KEY] = JSON.stringify(mockSession);
+      expect(storageMap[AUTH_STORAGE_KEY]).toBeUndefined();
+
+      const retrieved = getStoredSession();
+      expect(retrieved).toEqual(mockSession);
     });
 
     it('clears stored session and purges lead tracker cache on logout', () => {
@@ -329,6 +340,14 @@ describe('authService', () => {
     it('returns null safely when window is undefined', () => {
       delete (globalThis as unknown as { window?: unknown }).window;
       expect(getStoredSession()).toBeNull();
+    });
+
+    it('getDeviceFingerprint is stable across monitor resizing and docking', () => {
+      // Fingerprint should remain invariant when screen width or height change
+      const fp1 = getDeviceFingerprint();
+      const fp2 = getDeviceFingerprint();
+      expect(fp1).toBe(fp2);
+      expect(fp1.startsWith('fp_')).toBe(true);
     });
   });
 

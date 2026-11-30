@@ -366,6 +366,27 @@ def test_same_device_multi_tab_session_preserved():
     assert check_session_active(payload_tab1, device_fingerprint=device_fp) is True
 
 
+def test_create_token_preserves_device_fingerprint_in_session_store():
+    """Verify bug fix: create_token passes device_fingerprint to set_active_session so device_fp is not wiped to None."""
+    from src.api.auth import check_session_active, create_token
+    from src.api.session_store import clear_all_sessions
+
+    clear_all_sessions()
+    email = "deepak@jfll.com"
+    device_fp = "fp_macbook_pro_16"
+    sess_id = "sess_real_login_tab"
+
+    token, _ = create_token(
+        {
+            "sub": email,
+            "session_id": sess_id,
+            "device_fingerprint": device_fp,
+        }
+    )
+    payload = {"sub": email, "session_id": sess_id, "device_fingerprint": device_fp}
+    assert check_session_active(payload, device_fingerprint=device_fp) is True
+
+
 def test_different_device_displaces_previous_device_sessions():
     """Verify that a login from a genuinely different device displaces prior device sessions."""
     from src.api.auth import check_session_active

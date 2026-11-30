@@ -325,4 +325,59 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(drawerHtml).toContain('Edit Contacts');
     expect(drawerHtml).toContain('Edit contact details (persists directly to database)');
   });
+
+  it('updateHotLeadContact throws descriptive error on API failure instead of silently failing', async () => {
+    const { updateHotLeadContact } = await import('@/services/hotLeadsService');
+    const originalFetch = globalThis.fetch;
+
+    try {
+      globalThis.fetch = async () =>
+        new Response('Internal Server Error', {
+          status: 500,
+          headers: { 'Content-Type': 'text/plain' },
+        });
+
+      await expect(
+        updateHotLeadContact(1, { phone: '+91 99999 88888' })
+      ).rejects.toThrow('Failed to update hot lead contact (HTTP 500)');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it('updateHotLeadContact updates in-memory record and dispatches update event on success', async () => {
+    const { updateHotLeadContact } = await import('@/services/hotLeadsService');
+    const originalFetch = globalThis.fetch;
+
+    try {
+      const mockResponse = {
+        success: true,
+        sr_no: 1,
+        phone: '+91 98765 00000',
+        contact_person: 'Updated Person',
+        email: 'person@test.com',
+        notes: 'Test note',
+        updated_at: '2026-11-30T10:00:00Z',
+        updated_by: 'Deepak Naidu',
+        message: 'Saved',
+      };
+
+      globalThis.fetch = async () =>
+        new Response(JSON.stringify(mockResponse), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+
+      const res = await updateHotLeadContact(1, {
+        phone: '+91 98765 00000',
+        contactPerson: 'Updated Person',
+        email: 'person@test.com',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.phone).toBe('+91 98765 00000');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

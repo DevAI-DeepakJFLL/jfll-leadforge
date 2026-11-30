@@ -293,4 +293,177 @@ def test_hot_leads_contact_inline_update_and_persistence():
     assert res_404.status_code == 404
 
 
+def test_hot_leads_partial_update_preserves_other_fields():
+    """Verify that updating a single field does not overwrite previously saved fields."""
+    target_sr_no = 1
+
+    # Step 1: Set phone, contact_person, and email
+    res1 = client.patch(
+        f"/api/v1/hot-leads/{target_sr_no}/contact",
+        json={
+            "phone": "+91 99999 11111",
+            "contact_person": "Jane Doe",
+            "email": "jane@example.com",
+            "notes": "Initial contact notes",
+        },
+    )
+    assert res1.status_code == 200
+    d1 = res1.json()
+    assert d1["phone"] == "+91 99999 11111"
+    assert d1["contact_person"] == "Jane Doe"
+    assert d1["email"] == "jane@example.com"
+
+    # Step 2: Partial update - change ONLY phone
+    res2 = client.patch(
+        f"/api/v1/hot-leads/{target_sr_no}/contact",
+        json={"phone": "+91 99999 22222"},
+    )
+    assert res2.status_code == 200
+    d2 = res2.json()
+    assert d2["phone"] == "+91 99999 22222"
+    assert d2["contact_person"] == "Jane Doe", "contact_person should be preserved"
+    assert d2["email"] == "jane@example.com", "email should be preserved"
+    assert d2["notes"] == "Initial contact notes", "notes should be preserved"
+
+    # Step 3: Partial update - change ONLY contact_person
+    res3 = client.patch(
+        f"/api/v1/hot-leads/{target_sr_no}/contact",
+        json={"contact_person": "Jane Smith"},
+    )
+    assert res3.status_code == 200
+    d3 = res3.json()
+    assert d3["phone"] == "+91 99999 22222", "phone should remain preserved"
+    assert d3["contact_person"] == "Jane Smith"
+    assert d3["email"] == "jane@example.com", "email should remain preserved"
+
+
+def test_hot_leads_user_attribution_with_auth_token_and_fingerprint():
+    """Verify that authenticated requests record user identity and pass fingerprint checks."""
+    from src.api.auth import create_token
+    from src.api.session_store import clear_all_sessions
+
+    clear_all_sessions()
+    email = "deepak@jfll.com"
+    name = "Deepak Naidu"
+    device_fp = "fp_macbook_edge_test"
+    sess_id = "sess_hot_leads_attribution"
+
+    token, _ = create_token(
+        {
+            "sub": email,
+            "name": name,
+            "email": email,
+            "role": "Tech Lead",
+            "session_id": sess_id,
+            "device_fingerprint": device_fp,
+        }
+    )
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "X-Device-Fingerprint": device_fp,
+    }
+
+    target_sr_no = 2
+    res = client.patch(
+        f"/api/v1/hot-leads/{target_sr_no}/contact",
+        json={
+            "phone": "+91 98200 12345",
+            "contact_person": "Deepak Contact",
+            "email": "contact@deepak.com",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["updated_by"] == name
+
+    # Verify attribution reflected in contact GET
+    res_get = client.get(f"/api/v1/hot-leads/{target_sr_no}/contact", headers=headers)
+    assert res_get.status_code == 200
+    assert res_get.json()["updated_by"] == name
+
+
+def test_execute_dsql_query_single_row_fetch_bug_fixed():
+    """Verify bug fix: execute_dsql_query with fetch_all=False returns the single row cleanly."""
+    from src.api.dsql_client import execute_dsql_query
+    from src.api.hot_leads_db import init_hot_leads_db
+
+    init_hot_leads_db()
+    # Insert a test contact into SQLite
+    execute_dsql_query(
+        """
+        INSERT INTO hot_lead_contacts (sr_no, customer_name, phone, updated_at, updated_by)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(sr_no) DO UPDATE SET phone = excluded.phone
+        """,
+        (999, "Test Co", "+91 12345 67890", "2026-11-30T10:00:00Z", "Tester"),
+    )
+
+    # fetch_all=False must return exactly 1 row (previously returned [] due to double cur.fetchone())
+    rows = execute_dsql_query(
+        "SELECT sr_no, customer_name, phone FROM hot_lead_contacts WHERE sr_no = ?",
+        (999,),
+        fetch_all=False,
+    )
+    assert len(rows) == 1, f"Expected 1 row, got {rows}"
+    assert rows[0]["sr_no"] == 999
+    assert rows[0]["phone"] == "+91 12345 67890"
+
+
+def test_hot_leads_simulated_container_wipe_dsql_recovery(monkeypatch):
+    """Verify that on a fresh/wiped container, get_all_hot_lead_contacts reads from Aurora DSQL."""
+    from src.api import hot_leads_db
+    from src.api.hot_leads_db import get_all_hot_lead_contacts, get_hot_lead_contact
+    from src.api.lead_tracker_db import _DB_LOCK, get_db_connection
+
+    # Mock Aurora DSQL as enabled with pre-existing persistent contact records
+    dsql_records = [
+        {
+            "sr_no": 101,
+            "customer_name": "Persistent Corp",
+            "gstin": "07AAAAA0000A1Z5",
+            "phone": "+91 98888 77777",
+            "contact_person": "Persistent Person",
+            "email": "persistent@corp.com",
+            "notes": "Aurora DSQL persistent note",
+            "updated_at": "2026-11-30T10:00:00Z",
+            "updated_by": "Akash",
+        }
+    ]
+
+    monkeypatch.setattr("src.api.dsql_client.is_dsql_enabled", lambda: True)
+
+    def mock_execute_dsql(sql, params=None, fetch_all=True):
+        if "WHERE sr_no = ?" in sql:
+            sr = params[0] if params else None
+            return [r for r in dsql_records if r["sr_no"] == sr]
+        return dsql_records
+
+    monkeypatch.setattr("src.api.dsql_client.execute_dsql_query", mock_execute_dsql)
+
+    # Simulate fresh container: SQLite hot_lead_contacts is empty
+    with _DB_LOCK:
+        conn = get_db_connection()
+        try:
+            with conn:
+                conn.execute("DELETE FROM hot_lead_contacts")
+        finally:
+            conn.close()
+
+    # 1. get_all_hot_lead_contacts must return records from Aurora DSQL
+    contacts = get_all_hot_lead_contacts()
+    assert 101 in contacts
+    assert contacts[101]["customer_name"] == "Persistent Corp"
+    assert contacts[101]["phone"] == "+91 98888 77777"
+    assert contacts[101]["updated_by"] == "Akash"
+
+    # 2. get_hot_lead_contact(101) must return record from Aurora DSQL
+    contact = get_hot_lead_contact(101)
+    assert contact is not None
+    assert contact["sr_no"] == 101
+    assert contact["phone"] == "+91 98888 77777"
+
+
+
 

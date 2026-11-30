@@ -1240,12 +1240,13 @@ def list_hot_leads(
     sort_order: str | None = Query(default="desc", description="Sort order: asc or desc"),
     region: str | None = Query(default="all", description="Region filter: all, delhi, mumbai, gujarat, south, east"),
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """
     Queries the 60 high-turnover tax audit cross-referenced client accounts from Parquet via DuckDB.
     Supports multi-region filtering with Delhi NCR live dataset and pipeline regions.
     """
-    require_auth(authorization)
+    require_auth(authorization, "hot leads", x_device_fingerprint=x_device_fingerprint)
     normalized_region = (region or "all").strip().lower()
     if normalized_region not in ("all", "delhi", "del"):
         # Upcoming regional pipeline dataset with 0 records yet
@@ -1506,13 +1507,14 @@ def update_hot_lead_contact_details(
     sr_no: int,
     payload: HotLeadContactUpdatePayload,
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """
     Persists sales coordinator added/updated contact details (phone, contact person, email, notes)
-    directly to SQLite database.
+    directly to SQLite and Aurora DSQL database.
     """
-    session = require_auth(authorization)
-    updater = getattr(session, "email", None) or getattr(session, "name", None) or "Sales Coordinator"
+    session = require_auth(authorization, "hot leads", x_device_fingerprint=x_device_fingerprint)
+    updater = session.get("name") or session.get("sub") or session.get("email") or "Sales Coordinator"
 
     con = get_db_connection()
     data_source = get_data_source(con, "client_tax_cross_reference")
@@ -1548,8 +1550,9 @@ def update_hot_lead_contact_details(
 def get_hot_lead_contact_details(
     sr_no: int,
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization)
+    require_auth(authorization, "hot leads", x_device_fingerprint=x_device_fingerprint)
     contact = get_hot_lead_contact(sr_no)
     if not contact:
         raise HTTPException(status_code=404, detail=f"No custom contact found for sr_no {sr_no}")
@@ -1559,8 +1562,9 @@ def get_hot_lead_contact_details(
 @router.get("/hot-leads/contacts/all", summary="Get all custom contact overrides for hot leads")
 def list_all_hot_lead_contacts(
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization)
+    require_auth(authorization, "hot leads", x_device_fingerprint=x_device_fingerprint)
     return {"contacts": get_all_hot_lead_contacts()}
 
 

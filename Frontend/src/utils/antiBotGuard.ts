@@ -25,12 +25,14 @@ export function getDeviceFingerprint(): string {
   }
   try {
     const components: string[] = [];
-    // 1. Hardware concurrency & memory
+    // 1. Hardware concurrency & platform
     components.push(`cores:${navigator.hardwareConcurrency || 0}`);
-    components.push(`mem:${(navigator as unknown as { deviceMemory?: number }).deviceMemory || 0}`);
-    // 2. Screen & pixel ratio
+    if (navigator.platform) {
+      components.push(`plat:${navigator.platform}`);
+    }
+    // 2. Screen color depth and timezone (stable across monitor resizing/docking)
     if (window.screen) {
-      components.push(`scr:${window.screen.width}x${window.screen.height}x${window.screen.colorDepth}`);
+      components.push(`depth:${window.screen.colorDepth || 24}`);
     }
     // 3. Timezone offset
     components.push(`tz:${new Date().getTimezoneOffset()}`);
