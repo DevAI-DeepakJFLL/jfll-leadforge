@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -16,7 +17,7 @@ client = TestClient(app)
 @pytest.fixture(autouse=True)
 def clean_hot_lead_contacts():
     """Ensure test isolation by clearing hot_lead_contacts table before and after each test."""
-    from src.api.lead_tracker_db import get_db_connection, _DB_LOCK
+    from src.api.lead_tracker_db import _DB_LOCK, get_db_connection
     with _DB_LOCK:
         conn = get_db_connection()
         try:
@@ -413,7 +414,6 @@ def test_execute_dsql_query_single_row_fetch_bug_fixed():
 
 def test_hot_leads_simulated_container_wipe_dsql_recovery(monkeypatch):
     """Verify that on a fresh/wiped container, get_all_hot_lead_contacts reads from Aurora DSQL."""
-    from src.api import hot_leads_db
     from src.api.hot_leads_db import get_all_hot_lead_contacts, get_hot_lead_contact
     from src.api.lead_tracker_db import _DB_LOCK, get_db_connection
 

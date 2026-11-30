@@ -27,23 +27,23 @@ from src.api.helpers import (
     require_permission,
     resolve_target_org_ids,
 )
+from src.api.hot_leads_db import (
+    get_all_hot_lead_contacts,
+    get_hot_lead_contact,
+    upsert_hot_lead_contact,
+)
 from src.api.logger import logger
 from src.api.models import (
     ApolloAudienceCounts,
     ApolloContactsPaginatedResponse,
     ApolloPaginatedResponse,
     AudienceCounts,
-    PaginatedResponse,
+    HotLeadContactUpdatePayload,
+    HotLeadContactUpdateResponse,
     HotLeadItem,
     HotLeadsMetrics,
     HotLeadsPaginatedResponse,
-    HotLeadContactUpdatePayload,
-    HotLeadContactUpdateResponse,
-)
-from src.api.hot_leads_db import (
-    get_all_hot_lead_contacts,
-    get_hot_lead_contact,
-    upsert_hot_lead_contact,
+    PaginatedResponse,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["Leads"])

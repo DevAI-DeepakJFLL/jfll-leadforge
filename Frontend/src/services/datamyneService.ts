@@ -73,12 +73,12 @@ export async function loadFullDatamyneDataset(): Promise<DatamyneLead[]> {
   try {
     const res = await fetch('/data/datamyne_tier_segments.json');
     if (res.ok) {
-      const rawData: any[] = await res.json();
+      const rawData: Array<Partial<DatamyneLead> & Record<string, unknown>> = await res.json();
       const data: DatamyneLead[] = rawData.map((d) => ({
         ...d,
-        country: d.country || 'India',
-        _normCity: d.city ? normalizeCityString(d.city) : '',
-      }));
+        country: (d.country as string) || 'India',
+        _normCity: d.city ? normalizeCityString(d.city as string) : '',
+      } as DatamyneLead));
       cachedFullDataset = data;
       setLoadedTierDataset(data as unknown as TieredLead[]);
       logger.info('DATAMYNE', `Loaded full dataset with ${data.length} records into memory.`);

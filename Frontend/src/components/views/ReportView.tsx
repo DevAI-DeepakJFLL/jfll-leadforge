@@ -301,7 +301,10 @@ export const ReportView: React.FC<ReportViewProps> = ({
     }));
   };
 
-  const updateSection2 = (key: keyof ClientReportData['section_2_trade_lane'], val: any) => {
+  const updateSection2 = <K extends keyof ClientReportData['section_2_trade_lane']>(
+    key: K,
+    val: ClientReportData['section_2_trade_lane'][K]
+  ) => {
     setReport((prev) => ({
       ...prev,
       section_2_trade_lane: { ...prev.section_2_trade_lane, [key]: val },

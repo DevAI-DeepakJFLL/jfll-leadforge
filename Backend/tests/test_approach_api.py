@@ -433,6 +433,7 @@ def test_log_approach_auto_syncs_to_lead_tracker(tmp_path, monkeypatch):
 def test_approach_log_written_to_dsql_when_enabled(tmp_path, monkeypatch):
     """When DSQL is enabled via dsql_client, approach logs and conversions are written to prospect_approach_logs."""
     import sqlite3
+
     from src.api import dsql_client
     from src.api.dsql_schema import init_dsql_tables
 

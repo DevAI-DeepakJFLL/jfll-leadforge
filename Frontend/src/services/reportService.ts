@@ -130,7 +130,7 @@ export function normalizeReportResponse(report: any): ClientReportData {
   };
 }
 
-function str(val: any): string {
+function str(val: unknown): string {
   return typeof val === 'string' ? val : (val != null ? String(val) : '');
 }
 

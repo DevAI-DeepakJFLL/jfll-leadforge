@@ -25,6 +25,7 @@ import { HotLead, HotLeadContactUpdatePayload } from '@/types/hotLeads';
 import { formatInrCurrency, hasHotLeadContact, updateHotLeadContact } from '@/services/hotLeadsService';
 import { getTrackedLeadByCompanyOrId } from '@/services/leadTrackerService';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
+import { logger } from '@/utils/logger';
 
 interface HotLeadDetailDrawerProps {
   isOpen: boolean;
@@ -94,9 +95,10 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
       setSaveSuccess(true);
       onLeadUpdated?.(updated);
       setTimeout(() => setSaveSuccess(false), 3000);
-    } catch (err: any) {
-      console.error('Failed to update contact:', err);
-      setSaveError(err?.message || 'Failed to save contact details. Please try again.');
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : 'Failed to save contact details. Please try again.';
+      logger.error('HOT_LEADS', 'Failed to update contact', { error: String(err) });
+      setSaveError(errorMessage);
     } finally {
       setIsSavingContact(false);
     }

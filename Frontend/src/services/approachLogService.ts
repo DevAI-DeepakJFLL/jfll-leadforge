@@ -678,7 +678,7 @@ export async function logApproachActivity(
     const errJson = await res.json().catch(() => ({}));
     const detail =
       (typeof errJson?.detail === 'string' ? errJson.detail : null) ||
-      (Array.isArray(errJson?.detail) ? errJson.detail.map((e: any) => e.msg || JSON.stringify(e)).join(', ') : null) ||
+      (Array.isArray(errJson?.detail) ? errJson.detail.map((e: unknown) => (typeof e === 'object' && e && 'msg' in e ? String((e as { msg: unknown }).msg) : JSON.stringify(e))).join(', ') : null) ||
       errJson?.message ||
       res.statusText ||
       'Failed to log approach activity.';
@@ -788,7 +788,7 @@ export async function convertClientToActive(
     const errJson = await res.json().catch(() => ({}));
     const detail =
       (typeof errJson?.detail === 'string' ? errJson.detail : null) ||
-      (Array.isArray(errJson?.detail) ? errJson.detail.map((e: any) => e.msg || JSON.stringify(e)).join(', ') : null) ||
+      (Array.isArray(errJson?.detail) ? errJson.detail.map((e: unknown) => (typeof e === 'object' && e && 'msg' in e ? String((e as { msg: unknown }).msg) : JSON.stringify(e))).join(', ') : null) ||
       errJson?.message ||
       res.statusText ||
       'Failed to convert client to active.';

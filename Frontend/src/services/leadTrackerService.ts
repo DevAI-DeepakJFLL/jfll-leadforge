@@ -70,7 +70,7 @@ export async function extractResponseErrorDetail(response: Response, fallbackMes
     if (data) {
       if (typeof data.detail === 'string') return data.detail;
       if (Array.isArray(data.detail)) {
-        return data.detail.map((e: any) => e.msg || JSON.stringify(e)).join(', ');
+        return data.detail.map((e: unknown) => (typeof e === 'object' && e && 'msg' in e ? String((e as { msg: unknown }).msg) : JSON.stringify(e))).join(', ');
       }
       if (typeof data.message === 'string') return data.message;
       if (typeof data.error === 'string') return data.error;

@@ -1,6 +1,6 @@
-import os
 import time
 from unittest.mock import MagicMock, patch
+
 import pytest
 
 from src.api.config import settings
@@ -9,7 +9,6 @@ from src.api.dsql_client import (
     DSQLTokenManager,
     execute_dsql_query,
     get_connection,
-    get_connection_manager,
     get_db_connection,
     is_dsql_enabled,
     reset_connection_manager,

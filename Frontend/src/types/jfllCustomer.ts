@@ -18,7 +18,7 @@ export const JfllCustomerSchema = z.object({
   groupTotalBusiness: z.number().nullable().optional(),
   coReps: z.string().nullable().optional(),
   mergedCount: z.number().optional(),
-  mergedAliases: z.array(z.any()).nullable().optional(),
+  mergedAliases: z.array(z.record(z.string(), z.any())).nullable().optional(),
 });
 
 export type JfllCustomer = z.infer<typeof JfllCustomerSchema>;

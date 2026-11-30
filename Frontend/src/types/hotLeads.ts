@@ -133,3 +133,30 @@ export interface HotLeadsResponse {
   totalRecords: number;
   metrics: HotLeadsMetrics;
 }
+
+export interface HotLeadApiRow {
+  sr_no: number;
+  gstin: string;
+  customer_name: string;
+  taxable_turnover_inr: number;
+  jfll_crm_status: string;
+  jfll_sales_rep: string;
+  jfll_contact_person: string;
+  jfll_direct_phone: string;
+  jfll_direct_email: string;
+  datamyne_trade_activity: string;
+  apollo_matched_entity: string;
+  apollo_corporate_domain: string;
+  apollo_employees: string;
+  apollo_decision_maker: string;
+  decision_maker_title: string;
+  decision_maker_direct_email: string;
+  email_status: string;
+  linkedin_profile: string;
+  region?: string;
+  region_id?: string;
+  is_custom_contact?: boolean;
+  contact_updated_at?: string;
+  contact_updated_by?: string;
+  notes?: string;
+}

@@ -421,7 +421,7 @@ def test_migration_cli_subprocess(mock_source_environment):
         str(src_json),
     ]
 
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, check=False, capture_output=True, text=True)
     assert res.returncode == 0, f"CLI migration failed: {res.stderr}"
     assert "Migration completed successfully" in res.stdout
     assert "'leads': 2" in res.stdout

@@ -210,5 +210,5 @@ def init_dsql_tables(conn: Any) -> None:
     if hasattr(conn, "commit") and callable(conn.commit):
         try:
             conn.commit()
-        except Exception:
-            pass
+        except Exception as err:
+            logger.debug("Non-critical commit exception during schema initialization: %s", err)

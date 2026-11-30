@@ -51,11 +51,11 @@ export async function loadFullTierDataset(): Promise<TieredLead[]> {
   try {
     const res = await fetch('/data/datamyne_tier_segments.json');
     if (res.ok) {
-      const raw: any[] = await res.json();
+      const raw: Array<Partial<TieredLead> & Record<string, unknown>> = await res.json();
       const data: TieredLead[] = raw.map((d) => ({
         ...d,
-        country: d.country || 'India',
-      }));
+        country: (d.country as string) || 'India',
+      } as TieredLead));
       cachedFullTierDataset = data;
       logger.info('TIER SERVICE', `Loaded full tier dataset with ${data.length} records into memory.`);
       return data;

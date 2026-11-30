@@ -7,12 +7,10 @@ and shared across all coordinators without relying on browser local storage.
 
 import logging
 import os
-import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.api.config import settings
 from src.api.lead_tracker_db import _DB_LOCK, get_db_connection
 
 logger = logging.getLogger(__name__)

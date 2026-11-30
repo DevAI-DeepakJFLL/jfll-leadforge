@@ -9,8 +9,8 @@ from src.api.report_models import (
     TradeLaneCommodity,
 )
 from src.services.gemini_report_enricher import (
-    MAX_ENRICHMENT_CACHE_SIZE,
     _ENRICHMENT_CACHE,
+    MAX_ENRICHMENT_CACHE_SIZE,
     clear_enrichment_cache,
     enrich_report_with_gemini_search,
     get_cached_enrichment,

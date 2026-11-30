@@ -264,7 +264,7 @@ def _hot_lead_row_to_lead_dict(row: tuple, custom_override: dict[str, Any] | Non
     (
         sr_no, gstin, cust_name, turnover_inr, crm_status, sales_rep,
         jfll_contact, jfll_phone, jfll_email, trade_activity,
-        apollo_entity, apollo_domain, apollo_emps, apollo_dm,
+        apollo_entity, apollo_domain, _apollo_emps, apollo_dm,
         dm_title, dm_email, email_status, linkedin,
     ) = row
 
@@ -1188,7 +1188,7 @@ def _find_apollo_contacts(
                 """
                 rows = conn.execute(sql_direct, [org_id, limit]).fetchall()
                 for r in rows:
-                    p_name, title, email, linkedin, sen, is_log, org_phone = r
+                    p_name, title, email, linkedin, sen, is_log, _org_phone = r
                     norm_name = p_name.strip().lower()
                     if norm_name in seen_names:
                         continue
@@ -1233,7 +1233,7 @@ def _find_apollo_contacts(
                     """
                     rows = conn.execute(sql, list(org_ids[:15]) + [limit - len(contacts)]).fetchall()
                     for r in rows:
-                        p_name, title, email, linkedin, sen, is_log, org_phone = r
+                        p_name, title, email, linkedin, sen, is_log, _org_phone = r
                         norm_name = p_name.strip().lower()
                         if norm_name in seen_names:
                             continue
@@ -1513,7 +1513,6 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
     city = str(lead.get("city", "") or "").strip()
 
     parsed_phones = _parse_and_format_phones(dm_phone, city)
-    primary_manifest_phone = parsed_phones[0][0] if parsed_phones else dm_phone
 
     # Customs Manifest Channels (Row 1 and optional Row 2 when multiple numbers exist)
     if not parsed_phones:

@@ -372,7 +372,7 @@ def get_entity_approach_history(
     if not record:
         # Check Aurora DSQL prospect_approach_logs fallback if enabled
         try:
-            from src.api.dsql_client import is_dsql_enabled, get_connection
+            from src.api.dsql_client import get_connection, is_dsql_enabled
             if is_dsql_enabled():
                 conn = get_connection()
                 is_sqlite = (
@@ -681,7 +681,7 @@ def _write_approach_log_to_dsql(
     Returns True if successfully written to DSQL, False if DSQL is not enabled or on error.
     """
     try:
-        from src.api.dsql_client import is_dsql_enabled, get_connection
+        from src.api.dsql_client import get_connection, is_dsql_enabled
 
         if not is_dsql_enabled():
             return False

@@ -237,8 +237,8 @@ class DSQLConnectionManager:
         if self._conn is not None:
             try:
                 self._conn.close()
-            except Exception:
-                pass
+            except Exception as err:
+                logger.debug("Non-critical error closing DSQL connection: %s", err)
             self._conn = None
             self._conn_created_at = 0.0
 
@@ -266,13 +266,11 @@ _default_manager = DSQLConnectionManager()
 
 def get_connection_manager() -> DSQLConnectionManager:
     """Returns the singleton DSQLConnectionManager."""
-    global _default_manager
     return _default_manager
 
 
 def reset_connection_manager() -> None:
     """Resets the singleton connection manager state."""
-    global _default_manager
     if _default_manager:
         _default_manager.reset()
 

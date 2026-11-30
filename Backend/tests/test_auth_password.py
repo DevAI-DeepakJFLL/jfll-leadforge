@@ -376,7 +376,7 @@ def test_create_token_preserves_device_fingerprint_in_session_store():
     device_fp = "fp_macbook_pro_16"
     sess_id = "sess_real_login_tab"
 
-    token, _ = create_token(
+    _token, _ = create_token(
         {
             "sub": email,
             "session_id": sess_id,

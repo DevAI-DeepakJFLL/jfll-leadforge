@@ -1,6 +1,7 @@
 import { HOT_LEADS_DATA, HOT_LEAD_REGIONS } from '@/data/hotLeadsData';
 import {
   HotLead,
+  HotLeadApiRow,
   HotLeadsFilterParams,
   HotLeadsMetrics,
   HotLeadsResponse,
@@ -236,7 +237,7 @@ export async function fetchHotLeads(
     }
 
     const payload = await response.json();
-    const items: HotLead[] = (payload.data || []).map((r: any) => ({
+    const items: HotLead[] = (payload.data || []).map((r: HotLeadApiRow) => ({
       srNo: r.sr_no,
       gstin: r.gstin,
       customerName: r.customer_name,
