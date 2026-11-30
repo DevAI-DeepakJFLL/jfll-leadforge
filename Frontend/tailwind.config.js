@@ -39,6 +39,7 @@ export default {
           'system-ui',
           '-apple-system',
           'BlinkMacSystemFont',
+          'Segoe UI Variable',
           'Segoe UI',
           'Roboto',
           'sans-serif',
