@@ -233,6 +233,51 @@ describe('Report Service Suite', () => {
     );
   });
 
+  it('generateClientReport passes lead_id and source=hot_leads for tax audit leads', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        lead_id: 'hot-11',
+        header: {
+          title: 'CLIENT REPORT · PROSPECT BRIEF',
+          company_name: 'S V FREIGHT',
+          subtitle: '₹1.1 Cr GST Turnover · Prospect (Not in JFLL) · Tax Audit Verified',
+          prepared_for: 'Commercial Sales Division',
+          prepared_by: 'Sales Rep',
+          date: '30-11-2026',
+        },
+        section_1_background: { what_they_do: '', hq_facilities: '', export_markets: '', scale_credibility: '' },
+        section_2_trade_lane: { origin_destination: '', commodity: '', primary_mode: '', special_handling: '', total_shipments: 0, total_value_usd: 130317, lading_port: '' },
+        section_3_jfll_fit: { cargo_strength: '', pitch_angle: '' },
+        section_4_contacts: [],
+        section_5_feedback: { meeting_takeaways: '', preferred_carriers: '', target_pricing: '', next_action_followup: '' },
+      }),
+    } as Response);
+
+    const report = await generateClientReport({
+      company_name_or_id: 'S V FREIGHT',
+      lead_id: '11',
+      source: 'hot_leads',
+      prepared_for: 'Commercial Sales Division',
+      prepared_by: 'Sales Rep',
+    });
+
+    expect(report.header.company_name).toBe('S V FREIGHT');
+    expect(report.lead_id).toBe('hot-11');
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      `${API_BASE_URL}/api/v1/reports/generate`,
+      expect.objectContaining({
+        body: JSON.stringify({
+          company_name_or_id: 'S V FREIGHT',
+          lead_id: '11',
+          source: 'hot_leads',
+          prepared_for: 'Commercial Sales Division',
+          prepared_by: 'Sales Rep',
+        }),
+      })
+    );
+  });
+
   it('createEmptyReportDraft accepts initial manifest contacts and avoids generic placeholders', () => {
     const customContacts = [
       { name: 'Customs Manifest / Switchboard', designation: 'Corporate Office', phone: '022-56657391', notes: 'Manifest Landline' },

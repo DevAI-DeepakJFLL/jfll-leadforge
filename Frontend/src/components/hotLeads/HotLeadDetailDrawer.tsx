@@ -30,7 +30,7 @@ interface HotLeadDetailDrawerProps {
   isOpen: boolean;
   lead: HotLead | null;
   onClose: () => void;
-  onNavigateToReport?: (companyName: string) => void;
+  onNavigateToReport?: (companyName: string, id?: string, source?: string) => void;
   onFindInApollo?: (query: string) => void;
   onFindInDatamyne?: (query: string) => void;
   onLeadUpdated?: (lead: HotLead) => void;
@@ -603,7 +603,7 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
         <div className="p-4 border-t border-slate-200 bg-white sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
           <button
             type="button"
-            onClick={() => onNavigateToReport?.(lead.customerName)}
+            onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
             className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-2xs"
           >
             <FileText className="w-4 h-4" />

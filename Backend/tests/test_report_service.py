@@ -256,6 +256,92 @@ def test_generate_client_report_manifest_multi_channel_phone_parsing():
         assert ac.phone != "022-66657391", f"Decision maker {ac.name} should not falsely inherit corporate manifest phone"
 
 
+def test_generate_client_report_hot_leads_sv_freight():
+    """Verify bug fix: 'S V FREIGHT' from Hot Leads must NEVER switch to 'ST.JOHN FREIGHT SYSTEMS LIMITED'."""
+    report = generate_client_report_data(
+        company_query="S V FREIGHT",
+        lead_id="hot-11",
+        source="hot_leads",
+    )
+    assert isinstance(report, ClientReportData)
+    assert report.header.company_name == "S V FREIGHT"
+    assert report.header.company_name != "ST.JOHN FREIGHT SYSTEMS LIMITED"
+    assert report.lead_id == "hot-11"
+    assert "GST Turnover" in report.header.subtitle
+    assert "Tax Audit Verified" in report.header.subtitle
+    assert "27AAUFS0084N1ZF" in report.section_1_background.scale_credibility
+    assert report.section_2_trade_lane.total_value_usd > 100000
+
+
+def test_generate_client_report_hot_leads_name_only_resolution():
+    """Verify bug fix: Name-only query 'S V FREIGHT' resolves to the hot lead and does not switch."""
+    report = generate_client_report_data("S V FREIGHT")
+    assert report.header.company_name == "S V FREIGHT"
+    assert report.header.company_name != "ST.JOHN FREIGHT SYSTEMS LIMITED"
+    assert report.lead_id == "hot-11"
+
+
+def test_generate_client_report_hot_leads_om_trans():
+    """Verify bug fix: 'OM TRANS LOGISTICS LIMITED' must not switch to 'ATRANS LOGISTICS'."""
+    report = generate_client_report_data(
+        company_query="OM TRANS LOGISTICS LIMITED",
+        lead_id="hot-18",
+        source="hot_leads",
+    )
+    assert report.header.company_name == "OM TRANS LOGISTICS LIMITED"
+    assert report.header.company_name != "ATRANS LOGISTICS"
+    assert report.lead_id == "hot-18"
+
+
+def test_generate_client_report_hot_leads_vw_logistics():
+    """Verify bug fix: 'VW LOGISTICS INDIA PRIVATE LIMITED' must not switch to 'PDP LIFE SCIENCE LOGISTICS'."""
+    report = generate_client_report_data("VW LOGISTICS INDIA PRIVATE LIMITED")
+    assert report.header.company_name == "VW LOGISTICS INDIA PRIVATE LIMITED"
+    assert "PDP" not in report.header.company_name
+    assert report.lead_id == "hot-41"
+
+
+def test_generate_client_report_hot_leads_wt_ebooks():
+    """Verify bug fix: 'WT E-BOOKS PRIVATE LIMITED' must not switch to 'PAOLINE BOOKS'."""
+    report = generate_client_report_data("WT E-BOOKS PRIVATE LIMITED")
+    assert report.header.company_name == "WT E-BOOKS PRIVATE LIMITED"
+    assert "PAOLINE" not in report.header.company_name
+    assert report.lead_id == "hot-42"
+
+
+def test_generate_client_report_hot_leads_custom_contact_override(tmp_path):
+    """Verify custom contact coordinator overrides from SQLite/DSQL are synthesized into report."""
+    from unittest.mock import patch
+
+    mock_contact = {
+        "sr_no": 11,
+        "contact_person": "Rajesh Sharma",
+        "phone": "+91 98200 12345",
+        "email": "rajesh@svfreight.com",
+        "updated_at": "2026-11-30T10:00:00Z",
+        "updated_by": "Deepak",
+    }
+    with patch("src.services.report_service.get_hot_lead_contact", return_value=mock_contact):
+        report = generate_client_report_data("S V FREIGHT", lead_id="hot-11", source="hot_leads")
+        assert report.header.company_name == "S V FREIGHT"
+        assert len(report.section_4_contacts) >= 1
+        primary = report.section_4_contacts[0]
+        assert primary.name == "Rajesh Sharma"
+        assert primary.phone == "+91 98200 12345"
+        assert primary.email == "rajesh@svfreight.com"
+        assert "Updated by Deepak" in primary.notes
+
+
+def test_search_report_companies_hot_leads_autocomplete():
+    """Verify Hot Leads suggestions appear with source='hot_leads' and rank prominently."""
+    results = search_report_companies("s v freight", limit=5)
+    assert len(results) >= 1
+    top = results[0]
+    assert top["company_name"] == "S V FREIGHT"
+    assert top["source"] == "hot_leads"
+    assert top["id"] == "11"
+
+
 def test_generate_client_report_does_not_stamp_identical_phone_on_all_rows():
     """Verify bug fix: individual decision makers do not inherit corporate switchboard phone on every row."""
     report = generate_client_report_data(company_query="Rico Auto Industries")
@@ -263,11 +349,11 @@ def test_generate_client_report_does_not_stamp_identical_phone_on_all_rows():
 
     # Collect non-empty phones
     phones = [c.phone for c in report.section_4_contacts if c.phone]
-    # Distinct phone count or empty individual phones ensures no identical duplication across all rows
     if phones:
-        # Not every row has the exact same non-empty phone
         unique_phones = set(phones)
         assert len(phones) != len(report.section_4_contacts) or len(unique_phones) > 1
+
+
 
 
 

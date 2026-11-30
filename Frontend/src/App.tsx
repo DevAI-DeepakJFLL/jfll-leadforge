@@ -1363,8 +1363,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
             setApolloSubTab('people');
             setSearch(query);
           }}
-          onNavigateToReport={(companyName) => {
-            handleNavigateToReport(companyName, undefined, 'Hot Leads');
+          onNavigateToReport={(companyName, id, source) => {
+            handleNavigateToReport(companyName, id, source || 'hot_leads');
           }}
         />
       ) : isApolloCategory && apolloSubTab === 'companies' ? (

@@ -9,7 +9,12 @@ from typing import Any
 
 from src.api.cache import resolve_company_ids_cached
 from src.api.database import get_data_source, get_db_connection
-from src.api.helpers import clean_corporate_term, extract_company_search_keywords
+from src.api.helpers import (
+    COMPANY_STOP_WORDS,
+    clean_corporate_term,
+    extract_company_search_keywords,
+)
+from src.api.hot_leads_db import get_hot_lead_contact
 from src.api.logger import logger
 from src.api.report_models import (
     ClientReportData,
@@ -38,6 +43,12 @@ DATAMYNE_BRAZIL_PARQUET_PATH = os.path.join(
     "processed",
     "datamyne_brazil_leads_zstd.parquet",
 )
+CLIENT_TAX_PARQUET_PATH = os.path.join(
+    BACKEND_DIR,
+    "data",
+    "processed",
+    "client_tax_cross_reference_zstd.parquet",
+)
 APOLLO_CONTACTS_PATH = os.path.join(
     BACKEND_DIR,
     "data",
@@ -56,6 +67,58 @@ APOLLO_UNPROFILED_PATH = os.path.join(
     "Apollo",
     "apollo_freight_contacts_without_company_profile.parquet",
 )
+
+_GSTIN_STATE_MAP: dict[str, str] = {
+    "01": "Jammu & Kashmir",
+    "02": "Himachal Pradesh",
+    "03": "Punjab",
+    "04": "Chandigarh",
+    "05": "Uttarakhand",
+    "06": "Haryana / Gurugram",
+    "07": "Delhi NCR",
+    "08": "Rajasthan",
+    "09": "Uttar Pradesh / Noida",
+    "10": "Bihar",
+    "18": "Assam",
+    "19": "West Bengal / Kolkata",
+    "20": "Jharkhand",
+    "21": "Odisha",
+    "22": "Chhattisgarh",
+    "23": "Madhya Pradesh",
+    "24": "Gujarat / Ahmedabad",
+    "27": "Maharashtra / Mumbai",
+    "29": "Karnataka / Bengaluru",
+    "30": "Goa",
+    "32": "Kerala",
+    "33": "Tamil Nadu / Chennai",
+    "34": "Puducherry",
+    "36": "Telangana / Hyderabad",
+    "37": "Andhra Pradesh",
+}
+
+def _get_gateway_for_gstin(gstin: str) -> str:
+    code = (gstin or "")[:2]
+    if code in ("27", "30", "24"):
+        return "INBOM4 (Mumbai Air) / INNSA1 (Nhava Sheva Sea)"
+    if code in ("07", "06", "09", "03", "04"):
+        return "INDEL4 (Delhi IGI Air) / TKD (Tughlakabad ICD)"
+    if code in ("33", "29", "32", "36", "37"):
+        return "INMAA4 (Chennai Air/Sea) / INBLR4 (Bengaluru Air)"
+    if code in ("19", "20", "21", "18"):
+        return "INCCU4 (Kolkata Air/Sea)"
+    return "INBOM4 (Mumbai Air) / INNSA1 (Nhava Sheva Sea)"
+
+GENERIC_LOGISTICS_WORDS: set[str] = {
+    "freight", "logistics", "cargo", "shipping", "transport", "trans",
+    "express", "carrier", "forwarding", "supply", "chain", "multimodal",
+    "air", "ocean", "sea", "delivery", "customs", "lines", "line",
+}
+
+GENERIC_TERMS: set[str] = COMPANY_STOP_WORDS | GENERIC_LOGISTICS_WORDS | {
+    "books", "media", "systems", "solutions", "services", "industries",
+    "holdings", "limited", "private", "pvt", "ltd", "india", "international",
+    "global", "trade", "trading", "enterprises", "co", "corp", "corporation",
+}
 
 def _get_duckdb_cursor():
     return get_db_connection().cursor()
@@ -95,32 +158,81 @@ def _get_apollo_unprofiled_source() -> str:
         logger.debug("Falling back to local apollo unprofiled path: %s", exc)
         return APOLLO_UNPROFILED_PATH
 
+def _get_hot_leads_source() -> str:
+    try:
+        return get_data_source(dataset="client_tax_cross_reference")
+    except Exception as exc:
+        logger.debug("Falling back to local client_tax_cross_reference path: %s", exc)
+        return CLIENT_TAX_PARQUET_PATH
+
 @functools.lru_cache(maxsize=128)
 def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str, Any], ...]:
     conn = _get_duckdb_cursor()
     try:
+        hot_src = _get_hot_leads_source()
         dm_src = _get_datamyne_source()
         brazil_src = _get_datamyne_brazil_source()
         apollo_src = _get_apollo_leads_source()
         pattern = f"%{clean_q}%"
         sql = f"""
-            SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
-            FROM '{dm_src}'
-            WHERE id = ? OR company_name ILIKE ?
-            UNION ALL
-            SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
-            FROM '{brazil_src}'
-            WHERE id = ? OR company_name ILIKE ?
-            UNION ALL
-            SELECT organization_id as id, organization_name as company_name, hq_city as city, hq_country as country,
-                   0 as total_shipments, COALESCE(revenue_usd, 0.0) as total_value_usd,
-                   industry as category, 'apollo' as source, COALESCE(employee_count, 0) as employee_count
-            FROM '{apollo_src}'
-            WHERE organization_id = ? OR organization_name ILIKE ?
-            ORDER BY total_shipments DESC, total_value_usd DESC
+            WITH candidates AS (
+                SELECT CAST(sr_no AS VARCHAR) as id, customer_name as company_name,
+                       CASE SUBSTRING(gstin, 1, 2)
+                           WHEN '07' THEN 'Delhi NCR'
+                           WHEN '27' THEN 'Mumbai'
+                           WHEN '24' THEN 'Gujarat'
+                           WHEN '29' THEN 'Bengaluru'
+                           WHEN '33' THEN 'Chennai'
+                           WHEN '36' THEN 'Hyderabad'
+                           WHEN '19' THEN 'Kolkata'
+                           WHEN '06' THEN 'Gurugram'
+                           WHEN '09' THEN 'Noida'
+                           ELSE 'India'
+                       END as city,
+                       'India' as country,
+                       0 as total_shipments,
+                       CAST(taxable_turnover_inr / 83.5 AS DOUBLE) as total_value_usd,
+                       'Hot Leads · Tax Audit' as category,
+                       'hot_leads' as source,
+                       CAST(NULL AS INTEGER) as employee_count
+                FROM '{hot_src}'
+                WHERE CAST(sr_no AS VARCHAR) = ? OR customer_name ILIKE ? OR gstin ILIKE ?
+                UNION ALL
+                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
+                FROM '{dm_src}'
+                WHERE id = ? OR company_name ILIKE ?
+                UNION ALL
+                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
+                FROM '{brazil_src}'
+                WHERE id = ? OR company_name ILIKE ?
+                UNION ALL
+                SELECT organization_id as id, organization_name as company_name, hq_city as city, hq_country as country,
+                       0 as total_shipments, COALESCE(revenue_usd, 0.0) as total_value_usd,
+                       industry as category, 'apollo' as source, COALESCE(employee_count, 0) as employee_count
+                FROM '{apollo_src}'
+                WHERE organization_id = ? OR organization_name ILIKE ?
+            )
+            SELECT id, company_name, city, country, total_shipments, total_value_usd, category, source, employee_count
+            FROM candidates
+            ORDER BY
+                CASE
+                    WHEN lower(trim(company_name)) = lower(?) THEN 1
+                    WHEN lower(company_name) LIKE lower(?) || '%' THEN 2
+                    WHEN lower(company_name) LIKE '% ' || lower(?) || '%' THEN 3
+                    ELSE 4
+                END,
+                total_shipments DESC,
+                total_value_usd DESC
             LIMIT ?
         """
-        rows = conn.execute(sql, [clean_q, pattern, clean_q, pattern, clean_q, pattern, limit]).fetchall()
+        rows = conn.execute(sql, [
+            clean_q, pattern, pattern,
+            clean_q, pattern,
+            clean_q, pattern,
+            clean_q, pattern,
+            clean_q, clean_q, clean_q,
+            limit,
+        ]).fetchall()
         results = []
         for r in rows:
             results.append({
@@ -142,14 +254,156 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
         conn.close()
 
 def search_report_companies(query: str, limit: int = 10) -> list[dict[str, Any]]:
-    """Search for companies across DataMyne (India), DataMyne Brazil, and Apollo for autocomplete."""
+    """Search for companies across Hot Leads, DataMyne (India), DataMyne Brazil, and Apollo for autocomplete."""
     if not query or not query.strip():
         return []
     clean_q = query.strip()
     return [dict(item) for item in _cached_search_report_companies(clean_q.lower(), limit)]
 
+def _hot_lead_row_to_lead_dict(row: tuple, custom_override: dict[str, Any] | None = None) -> dict[str, Any]:
+    (
+        sr_no, gstin, cust_name, turnover_inr, crm_status, sales_rep,
+        jfll_contact, jfll_phone, jfll_email, trade_activity,
+        apollo_entity, apollo_domain, apollo_emps, apollo_dm,
+        dm_title, dm_email, email_status, linkedin,
+    ) = row
+
+    final_contact = jfll_contact
+    final_phone = jfll_phone
+    final_email = jfll_email
+    is_custom = False
+    updated_at = None
+    updated_by = None
+
+    if custom_override:
+        if custom_override.get("contact_person"):
+            final_contact = custom_override["contact_person"].strip()
+            is_custom = True
+        if custom_override.get("phone"):
+            final_phone = custom_override["phone"].strip()
+            is_custom = True
+        if custom_override.get("email"):
+            final_email = custom_override["email"].strip()
+            is_custom = True
+        updated_at = custom_override.get("updated_at")
+        updated_by = custom_override.get("updated_by")
+
+    t_inr = int(turnover_inr) if turnover_inr is not None else 0
+    t_usd = float(t_inr) / 83.5
+    gst_code = (gstin or "")[:2]
+    city = _GSTIN_STATE_MAP.get(gst_code, "Commercial Trade Hub, India")
+    gateway = _get_gateway_for_gstin(gstin or "")
+
+    return {
+        "id": f"hot-{sr_no}",
+        "sr_no": sr_no,
+        "company_name": cust_name,
+        "tax_id": gstin or f"HOT-{sr_no}",
+        "transport_mode": "Multimodal (Air & Ocean Freight)",
+        "category": "Tax Audit Cross-Referenced Enterprise",
+        "subcategory": trade_activity if (trade_activity and trade_activity != "-") else "GST Audited Commercial Account",
+        "city": city,
+        "address": f"Registered GST Entity · {city} · GSTIN: {gstin}",
+        "pin_code": "",
+        "email": final_email if (final_email and final_email != "-") else "",
+        "phone": final_phone if (final_phone and final_phone != "-") else "",
+        "total_shipments": 0,
+        "total_value_usd": t_usd,
+        "turnover_inr": t_inr,
+        "trade_lanes": trade_activity if (trade_activity and trade_activity != "-") else f"{city} → Pan-India Gateways & International Corridors",
+        "top_hs_codes": "",
+        "directors": "",
+        "domain": apollo_domain if (apollo_domain and apollo_domain != "-") else "",
+        "crm_status": crm_status or "Prospect (Not in JFLL)",
+        "sales_rep": sales_rep if (sales_rep and sales_rep != "-") else "Commercial Sales Division",
+        "contact_person": final_contact if (final_contact and final_contact != "-") else "",
+        "apollo_decision_maker": apollo_dm if (apollo_dm and apollo_dm != "-") else "",
+        "decision_maker_title": dm_title if (dm_title and dm_title != "-") else "Logistics Decision Maker",
+        "decision_maker_email": dm_email if (dm_email and dm_email != "-") else "",
+        "email_status": email_status if (email_status and email_status != "-") else "",
+        "linkedin_profile": linkedin if (linkedin and linkedin != "-") else "",
+        "apollo_matched_entity": apollo_entity if (apollo_entity and apollo_entity != "-") else "",
+        "gateway": gateway,
+        "source": "hot_leads",
+        "country": "India",
+        "is_custom_contact": is_custom,
+        "contact_updated_at": updated_at,
+        "contact_updated_by": updated_by,
+    }
+
+def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[str, Any] | None:
+    """Find a hot lead by sr_no, GSTIN, exact name, or normalized name."""
+    hot_src = _get_hot_leads_source()
+    clean_id = (lead_id or "").strip()
+    clean_q = (query or "").strip()
+
+    # 1. ID Lookup (e.g. 'hot-11', '11')
+    lookup_sr: int | None = None
+    if clean_id:
+        norm_id = clean_id.lower().replace("hot-", "").strip()
+        if norm_id.isdigit():
+            lookup_sr = int(norm_id)
+    elif clean_q.lower().startswith("hot-"):
+        norm_q = clean_q.lower().replace("hot-", "").strip()
+        if norm_q.isdigit():
+            lookup_sr = int(norm_q)
+
+    if lookup_sr is not None:
+        sql = f"SELECT * FROM '{hot_src}' WHERE sr_no = ? LIMIT 1"
+        row = conn.execute(sql, [lookup_sr]).fetchone()
+        if row:
+            override = get_hot_lead_contact(row[0])
+            return _hot_lead_row_to_lead_dict(row, override)
+
+    if not clean_q:
+        return None
+
+    # 2. GSTIN check if query matches 15-character alphanumeric GSTIN format
+    if len(clean_q) == 15 and re.match(r"^[0-9]{2}[A-Za-z0-9]{13}$", clean_q):
+        sql = f"SELECT * FROM '{hot_src}' WHERE lower(trim(gstin)) = lower(trim(?)) LIMIT 1"
+        row = conn.execute(sql, [clean_q]).fetchone()
+        if row:
+            override = get_hot_lead_contact(row[0])
+            return _hot_lead_row_to_lead_dict(row, override)
+
+    # 3. Exact customer name check
+    sql_exact = f"SELECT * FROM '{hot_src}' WHERE lower(trim(customer_name)) = lower(trim(?)) LIMIT 1"
+    row = conn.execute(sql_exact, [clean_q]).fetchone()
+    if row:
+        override = get_hot_lead_contact(row[0])
+        return _hot_lead_row_to_lead_dict(row, override)
+
+    # 4. Normalized corporate term match
+    clean_q_term = clean_corporate_term(clean_q)
+    if clean_q_term and len(clean_q_term) >= 3:
+        sql_all = f"SELECT * FROM '{hot_src}'"
+        rows = conn.execute(sql_all).fetchall()
+        for r in rows:
+            if clean_corporate_term(r[2]) == clean_q_term:
+                override = get_hot_lead_contact(r[0])
+                return _hot_lead_row_to_lead_dict(r, override)
+
+    # 5. Compact alphanumeric name match
+    clean_compact = re.sub(r"[^a-zA-Z0-9]", "", clean_q.lower())
+    if len(clean_compact) >= 3:
+        sql_all = f"SELECT * FROM '{hot_src}'"
+        rows = conn.execute(sql_all).fetchall()
+        for r in rows:
+            cand_compact = re.sub(r"[^a-zA-Z0-9]", "", r[2].lower())
+            if cand_compact == clean_compact:
+                override = get_hot_lead_contact(r[0])
+                return _hot_lead_row_to_lead_dict(r, override)
+
+    return None
+
 def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any] | None:
-    """Helper to query a DataMyne parquet file (India or Brazil) by ID or tokenized name."""
+    """Helper to query a DataMyne parquet file (India or Brazil) with strict identity verification.
+    Prevents false-positive matches of unrelated high-volume shippers.
+    """
+    clean_target = clean_q.strip()
+    if not clean_target:
+        return None
+
     # 1. Exact ID check
     sql_id = f"""
         SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
@@ -159,14 +413,56 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
         WHERE id = ?
         LIMIT 1
     """
-    row = conn.execute(sql_id, [clean_q]).fetchone()
+    row = conn.execute(sql_id, [clean_target]).fetchone()
     if row:
         return _row_to_lead_dict(row)
 
-    # 2. Exact or ILIKE pattern check
-    tokens = [t for t in re.split(r"[\s,\-\(\)\.]+", clean_q) if len(t) >= 3 and t.lower() not in {"pvt", "ltd", "private", "limited", "the", "and"}]
-    pattern = "%" + "%".join(tokens) + "%" if tokens else f"%{clean_q}%"
+    # 2. Exact Name check (case-insensitive, whitespace-trimmed)
+    sql_exact = f"""
+        SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
+               city, address, pin_code, email, phone, total_shipments, total_value_usd, 
+               trade_lanes, top_hs_codes, directors
+        FROM '{src}'
+        WHERE lower(trim(company_name)) = lower(trim(?))
+        ORDER BY total_shipments DESC, total_value_usd DESC
+        LIMIT 1
+    """
+    row = conn.execute(sql_exact, [clean_target]).fetchone()
+    if row:
+        return _row_to_lead_dict(row)
 
+    # 3. Normalized Name check (stripping corporate prefixes/suffixes like Pvt Ltd, LLC, Inc)
+    clean_q_term = clean_corporate_term(clean_target)
+    if clean_q_term and len(clean_q_term) >= 3:
+        sql_cand = f"""
+            SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
+                   city, address, pin_code, email, phone, total_shipments, total_value_usd, 
+                   trade_lanes, top_hs_codes, directors
+            FROM '{src}'
+            WHERE company_name ILIKE ?
+            ORDER BY total_shipments DESC, total_value_usd DESC
+            LIMIT 25
+        """
+        rows = conn.execute(sql_cand, [f"%{clean_q_term}%"]).fetchall()
+        for r in rows:
+            if clean_corporate_term(r[1]) == clean_q_term:
+                return _row_to_lead_dict(r)
+
+    # 4. Distinctive Token check with word-boundary enforcement
+    tokens = [t.lower() for t in re.split(r"[\s,\-\(\)\.\/\&\+]+", clean_target) if t.strip()]
+    distinctive = [t for t in tokens if t not in GENERIC_TERMS and len(t) >= 2]
+
+    # Combine consecutive single-letter acronyms (e.g. ['s', 'v'] -> 'sv')
+    single_letters = [t for t in tokens if len(t) == 1 and t.isalnum()]
+    if len(single_letters) >= 2:
+        distinctive.append("".join(single_letters))
+
+    # Reject if no distinctive terms exist (do NOT blindly match generic terms like 'freight' or 'logistics')
+    if not distinctive:
+        return None
+
+    # Query with distinctive tokens
+    pattern = "%" + "%".join(distinctive) + "%"
     sql_name = f"""
         SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
                city, address, pin_code, email, phone, total_shipments, total_value_usd, 
@@ -174,14 +470,32 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
         FROM '{src}'
         WHERE company_name ILIKE ?
         ORDER BY total_shipments DESC, total_value_usd DESC
-        LIMIT 1
+        LIMIT 25
     """
-    row = conn.execute(sql_name, [pattern]).fetchone()
-    if row:
-        return _row_to_lead_dict(row)
+    rows = conn.execute(sql_name, [pattern]).fetchall()
+    for r in rows:
+        cand_lower = r[1].lower()
+        all_matched = True
+        for dt in distinctive:
+            if not re.search(r"\b" + re.escape(dt) + r"\b", cand_lower):
+                all_matched = False
+                break
+        if all_matched:
+            q_norm_words = set(re.findall(r"[a-zA-Z0-9]+", clean_q_term if clean_q_term else clean_target.lower()))
+            c_norm_words = set(re.findall(r"[a-zA-Z0-9]+", clean_corporate_term(r[1]).lower()))
+            if len(single_letters) >= 2:
+                q_norm_words.add("".join(single_letters))
+            cand_single = "".join([w for w in re.findall(r"[a-zA-Z0-9]+", r[1].lower()) if len(w) == 1])
+            if len(cand_single) >= 2:
+                c_norm_words.add(cand_single)
 
-    # 3. Clean fallback for single-word queries without spaces (e.g. 'Sunpharma')
-    if len(tokens) <= 1 and len(clean_q) >= 4:
+            overlap = q_norm_words & c_norm_words
+            if q_norm_words and (len(overlap) / len(q_norm_words)) >= 0.5:
+                return _row_to_lead_dict(r)
+
+    # 5. Clean fallback for single-word queries without spaces (e.g. 'Sunpharma')
+    clean_alnum = re.sub(r"[^a-zA-Z0-9]", "", clean_target.lower())
+    if len(clean_alnum) >= 4 and len(tokens) <= 2:
         sql_clean = f"""
             SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
                    city, address, pin_code, email, phone, total_shipments, total_value_usd, 
@@ -189,11 +503,13 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
             FROM '{src}'
             WHERE replace(lower(company_name), ' ', '') LIKE ?
             ORDER BY total_shipments DESC, total_value_usd DESC
-            LIMIT 1
+            LIMIT 10
         """
-        row = conn.execute(sql_clean, [f"%{clean_q.lower()}%"]).fetchone()
-        if row:
-            return _row_to_lead_dict(row)
+        rows = conn.execute(sql_clean, [f"%{clean_alnum}%"]).fetchall()
+        for r in rows:
+            cand_alnum = re.sub(r"[^a-zA-Z0-9]", "", clean_corporate_term(r[1]).lower())
+            if clean_alnum in cand_alnum:
+                return _row_to_lead_dict(r)
 
     return None
 
@@ -227,110 +543,193 @@ def _apollo_row_to_lead_dict(r: tuple) -> dict[str, Any]:
         "source": "apollo",
     }
 
+def _find_apollo_lead(conn: Any, search_target: str) -> dict[str, Any] | None:
+    """Look up an Apollo organization by exact name, domain, or verified normalized name."""
+    clean_target = search_target.strip()
+    if not clean_target:
+        return None
+
+    apollo_src = _get_apollo_leads_source()
+
+    # 1. Exact Name
+    sql_exact = f"""
+        SELECT organization_id, organization_name, domain, website_url, phone,
+               employee_count, revenue_usd, founded_year, industry, specialties,
+               hq_city, hq_state, hq_country, hq_postal_code
+        FROM '{apollo_src}'
+        WHERE lower(trim(organization_name)) = lower(trim(?))
+        ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+        LIMIT 1
+    """
+    row = conn.execute(sql_exact, [clean_target]).fetchone()
+    if row:
+        return _apollo_row_to_lead_dict(row)
+
+    # 2. Exact Domain (e.g. emotrans.com or www.emotrans.com)
+    clean_dom = re.sub(r"^https?://", "", clean_target.lower()).strip(" /")
+    if "." in clean_dom and " " not in clean_dom:
+        sql_dom = f"""
+            SELECT organization_id, organization_name, domain, website_url, phone,
+                   employee_count, revenue_usd, founded_year, industry, specialties,
+                   hq_city, hq_state, hq_country, hq_postal_code
+            FROM '{apollo_src}'
+            WHERE lower(domain) = ? OR lower(domain) = ?
+            ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+            LIMIT 1
+        """
+        row = conn.execute(sql_dom, [clean_dom, f"www.{clean_dom}"]).fetchone()
+        if row:
+            return _apollo_row_to_lead_dict(row)
+
+    # 3. Normalized Name Match
+    clean_q_term = clean_corporate_term(clean_target)
+    if clean_q_term and len(clean_q_term) >= 3:
+        sql_cand = f"""
+            SELECT organization_id, organization_name, domain, website_url, phone,
+                   employee_count, revenue_usd, founded_year, industry, specialties,
+                   hq_city, hq_state, hq_country, hq_postal_code
+            FROM '{apollo_src}'
+            WHERE organization_name ILIKE ?
+            ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+            LIMIT 20
+        """
+        rows = conn.execute(sql_cand, [f"%{clean_q_term}%"]).fetchall()
+        for r in rows:
+            if clean_corporate_term(r[1]) == clean_q_term:
+                return _apollo_row_to_lead_dict(r)
+
+    # 4. Prefix match (e.g. organization name begins with the search target as a whole word)
+    if len(clean_target) >= 4:
+        sql_prefix = f"""
+            SELECT organization_id, organization_name, domain, website_url, phone,
+                   employee_count, revenue_usd, founded_year, industry, specialties,
+                   hq_city, hq_state, hq_country, hq_postal_code
+            FROM '{apollo_src}'
+            WHERE organization_name ILIKE ?
+            ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+            LIMIT 10
+        """
+        rows = conn.execute(sql_prefix, [f"{clean_target}%"]).fetchall()
+        for r in rows:
+            cand_name = r[1]
+            if re.match(r"^" + re.escape(clean_target) + r"[\s,\-\(\)\.]", cand_name, re.IGNORECASE):
+                return _apollo_row_to_lead_dict(r)
+
+    return None
+
 def _find_lead(
     query: str,
     lead_id: str | None = None,
     source: str | None = None,
 ) -> dict[str, Any] | None:
-    """Look up a lead across DataMyne (India), Brazil, and Apollo by ID or company name."""
+    """Look up a lead across Hot Leads, DataMyne (India), Brazil, and Apollo by ID or company name.
+    Strictly enforces source isolation when source is specified.
+    """
     clean_id = (lead_id or "").strip()
     clean_q = (query or "").strip()
+    norm_source = (source or "").strip().lower().replace("-", "_").replace(" ", "_")
     conn = _get_duckdb_cursor()
 
     try:
-        # A. Targeted ID Lookup if lead_id or clean_q looks like an ID
-        lookup_id = clean_id or (clean_q if (clean_q.startswith("dm-") or (len(clean_q) == 24 and re.match(r"^[0-9a-f]{24}$", clean_q))) else None)
+        # A. Targeted ID Lookup
+        # 1. Hot Leads ID check
+        if norm_source == "hot_leads" or clean_id.startswith("hot-") or (clean_id.isdigit() and norm_source == "hot_leads"):
+            lead = _find_hot_lead(conn, clean_q, clean_id)
+            if lead or norm_source == "hot_leads":
+                return lead
 
-        if lookup_id:
-            # 1. Apollo ID check
-            if source == "apollo" or (len(lookup_id) == 24 and re.match(r"^[0-9a-f]{24}$", lookup_id)):
-                apollo_src = _get_apollo_leads_source()
-                sql = f"""
-                    SELECT organization_id, organization_name, domain, website_url, phone,
-                           employee_count, revenue_usd, founded_year, industry, specialties,
-                           hq_city, hq_state, hq_country, hq_postal_code
-                    FROM '{apollo_src}'
-                    WHERE organization_id = ?
-                    LIMIT 1
-                """
-                row = conn.execute(sql, [lookup_id]).fetchone()
-                if row:
-                    return _apollo_row_to_lead_dict(row)
-
-            # 2. Brazil DataMyne ID check
-            if source == "datamyne_brazil" or lookup_id.startswith("dm-bra-"):
-                brazil_src = _get_datamyne_brazil_source()
-                sql = f"""
-                    SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                           city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                           trade_lanes, top_hs_codes, directors
-                    FROM '{brazil_src}'
-                    WHERE id = ?
-                    LIMIT 1
-                """
-                row = conn.execute(sql, [lookup_id]).fetchone()
-                if row:
-                    d = _row_to_lead_dict(row)
-                    d["source"] = "datamyne_brazil"
-                    d["country"] = "Brazil"
-                    return d
-
-            # 3. India DataMyne ID check
-            if source in (None, "datamyne") or lookup_id.startswith("dm-"):
-                dm_src = _get_datamyne_source()
-                sql = f"""
-                    SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                           city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                           trade_lanes, top_hs_codes, directors
-                    FROM '{dm_src}'
-                    WHERE id = ?
-                    LIMIT 1
-                """
-                row = conn.execute(sql, [lookup_id]).fetchone()
-                if row:
-                    d = _row_to_lead_dict(row)
-                    d["source"] = "datamyne"
-                    d["country"] = "India"
-                    return d
-
-        # B. Company Name / Query Matching
-        search_target = clean_q or clean_id
-        if not search_target:
-            return None
-
-        # If source is explicitly specified, query that source
-        if source == "apollo":
+        # 2. Apollo ID check
+        if norm_source == "apollo" or (clean_id and len(clean_id) == 24 and re.match(r"^[0-9a-f]{24}$", clean_id)):
             apollo_src = _get_apollo_leads_source()
             sql = f"""
                 SELECT organization_id, organization_name, domain, website_url, phone,
                        employee_count, revenue_usd, founded_year, industry, specialties,
                        hq_city, hq_state, hq_country, hq_postal_code
                 FROM '{apollo_src}'
-                WHERE organization_name ILIKE ?
-                ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+                WHERE organization_id = ?
                 LIMIT 1
             """
-            row = conn.execute(sql, [f"%{search_target}%"]).fetchone()
+            row = conn.execute(sql, [clean_id]).fetchone()
             if row:
                 return _apollo_row_to_lead_dict(row)
+            if norm_source == "apollo":
+                return None
 
-        if source == "datamyne_brazil":
+        # 3. Brazil DataMyne ID check
+        if norm_source == "datamyne_brazil" or clean_id.startswith("dm-bra-"):
+            brazil_src = _get_datamyne_brazil_source()
+            sql = f"""
+                SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
+                       city, address, pin_code, email, phone, total_shipments, total_value_usd, 
+                       trade_lanes, top_hs_codes, directors
+                FROM '{brazil_src}'
+                WHERE id = ?
+                LIMIT 1
+            """
+            row = conn.execute(sql, [clean_id]).fetchone()
+            if row:
+                d = _row_to_lead_dict(row)
+                d["source"] = "datamyne_brazil"
+                d["country"] = "Brazil"
+                return d
+            if norm_source == "datamyne_brazil":
+                return None
+
+        # 4. India DataMyne ID check
+        if norm_source in ("datamyne", "datamyne_india") or clean_id.startswith("dm-"):
+            dm_src = _get_datamyne_source()
+            sql = f"""
+                SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
+                       city, address, pin_code, email, phone, total_shipments, total_value_usd, 
+                       trade_lanes, top_hs_codes, directors
+                FROM '{dm_src}'
+                WHERE id = ?
+                LIMIT 1
+            """
+            row = conn.execute(sql, [clean_id]).fetchone()
+            if row:
+                d = _row_to_lead_dict(row)
+                d["source"] = "datamyne"
+                d["country"] = "India"
+                return d
+            if norm_source in ("datamyne", "datamyne_india"):
+                return None
+
+        # B. Company Name / Query Matching
+        search_target = clean_q or clean_id
+        if not search_target:
+            return None
+
+        # If source is explicitly specified, query ONLY that source (Strict Isolation)
+        if norm_source == "hot_leads":
+            return _find_hot_lead(conn, search_target, clean_id)
+
+        if norm_source == "apollo":
+            return _find_apollo_lead(conn, search_target)
+
+        if norm_source == "datamyne_brazil":
             brazil_src = _get_datamyne_brazil_source()
             lead = _query_datamyne_parquet(conn, brazil_src, search_target)
             if lead:
                 lead["source"] = "datamyne_brazil"
                 lead["country"] = "Brazil"
                 return lead
+            return None
 
-        if source == "datamyne":
+        if norm_source in ("datamyne", "datamyne_india"):
             dm_src = _get_datamyne_source()
             lead = _query_datamyne_parquet(conn, dm_src, search_target)
             if lead:
                 lead["source"] = "datamyne"
                 lead["country"] = "India"
                 return lead
+            return None
 
-        # Fallback cascade when source is not specified: DataMyne India -> Brazil -> Apollo
+        # Fallback cascade when source is NOT specified: Hot Leads -> DataMyne India -> Brazil -> Apollo
+        lead = _find_hot_lead(conn, search_target, clean_id)
+        if lead:
+            return lead
+
         dm_src = _get_datamyne_source()
         lead = _query_datamyne_parquet(conn, dm_src, search_target)
         if lead:
@@ -345,19 +744,9 @@ def _find_lead(
             lead["country"] = "Brazil"
             return lead
 
-        apollo_src = _get_apollo_leads_source()
-        sql = f"""
-            SELECT organization_id, organization_name, domain, website_url, phone,
-                   employee_count, revenue_usd, founded_year, industry, specialties,
-                   hq_city, hq_state, hq_country, hq_postal_code
-            FROM '{apollo_src}'
-            WHERE organization_name ILIKE ?
-            ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
-            LIMIT 1
-        """
-        row = conn.execute(sql, [f"%{search_target}%"]).fetchone()
-        if row:
-            return _apollo_row_to_lead_dict(row)
+        lead = _find_apollo_lead(conn, search_target)
+        if lead:
+            return lead
 
         return None
     except Exception as exc:
@@ -403,10 +792,12 @@ def _find_historical_approach_feedback(
         target_keys = []
         if lead_id:
             target_keys.append(f"datamyne:{lead_id}")
+            target_keys.append(f"hot_leads:{lead_id}")
             target_keys.append(lead_id)
         if company_name:
             target_keys.append(f"datamyne:{company_name.lower()}")
             target_keys.append(f"apollo:{company_name.lower()}")
+            target_keys.append(f"hot_leads:{company_name.lower()}")
 
         found_logs: list[dict[str, Any]] = []
         for k in target_keys:
@@ -483,6 +874,13 @@ def _build_unlisted_sme_report(
 
 
 def _synthesize_subtitle(lead: dict[str, Any]) -> str:
+    if lead.get("source") == "hot_leads":
+        turnover_inr = lead.get("turnover_inr") or 0
+        crm = lead.get("crm_status") or "Prospect"
+        if turnover_inr > 0:
+            cr = turnover_inr / 10000000.0
+            return f"₹{cr:,.1f} Cr GST Turnover · {crm} · Tax Audit Verified"
+        return f"{crm} · Tax Audit Cross-Referenced Enterprise"
     if lead.get("source") == "apollo":
         cat = lead.get("category", "")
         return f"{cat.title() if cat else 'Commercial'} · Verified International Account"
@@ -506,6 +904,30 @@ def _synthesize_subtitle(lead: dict[str, Any]) -> str:
 
 
 def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
+    if lead.get("source") == "hot_leads":
+        turnover_inr = lead.get("turnover_inr") or 0
+        cr_val = turnover_inr / 10000000.0
+        crm = lead.get("crm_status") or "Prospect"
+        rep = lead.get("sales_rep") or "Commercial Sales Division"
+        subcat = lead.get("subcategory") or "GST Audited Commercial Account"
+
+        what_they_do = f"High-volume commercial enterprise ({subcat}) cross-referenced from GST tax filings."
+        full_address = f"Registered GST Entity · {lead.get('city', 'India')} · GSTIN: {lead['tax_id']}"
+        hq_facilities = f"HQ: {lead.get('city', 'India')} · Gateways: {lead.get('gateway', 'Regional Gateway Hub')} · Domain: {lead.get('domain') or 'Direct Filing'}"
+        export_markets = f"Active trade corridors: {lead.get('trade_lanes') or 'Pan-India Domestic & International Freight'}"
+        scale_cred = (
+            f"GST Tax Audit Verified (GSTIN: {lead['tax_id']}); "
+            f"Declared Taxable Turnover: ₹{cr_val:,.2f} Cr INR (~${lead['total_value_usd']:,.0f} USD); "
+            f"CRM Status: {crm}; Assigned Sales Rep: {rep}"
+        )
+        return CompanyBackground(
+            what_they_do=what_they_do,
+            address=full_address,
+            hq_facilities=hq_facilities,
+            export_markets=export_markets,
+            scale_credibility=scale_cred,
+        )
+
     if lead.get("source") == "apollo":
         what_they_do = f"International commercial enterprise operating in {lead['category']} ({lead['subcategory']})"
         loc_str = lead.get("address") or lead.get("city") or lead.get("country") or "International"
@@ -580,6 +1002,24 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
 
 
 def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
+    if lead.get("source") == "hot_leads":
+        origin_dest = f"{lead.get('city', 'Regional Hub')} → Pan-India Distribution & International Corridors"
+        commodity = f"Commercial Freight — {lead.get('subcategory') or 'Tax Audited Cargo'}"
+        primary_mode = "MULTIMODAL (Air Express & Ocean Freight)"
+        special_handling = (
+            "Complete freight forwarding & supply chain coordination · Express air cargo · "
+            "Licensed CHA customs documentation & tax compliance"
+        )
+        return TradeLaneCommodity(
+            origin_destination=origin_dest,
+            commodity=commodity,
+            primary_mode=primary_mode,
+            special_handling=special_handling,
+            total_shipments=0,
+            total_value_usd=lead["total_value_usd"],
+            lading_port=lead.get("gateway", "INBOM4 (Mumbai Air) / INDEL4 (Delhi Air)"),
+        )
+
     if lead.get("source") == "apollo":
         origin_dest = f"{lead.get('country', 'International Hub')} → Global Corridors / India"
         commodity = f"{lead['category']} — {lead['subcategory']}"
@@ -639,6 +1079,25 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
 
 
 def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
+    if lead.get("source") == "hot_leads":
+        turnover_inr = lead.get("turnover_inr") or 0
+        cr_val = turnover_inr / 10000000.0
+        crm = lead.get("crm_status") or "Prospect"
+        rep = lead.get("sales_rep") or "Commercial Sales Division"
+        cargo_strength = (
+            f"Taxable commercial turnover of ₹{cr_val:,.2f} Cr INR reflects significant freight spend and cargo volume "
+            "suitable for Jet Freight's end-to-end multimodal logistics, dedicated corporate account facilities, "
+            "and licensed CHA customs clearance across 150+ international gateways."
+        )
+        pitch_angle = (
+            f"Multimodal air + ocean network · Licensed CHA customs brokerage · ISO 9001:2015 · "
+            f"Listed on NSE/BSE since 1986 (JETFREIGHT) · Assigned Sales Representative: {rep} · Status: {crm}"
+        )
+        return JfllFit(
+            cargo_strength=cargo_strength,
+            pitch_angle=pitch_angle,
+        )
+
     if lead.get("source") == "apollo":
         cargo_strength = (
             f"International cargo profile across {lead['category']} aligns with Jet Freight's global forwarding network, "
@@ -943,6 +1402,75 @@ def _parse_and_format_phones(raw_phone: str, city: str = "") -> list[tuple[str, 
 def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[ContactItem]:
     contacts: list[ContactItem] = []
     seen_names: set[str] = set()
+
+    # Special handling for Hot Leads (GST Cross-Reference with custom coordinator contacts)
+    if lead.get("source") == "hot_leads":
+        contact_person = lead.get("contact_person") or ""
+        phone = lead.get("phone") or ""
+        email = lead.get("email") or ""
+        is_custom = lead.get("is_custom_contact", False)
+        updated_by = lead.get("contact_updated_by") or ""
+
+        if contact_person or phone or email:
+            c_name = contact_person or "Corporate / Operations Desk"
+            c_role = "Primary Contact (Sales Coordinator)" if is_custom else "Primary Sales Contact"
+            c_notes = f"Hot Leads Contact · GSTIN: {lead['tax_id']}"
+            if is_custom and updated_by:
+                c_notes += f" · Updated by {updated_by}"
+            c_info = f"{email} | {phone}".strip(" |") or "Hot Leads Record"
+            seen_names.add(c_name.strip().lower())
+            contacts.append(
+                ContactItem(
+                    name=c_name,
+                    designation=c_role,
+                    phone=phone,
+                    email=email,
+                    contact_info=c_info,
+                    notes=c_notes,
+                )
+            )
+
+        apollo_dm = lead.get("apollo_decision_maker") or ""
+        if apollo_dm and apollo_dm != "-":
+            dm_name_norm = apollo_dm.strip().lower()
+            if dm_name_norm not in seen_names:
+                seen_names.add(dm_name_norm)
+                dm_title = lead.get("decision_maker_title") or "Logistics Decision Maker"
+                dm_email = lead.get("decision_maker_email") or ""
+                dm_info = dm_email or (f"domain: {lead.get('domain')}" if lead.get("domain") else "Apollo Verified")
+                dm_notes = f"Apollo Verified Decision Maker ({lead.get('email_status') or 'Verified'})"
+                if lead.get("linkedin_profile") and lead["linkedin_profile"] != "-":
+                    dm_notes += f" · {lead['linkedin_profile']}"
+                contacts.append(
+                    ContactItem(
+                        name=apollo_dm,
+                        designation=dm_title,
+                        phone="",
+                        email=dm_email,
+                        contact_info=dm_info,
+                        notes=dm_notes,
+                    )
+                )
+
+        apollo_contacts = _find_apollo_contacts(lead["company_name"], limit=apollo_limit)
+        for ac in apollo_contacts:
+            norm_ac_name = ac.name.strip().lower()
+            if norm_ac_name not in seen_names:
+                seen_names.add(norm_ac_name)
+                contacts.append(ac)
+
+        if len(contacts) < 2:
+            contacts.append(
+                ContactItem(
+                    name="Logistics / Supply Chain Head",
+                    designation="Supply Chain Manager",
+                    phone="",
+                    email="",
+                    contact_info="[Enter email / phone]",
+                    notes="Primary Logistics Decision-Maker",
+                )
+            )
+        return contacts
 
     # Special handling for Apollo leads: prioritize verified executive contacts
     if lead.get("source") == "apollo":

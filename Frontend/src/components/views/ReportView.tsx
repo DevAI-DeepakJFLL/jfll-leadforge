@@ -584,7 +584,11 @@ export const ReportView: React.FC<ReportViewProps> = ({
                           <span className={`text-xs font-bold truncate ${isHighlighted ? 'text-blue-900' : 'text-slate-900 group-hover:text-blue-700'}`}>
                             {item.company_name}
                           </span>
-                          {item.source === 'datamyne_brazil' ? (
+                          {item.source === 'hot_leads' ? (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-300">
+                              Hot Leads · Tax Audit
+                            </span>
+                          ) : item.source === 'datamyne_brazil' ? (
                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300">
                               Brazil Customs
                             </span>
@@ -605,7 +609,16 @@ export const ReportView: React.FC<ReportViewProps> = ({
                         </div>
                       </div>
                       <div className="text-right shrink-0">
-                        {item.source === 'apollo' ? (
+                        {item.source === 'hot_leads' ? (
+                          <>
+                            <div className="text-xs font-semibold text-rose-900">
+                              ₹{item.total_value_usd ? ((item.total_value_usd * 83.5) / 1e7).toFixed(1) : '0'} Cr
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">
+                              GST Turnover
+                            </div>
+                          </>
+                        ) : item.source === 'apollo' ? (
                           <>
                             <div className="text-xs font-semibold text-slate-900">
                               {item.employee_count ? `${item.employee_count.toLocaleString()} emp` : 'Global Account'}

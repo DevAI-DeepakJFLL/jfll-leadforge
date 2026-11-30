@@ -243,6 +243,19 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(html).toContain('role="status" aria-live="polite" class="sr-only"');
   });
 
+  it('renders HotLeadDetailDrawer with Generate Client Report action button', () => {
+    const sampleLead = HOT_LEADS_DATA[0];
+    const html = renderToString(
+      <HotLeadDetailDrawer
+        isOpen={true}
+        lead={sampleLead}
+        onClose={() => {}}
+        onNavigateToReport={() => {}}
+      />
+    );
+    expect(html).toContain('Generate Client Report');
+  });
+
   it('renders nothing when HotLeadDetailDrawer is closed or lead is null', () => {
     const htmlClosed = renderToString(
       <HotLeadDetailDrawer

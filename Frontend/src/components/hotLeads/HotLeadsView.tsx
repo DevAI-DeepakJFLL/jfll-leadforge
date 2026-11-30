@@ -58,7 +58,7 @@ export interface HotLeadsViewProps {
   onFilterChange?: (segment: HotLeadSegment, query: string, region: HotLeadRegionId) => void;
   onFindInDatamyne?: (query: string) => void;
   onFindInApollo?: (query: string) => void;
-  onNavigateToReport?: (companyName: string) => void;
+  onNavigateToReport?: (companyName: string, id?: string, source?: string) => void;
 }
 
 export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
@@ -1199,7 +1199,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                             </button>
                             <button
                               type="button"
-                              onClick={() => onNavigateToReport?.(lead.customerName)}
+                              onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
                               className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 shadow-2xs transition-colors cursor-pointer"
                               title="Generate Client Report"
                               aria-label={`Generate report for ${lead.customerName}`}
