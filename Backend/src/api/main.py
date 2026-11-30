@@ -293,10 +293,19 @@ async def global_exception_handler(request: Request, exc: Exception):
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["Health"])
 def health_check():
     """Service health, DSQL connectivity, and storage connectivity probe."""
-    from src.api.dsql_client import get_dsql_endpoint, is_dsql_enabled
+    from src.api.dsql_client import get_dsql_endpoint, init_dsql_schema, is_dsql_enabled
 
     ep = get_dsql_endpoint()
     dsql_info = f"configured ({ep})" if is_dsql_enabled() else "disabled (local sqlite)"
+
+    if is_dsql_enabled():
+        try:
+            init_dsql_schema()
+            dsql_info = f"connected & initialized ({ep})"
+        except Exception as err:
+            logger.warning("DSQL initialization check failed: %s", err)
+            dsql_info = f"configured but connection failed: {err}"
+
     logger.info("Health check probe invoked. DSQL status: %s", dsql_info)
 
     return {

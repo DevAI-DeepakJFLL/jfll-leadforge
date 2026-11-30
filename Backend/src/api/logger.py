@@ -45,13 +45,24 @@ class CloudWatchJSONFormatter(logging.Formatter):
 
 def setup_logger(name: str = "jfll.backend") -> logging.Logger:
     """Configures structured stdout logging for AWS Lambda/CloudWatch and optional size-rotated file logging."""
+    formatter = CloudWatchJSONFormatter()
+
+    # Configure root and src loggers so all modules (src.api.*) log to CloudWatch stdout
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        root_logger.setLevel(logging.INFO)
+        root_stdout = logging.StreamHandler(sys.stdout)
+        root_stdout.setFormatter(formatter)
+        root_logger.addHandler(root_stdout)
+
+    src_logger = logging.getLogger("src")
+    src_logger.setLevel(logging.INFO)
+
     app_logger = logging.getLogger(name)
     app_logger.setLevel(logging.INFO)
 
     # Avoid duplicate handlers on warm Lambda containers
     if not app_logger.handlers:
-        formatter = CloudWatchJSONFormatter()
-
         # 1. AWS CloudWatch stdout handler
         stdout_handler = logging.StreamHandler(sys.stdout)
         stdout_handler.setFormatter(formatter)
