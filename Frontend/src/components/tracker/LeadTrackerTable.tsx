@@ -28,6 +28,7 @@ import {
   TransportMode,
 } from '@/types/leadTracker';
 import { getFollowupStatus } from '@/services/leadTrackerService';
+import { formatShortDate } from '@/utils/formatters';
 
 export interface LeadTrackerTableProps {
   leads: LeadTrackerItem[];
@@ -201,21 +202,6 @@ function getCompanyInitials(name?: string | null): string {
     .toUpperCase();
 }
 
-/**
- * Formats ISO date string to a human readable short date: "16 Aug 2026".
- */
-function formatShortDate(dateStr?: string | null): string {
-  if (!dateStr) return '—';
-  try {
-    const [year, month, day] = dateStr.split('-');
-    if (!year || !month || !day) return dateStr;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthIdx = parseInt(month, 10) - 1;
-    return `${parseInt(day, 10)} ${months[monthIdx] || month} ${year}`;
-  } catch {
-    return dateStr;
-  }
-}
 
 export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
   leads,

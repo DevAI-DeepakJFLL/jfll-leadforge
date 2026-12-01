@@ -253,6 +253,15 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
     finally:
         conn.close()
 
+def clear_search_report_companies_cache() -> None:
+    """Clear the LRU cache for search_report_companies.
+
+    Ensures that any company or contact metadata mutations are immediately
+    reflected in subsequent search/autocomplete queries.
+    """
+    _cached_search_report_companies.cache_clear()
+
+
 def search_report_companies(query: str, limit: int = 10) -> list[dict[str, Any]]:
     """Search for companies across Hot Leads, DataMyne (India), DataMyne Brazil, and Apollo for autocomplete."""
     if not query or not query.strip():

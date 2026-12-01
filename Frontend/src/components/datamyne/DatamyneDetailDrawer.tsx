@@ -26,6 +26,7 @@ import { TierScoreBadge, TierScoreBreakdownModal } from '@/components/tiers';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
 import { TieredLead } from '@/types/tierSegmentation';
 import { useToast } from '@/components/ui';
+import { formatDisplayDate } from '@/utils/formatters';
 import { parseAndFormatContactNumbers } from '@/utils/phoneUtils';
 import { SalesApproachTimeline, SalesStatusBadge } from '@/components/approach';
 import { getCachedApproachStatus } from '@/services/approachLogService';
@@ -361,7 +362,7 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
               <div className="bg-white p-1.5 rounded-lg border border-slate-200/80 text-center shadow-2xs">
                 <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">Last Active</div>
                 <div className="font-mono font-semibold text-slate-800 text-xs mt-0.5 truncate" title={lead.latest_activity_date || ''}>
-                  {lead.latest_activity_date || '—'}
+                  {formatDisplayDate(lead.latest_activity_date)}
                 </div>
               </div>
             </div>

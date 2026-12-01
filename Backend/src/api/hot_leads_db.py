@@ -329,6 +329,11 @@ def upsert_hot_lead_contact(
                     backup_db_to_s3(Path(db_path) if db_path else get_storage_path())
                 except Exception as err:
                     logger.warning("Hot Leads: Failed to trigger S3 backup: %s", err)
+            try:
+                from src.services.report_service import clear_search_report_companies_cache
+                clear_search_report_companies_cache()
+            except Exception as err:
+                logger.debug("Hot Leads: Report cache invalidation skipped: %s", err)
             return res
         finally:
             conn.close()

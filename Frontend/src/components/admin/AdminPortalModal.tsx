@@ -26,6 +26,7 @@ import {
   BlockedEntity,
   FunctionalRole,
 } from '@/types/admin';
+import { formatDateTime, formatDisplayDate } from '@/utils/formatters';
 import {
   fetchAdminStats,
   fetchAccessRequests,
@@ -466,7 +467,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                       </div>
                       <div className="text-[10px] text-slate-400 flex items-center gap-1">
                         <Clock className="w-3 h-3" />
-                        <span>Requested on {new Date(req.requested_at).toLocaleString()}</span>
+                        <span>Requested on {formatDateTime(req.requested_at)}</span>
                       </div>
                     </div>
 
@@ -616,7 +617,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-slate-500 text-[11px]">
-                                {new Date(entry.added_at).toLocaleDateString()}
+                                {formatDisplayDate(entry.added_at)}
                               </td>
                               <td className="py-2.5 px-3 text-right">
                                 {isRoot ? (
@@ -756,7 +757,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                 <span>{dev.fingerprint || 'Unknown Fingerprint'}</span>
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                Blocked {new Date(dev.blocked_at).toLocaleString()}
+                                Blocked {formatDateTime(dev.blocked_at)}
                               </div>
                             </td>
                             <td className="py-2.5 px-3 text-slate-700">
@@ -837,7 +838,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
 
                     <div className="text-[11px] text-slate-400 text-left sm:text-right shrink-0">
                       <div>Reviewed by {req.reviewed_by || 'Administrator'}</div>
-                      <div>{req.reviewed_at ? new Date(req.reviewed_at).toLocaleString() : ''}</div>
+                      <div>{req.reviewed_at ? formatDateTime(req.reviewed_at) : ''}</div>
                     </div>
                   </div>
                 ))

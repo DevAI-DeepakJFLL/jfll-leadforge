@@ -2,6 +2,8 @@ import pytest
 
 from src.api.report_models import ClientReportData
 from src.services.report_service import (
+    _cached_search_report_companies,
+    clear_search_report_companies_cache,
     generate_client_report_data,
     search_report_companies,
 )
@@ -352,6 +354,43 @@ def test_generate_client_report_does_not_stamp_identical_phone_on_all_rows():
     if phones:
         unique_phones = set(phones)
         assert len(phones) != len(report.section_4_contacts) or len(unique_phones) > 1
+
+
+def test_clear_search_report_companies_cache():
+    """Verify cache clear empties LRU cache entries for company searches."""
+    clear_search_report_companies_cache()
+    info_before = _cached_search_report_companies.cache_info()
+    assert info_before.currsize == 0
+
+    results = search_report_companies("Titan", limit=5)
+    assert len(results) > 0
+    info_after = _cached_search_report_companies.cache_info()
+    assert info_after.currsize > 0
+
+    clear_search_report_companies_cache()
+    info_cleared = _cached_search_report_companies.cache_info()
+    assert info_cleared.currsize == 0
+
+
+def test_upsert_hot_lead_contact_invalidates_search_cache(tmp_path):
+    """Verify upserting a hot lead contact automatically invalidates report search cache."""
+    from src.api.hot_leads_db import upsert_hot_lead_contact
+
+    # Prime the search cache
+    search_report_companies("Titan", limit=5)
+    assert _cached_search_report_companies.cache_info().currsize > 0
+
+    test_db = tmp_path / "test_hot_leads.db"
+    upsert_hot_lead_contact(
+        sr_no=999,
+        customer_name="Test Cache Corp",
+        notes="Testing invalidation",
+        db_path=test_db,
+    )
+
+    # After upsert, cache should be cleared
+    assert _cached_search_report_companies.cache_info().currsize == 0
+
 
 
 

@@ -20,6 +20,9 @@ import {
   TransportMode,
 } from '@/types/leadTracker';
 import { getFollowupStatus } from '@/services/leadTrackerService';
+import { formatShortDate } from '@/utils/formatters';
+
+export { formatShortDate };
 
 export interface LeadTrackerKanbanProps {
   leads: LeadTrackerItem[];
@@ -211,21 +214,6 @@ export function getRepInitial(name?: string | null): string {
   return name.trim().charAt(0).toUpperCase() || '?';
 }
 
-/**
- * Formats ISO date string to a human readable short date: "16 Aug 2026".
- */
-export function formatShortDate(dateStr?: string | null): string {
-  if (!dateStr) return '—';
-  try {
-    const [year, month, day] = dateStr.split('-');
-    if (!year || !month || !day) return dateStr;
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const monthIdx = parseInt(month, 10) - 1;
-    return `${parseInt(day, 10)} ${months[monthIdx] || month} ${year}`;
-  } catch {
-    return dateStr;
-  }
-}
 
 /**
  * Pure helper function to partition leads by status.

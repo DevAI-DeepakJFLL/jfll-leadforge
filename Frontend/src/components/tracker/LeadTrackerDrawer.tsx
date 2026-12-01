@@ -38,6 +38,7 @@ import {
   getFollowupStatus,
   getRateValidityInfo,
 } from '@/services/leadTrackerService';
+import { formatDateTime } from '@/utils/formatters';
 import { getStatusStyle } from './LeadTrackerTable';
 
 export interface LeadTrackerDrawerProps {
@@ -91,22 +92,7 @@ function getTimelineActionIcon(action: string) {
   }
 }
 
-function formatHistoryDateTime(isoString: string): string {
-  try {
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return isoString;
-    return d.toLocaleString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-  } catch {
-    return isoString;
-  }
-}
+const formatHistoryDateTime = formatDateTime;
 
 export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   isOpen,

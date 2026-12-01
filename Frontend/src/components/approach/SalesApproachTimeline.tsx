@@ -26,6 +26,7 @@ import {
   SalesAction,
 } from '@/types/approachLog';
 import { SalesStatusBadge } from './SalesStatusBadge';
+import { formatTimelineDateTime } from '@/utils/formatters';
 
 export interface SalesApproachTimelineProps {
   entityType: 'datamyne' | 'jfll_customer';
@@ -62,25 +63,6 @@ function getActionIcon(action: SalesAction | string) {
   }
 }
 
-function formatTimelineDateTime(isoString: string): { date: string; time: string } {
-  try {
-    const d = new Date(isoString);
-    if (isNaN(d.getTime())) return { date: isoString, time: '' };
-    const date = d.toLocaleDateString('en-IN', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-    });
-    const time = d.toLocaleTimeString('en-IN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: true,
-    });
-    return { date, time };
-  } catch {
-    return { date: isoString, time: '' };
-  }
-}
 
 export const SalesApproachTimeline: React.FC<SalesApproachTimelineProps> = ({
   entityType,
