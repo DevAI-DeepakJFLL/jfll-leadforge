@@ -2,6 +2,7 @@ import { API_BASE_URL } from '@/config/api';
 import { getStoredSession, getAuthHeaders } from '@/services/authService';
 import { logger } from '@/utils/logger';
 import {
+  ApproachEntityType,
   ApproachLogCreatePayload,
   ApproachLogEntry,
   BulkStatusesResponse,
@@ -21,7 +22,7 @@ export const APPROACH_STATUS_CHANGED_EVENT = 'jfll-approach-status-updated';
 export interface ApproachOutboxItem {
   id: string;
   type: 'log' | 'convert';
-  entityType: 'datamyne' | 'jfll_customer';
+  entityType: ApproachEntityType;
   entityId: string;
   payload: ApproachLogCreatePayload | ConvertToActivePayload;
   queuedAt: string;
@@ -129,24 +130,28 @@ if (typeof window !== 'undefined') {
   });
 }
 
-const cachedBulkStatuses: Record<'datamyne' | 'jfll_customer', Record<string, SalesStatus>> = {
+const cachedBulkStatuses: Record<ApproachEntityType, Record<string, SalesStatus>> = {
   datamyne: {},
   jfll_customer: {},
+  hot_leads: {},
 };
 
-const cachedBulkNotes: Record<'datamyne' | 'jfll_customer', Record<string, string>> = {
+const cachedBulkNotes: Record<ApproachEntityType, Record<string, string>> = {
   datamyne: {},
   jfll_customer: {},
+  hot_leads: {},
 };
 
-const cachedBulkCompanyStatuses: Record<'datamyne' | 'jfll_customer', Record<string, SalesStatus>> = {
+const cachedBulkCompanyStatuses: Record<ApproachEntityType, Record<string, SalesStatus>> = {
   datamyne: {},
   jfll_customer: {},
+  hot_leads: {},
 };
 
-const cachedBulkCompanyNotes: Record<'datamyne' | 'jfll_customer', Record<string, string>> = {
+const cachedBulkCompanyNotes: Record<ApproachEntityType, Record<string, string>> = {
   datamyne: {},
   jfll_customer: {},
+  hot_leads: {},
 };
 
 export interface PersistedBulkApproachData {
@@ -156,12 +161,12 @@ export interface PersistedBulkApproachData {
   company_notes: Record<string, string>;
 }
 
-export function getBulkApproachStorageKey(entityType: 'datamyne' | 'jfll_customer'): string {
+export function getBulkApproachStorageKey(entityType: ApproachEntityType): string {
   return `jfll_bulk_approach_${entityType}`;
 }
 
 export function loadPersistedBulkData(
-  entityType: 'datamyne' | 'jfll_customer'
+  entityType: ApproachEntityType
 ): PersistedBulkApproachData | null {
   const key = getBulkApproachStorageKey(entityType);
 
@@ -209,7 +214,7 @@ export function loadPersistedBulkData(
 }
 
 export function savePersistedBulkData(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   data: Partial<PersistedBulkApproachData>
 ): void {
   const key = getBulkApproachStorageKey(entityType);
@@ -247,7 +252,7 @@ export function savePersistedBulkData(
 }
 
 export function hydrateBulkCaches(): void {
-  const entityTypes: Array<'datamyne' | 'jfll_customer'> = ['datamyne', 'jfll_customer'];
+  const entityTypes: ApproachEntityType[] = ['datamyne', 'jfll_customer', 'hot_leads'];
   for (const entityType of entityTypes) {
     const data = loadPersistedBulkData(entityType);
     if (data) {
@@ -276,18 +281,22 @@ export function hydrateBulkCaches(): void {
 export function clearCachedBulkStatuses(): void {
   cachedBulkStatuses.datamyne = {};
   cachedBulkStatuses.jfll_customer = {};
+  cachedBulkStatuses.hot_leads = {};
   cachedBulkNotes.datamyne = {};
   cachedBulkNotes.jfll_customer = {};
+  cachedBulkNotes.hot_leads = {};
   cachedBulkCompanyStatuses.datamyne = {};
   cachedBulkCompanyStatuses.jfll_customer = {};
+  cachedBulkCompanyStatuses.hot_leads = {};
   cachedBulkCompanyNotes.datamyne = {};
   cachedBulkCompanyNotes.jfll_customer = {};
+  cachedBulkCompanyNotes.hot_leads = {};
 }
 
 // Hydrate bulk caches on module initialization
 hydrateBulkCaches();
 
-function ensureBulkCacheHydrated(entityType: 'datamyne' | 'jfll_customer'): void {
+function ensureBulkCacheHydrated(entityType: ApproachEntityType): void {
   const isStatusesEmpty =
     !cachedBulkStatuses[entityType] || Object.keys(cachedBulkStatuses[entityType]).length === 0;
   const isNotesEmpty =
@@ -319,7 +328,7 @@ function ensureBulkCacheHydrated(entityType: 'datamyne' | 'jfll_customer'): void
 }
 
 export function getCachedApproachStatus(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   companyName?: string | null
 ): SalesStatus {
@@ -377,7 +386,7 @@ export function getCachedApproachStatus(
  * Returns '—' if no notes exist.
  */
 export function getCachedApproachLatestNote(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   companyName?: string | null
 ): string {
@@ -444,7 +453,7 @@ export function getCachedApproachLatestNote(
  * Utilizes the local store where available and fetches missing records from the API.
  */
 export async function getLatestApproachNotesForEntities(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityIds: string[]
 ): Promise<Record<string, string>> {
   const results: Record<string, string> = {};
@@ -490,7 +499,7 @@ export async function getLatestApproachNotesForEntities(
 }
 
 interface LocalStorageRecord {
-  entity_type: 'datamyne' | 'jfll_customer';
+  entity_type: ApproachEntityType;
   entity_id: string;
   current_status: SalesStatus;
   is_active_converted: boolean;
@@ -535,7 +544,7 @@ function saveLocalStore(store: Record<string, LocalStorageRecord>): void {
 }
 
 function notifyApproachStatusUpdated(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   newStatus: SalesStatus,
   isActiveConverted: boolean = false,
@@ -592,7 +601,7 @@ function notifyApproachStatusUpdated(
 }
 
 export async function fetchEntityApproachHistory(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   companyName?: string | null
 ): Promise<EntityApproachHistory> {
@@ -647,7 +656,7 @@ export async function fetchEntityApproachHistory(
 }
 
 export async function logApproachActivity(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   payload: ApproachLogCreatePayload
 ): Promise<EntityApproachHistory> {
@@ -761,7 +770,7 @@ export async function logApproachActivity(
 }
 
 export async function convertClientToActive(
-  entityType: 'datamyne' | 'jfll_customer',
+  entityType: ApproachEntityType,
   entityId: string,
   payload: ConvertToActivePayload
 ): Promise<EntityApproachHistory> {
@@ -858,7 +867,7 @@ export async function convertClientToActive(
 }
 
 export async function fetchBulkStatuses(
-  entityType: 'datamyne' | 'jfll_customer'
+  entityType: ApproachEntityType
 ): Promise<Record<string, SalesStatus>> {
   try {
     const res = await fetch(`${API_BASE_URL}/api/v1/approach-logs/bulk-statuses?entity_type=${entityType}`, {

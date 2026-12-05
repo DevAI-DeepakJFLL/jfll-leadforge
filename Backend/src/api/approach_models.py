@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+ApproachEntityType = Literal["datamyne", "jfll_customer", "hot_leads"]
+
 
 class SalesAction(str, Enum):
     CALLED_CUSTOMER = "Called customer"
@@ -101,7 +103,7 @@ class ConvertToActiveRequest(BaseModel):
 
 
 class EntityApproachHistory(BaseModel):
-    entity_type: Literal["datamyne", "jfll_customer"]
+    entity_type: ApproachEntityType
     entity_id: str
     current_status: SalesStatus = Field(default=SalesStatus.NOT_CONTACTED)
     is_active_converted: bool = Field(default=False)
@@ -111,7 +113,7 @@ class EntityApproachHistory(BaseModel):
 
 
 class BulkStatusesResponse(BaseModel):
-    entity_type: Literal["datamyne", "jfll_customer"]
+    entity_type: ApproachEntityType
     total_tracked: int
     statuses: dict[str, SalesStatus]
     notes: dict[str, str] = {}

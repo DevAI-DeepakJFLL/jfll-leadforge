@@ -68,7 +68,7 @@ import { ApolloLead } from '@/types/apolloLead';
 import { createCsvBlob, triggerCsvDownload } from '@/utils/csv';
 import { extractFirstDirectorName } from '@/utils/apolloUtils';
 import { LogApproachModal, ConvertToActiveModal } from '@/components/approach';
-import { SalesStatus } from '@/types/approachLog';
+import { ApproachEntityType, SalesStatus } from '@/types/approachLog';
 import {
   getCachedApproachStatus,
   fetchBulkStatuses,
@@ -79,7 +79,7 @@ import { LeadStatusTrackerView } from '@/components/tracker';
 import { createTrackedLead } from '@/services/leadTrackerService';
 import { LeadTrackerCreatePayload } from '@/types/leadTracker';
 import { GatewayHubId } from '@/types/freightCommodities';
-import { HotLeadSegment, HotLeadRegionId } from '@/types/hotLeads';
+import { HotLead, HotLeadSegment, HotLeadRegionId } from '@/types/hotLeads';
 
 
 const DEFAULT_TOP_TAB = 'jfll-customers';
@@ -657,7 +657,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 
   // Sales Approach & Active Conversion Modal States
   const [approachModalTarget, setApproachModalTarget] = useState<{
-    entityType: 'datamyne' | 'jfll_customer';
+    entityType: ApproachEntityType;
     entityId: string;
     companyName: string;
     currentStatus: SalesStatus;
@@ -679,14 +679,16 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     if (currentUser) {
       fetchBulkStatuses('datamyne').catch(() => {});
       fetchBulkStatuses('jfll_customer').catch(() => {});
+      fetchBulkStatuses('hot_leads').catch(() => {});
     }
   }, [currentUser]);
 
-  // Trigger bulk statuses when topTab switches to 'datamyne' or 'tracker'
+  // Trigger bulk statuses when topTab switches to 'datamyne', 'hot-leads' or 'tracker'
   useEffect(() => {
-    if (topTab === 'datamyne' || topTab === 'tracker') {
+    if (topTab === 'datamyne' || topTab === 'hot-leads' || topTab === 'tracker') {
       fetchBulkStatuses('datamyne').catch(() => {});
       fetchBulkStatuses('jfll_customer').catch(() => {});
+      fetchBulkStatuses('hot_leads').catch(() => {});
     }
   }, [topTab]);
 
@@ -731,6 +733,15 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       entityType: 'jfll_customer',
       entityId: customer.id,
       companyName: customer.fullName,
+    });
+  }, []);
+
+  const handleOpenHotLeadApproach = useCallback((lead: HotLead) => {
+    setApproachModalTarget({
+      entityType: 'hot_leads',
+      entityId: String(lead.srNo),
+      companyName: lead.customerName,
+      currentStatus: getCachedApproachStatus('hot_leads', String(lead.srNo), lead.customerName),
     });
   }, []);
 
@@ -1366,6 +1377,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           onNavigateToReport={(companyName, id, source) => {
             handleNavigateToReport(companyName, id, source || 'hot_leads');
           }}
+          onLogApproach={handleOpenHotLeadApproach}
+          currentUser={currentUser}
         />
       ) : isApolloCategory && apolloSubTab === 'companies' ? (
         <ApolloCompaniesView

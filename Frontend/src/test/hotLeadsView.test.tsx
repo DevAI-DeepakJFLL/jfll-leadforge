@@ -3,10 +3,18 @@ import { renderToString } from 'react-dom/server';
 import { HOT_LEADS_DATA } from '@/data/hotLeadsData';
 import {
   computeHotLeadsMetrics,
+  exportHotLeadsCsv,
+  exportHotLeadsSummaryReportCsv,
   filterHotLeadsInMemory,
   formatInrCurrency,
   hasHotLeadContact,
 } from '@/services/hotLeadsService';
+import {
+  clearCachedBulkStatuses,
+  getCachedApproachLatestNote,
+  getCachedApproachStatus,
+  savePersistedBulkData,
+} from '@/services/approachLogService';
 import { HotLeadsView } from '@/components/hotLeads/HotLeadsView';
 import { HotLeadDetailDrawer } from '@/components/hotLeads/HotLeadDetailDrawer';
 
@@ -392,5 +400,123 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('exports Hot Leads full CSV and Summary Report CSV with Sales Log status, notes, and formula sanitization', async () => {
+    const sampleLead = {
+      ...HOT_LEADS_DATA[0],
+      customerName: '=CMD|calc',
+    };
+
+    const fullBlob = exportHotLeadsCsv([sampleLead], {
+      statusMap: { [String(sampleLead.srNo)]: 'In Progress' },
+      notesMap: { [String(sampleLead.srNo)]: 'Shared air + sea tariff matrix' },
+    });
+    const fullCsv = await fullBlob.text();
+    expect(fullCsv).toContain('Sr. No,Customer Name,GSTIN');
+    expect(fullCsv).toContain('Sales Status,Latest Sales Note');
+    expect(fullCsv).toContain(`"'=CMD|calc"`);
+    expect(fullCsv).toContain('In Progress');
+    expect(fullCsv).toContain('Shared air + sea tariff matrix');
+
+    const summaryBlob = exportHotLeadsSummaryReportCsv([HOT_LEADS_DATA[0]], {
+      statusMap: { [String(HOT_LEADS_DATA[0].srNo)]: 'Report Sent' },
+      notesMap: { [String(HOT_LEADS_DATA[0].srNo)]: 'Sent lane comparison deck' },
+    });
+    const summaryCsv = await summaryBlob.text();
+    expect(summaryCsv).toContain('Customer Name & GSTIN,Region & Segment,Turnover & Sales Rep,Sales Status,Additional Note');
+    expect(summaryCsv).toContain('Report Sent');
+    expect(summaryCsv).toContain('Sent lane comparison deck');
+
+    // Verify approachLogService persistence fallback when localStorage is available
+    const memStore: Record<string, string> = {};
+    const prevStorage = (globalThis as { localStorage?: Storage }).localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => memStore[k] ?? null,
+        setItem: (k: string, v: string) => {
+          memStore[k] = v;
+        },
+        removeItem: (k: string) => {
+          delete memStore[k];
+        },
+      },
+    });
+    try {
+      clearCachedBulkStatuses();
+      savePersistedBulkData('hot_leads', {
+        statuses: { '1': 'In Progress' },
+        notes: { '1': 'Shared air + sea tariff matrix' },
+        company_statuses: {},
+        company_notes: {},
+      });
+      expect(getCachedApproachStatus('hot_leads', '1')).toBe('In Progress');
+      expect(getCachedApproachLatestNote('hot_leads', '1')).toBe('Shared air + sea tariff matrix');
+    } finally {
+      clearCachedBulkStatuses();
+      if (prevStorage === undefined) {
+        delete (globalThis as { localStorage?: Storage }).localStorage;
+      } else {
+        Object.defineProperty(globalThis, 'localStorage', {
+          configurable: true,
+          value: prevStorage,
+        });
+      }
+    }
+  });
+
+  it('renders Sales Log controls and Export Sheet Action Bar in HotLeadsView and HotLeadDetailDrawer with Viewer guardrails', () => {
+    const commercialHtml = renderToString(
+      <HotLeadsView
+        onLogApproach={() => {}}
+        currentUser={{
+          email: 'snehal.birje@jfll.com',
+          name: 'Snehal Birje',
+          role: 'Commercial',
+          token: 'test-token',
+        }}
+      />
+    );
+    expect(commercialHtml).toContain('Sales Status');
+    expect(commercialHtml).toContain('Select all (60)');
+    expect(commercialHtml).toContain('Summary Report');
+    expect(commercialHtml).toContain('Export Sheet (60)');
+    expect(commercialHtml).toContain('Log Sales Activity');
+
+    const viewerHtml = renderToString(
+      <HotLeadsView
+        onLogApproach={() => {}}
+        currentUser={{
+          email: 'viewer@jfll.com',
+          name: 'Viewer User',
+          role: 'Viewer',
+          token: 'test-token',
+        }}
+      />
+    );
+    expect(viewerHtml).toContain('Viewer Mode: Read-Only');
+    expect(viewerHtml).not.toContain('Export Sheet');
+    expect(viewerHtml).not.toContain('Log Sales Activity');
+
+    const sampleLead = HOT_LEADS_DATA[0];
+    const drawerHtml = renderToString(
+      <HotLeadDetailDrawer
+        isOpen={true}
+        lead={sampleLead}
+        onClose={() => {}}
+        onLogApproach={() => {}}
+        currentUser={{
+          email: 'snehal.birje@jfll.com',
+          name: 'Snehal Birje',
+          role: 'Commercial',
+          token: 'test-token',
+        }}
+      />
+    );
+    expect(drawerHtml).toContain('Funnel Status:');
+    expect(drawerHtml).toContain('Activity Timeline');
+    expect(drawerHtml).toContain('Log Approach');
+    expect(drawerHtml).toContain('Log Sales Activity');
   });
 });

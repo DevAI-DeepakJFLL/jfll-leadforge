@@ -91,8 +91,10 @@ export interface ApproachLogEntry {
   created_at: string;
 }
 
+export type ApproachEntityType = 'datamyne' | 'jfll_customer' | 'hot_leads';
+
 export interface EntityApproachHistory {
-  entity_type: 'datamyne' | 'jfll_customer';
+  entity_type: ApproachEntityType;
   entity_id: string;
   current_status: SalesStatus;
   is_active_converted: boolean;
@@ -115,7 +117,7 @@ export interface ConvertToActivePayload {
 }
 
 export interface BulkStatusesResponse {
-  entity_type: 'datamyne' | 'jfll_customer';
+  entity_type: ApproachEntityType;
   total_tracked: number;
   statuses: Record<string, SalesStatus>;
   notes?: Record<string, string>;

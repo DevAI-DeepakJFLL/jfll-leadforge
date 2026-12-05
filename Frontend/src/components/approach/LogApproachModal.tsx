@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_SALES_ACTIONS,
+  ApproachEntityType,
   FUNNEL_RANKS,
   MANDATORY_NOTE_STATUSES,
   SalesAction,
@@ -25,7 +26,7 @@ import { SalesStatusBadge } from './SalesStatusBadge';
 export interface LogApproachModalProps {
   isOpen: boolean;
   onClose: () => void;
-  entityType: 'datamyne' | 'jfll_customer';
+  entityType: ApproachEntityType;
   entityId: string;
   companyName: string;
   currentStatus: SalesStatus;

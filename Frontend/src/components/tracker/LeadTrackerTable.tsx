@@ -87,6 +87,12 @@ function renderEntityBadge(type: string) {
           JFLL
         </span>
       );
+    case 'hot_leads':
+      return (
+        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200">
+          Hot Leads
+        </span>
+      );
     default:
       return (
         <span className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">

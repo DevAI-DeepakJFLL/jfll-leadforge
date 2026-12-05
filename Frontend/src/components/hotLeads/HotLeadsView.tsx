@@ -21,9 +21,13 @@ import {
   Globe,
   Clock,
   Pencil,
+  PhoneCall,
   Plus,
   Check,
   Loader2,
+  Download,
+  FileSpreadsheet,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   HotLead,
@@ -41,6 +45,8 @@ import {
   hasHotLeadContact,
   getHotLeadCategory,
   updateHotLeadContact,
+  exportHotLeadsCsv,
+  exportHotLeadsSummaryReportCsv,
   HOT_LEADS_UPDATED_EVENT,
 } from '@/services/hotLeadsService';
 import { HotLeadDetailDrawer } from './HotLeadDetailDrawer';
@@ -50,6 +56,14 @@ import {
   TRACKER_UPDATED_EVENT,
 } from '@/services/leadTrackerService';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
+import { SalesStatusBadge } from '@/components/approach';
+import {
+  APPROACH_STATUS_CHANGED_EVENT,
+  getCachedApproachStatus,
+  getLatestApproachNotesForEntities,
+} from '@/services/approachLogService';
+import { triggerCsvDownload } from '@/utils/csv';
+import { UserSession } from '@/types/auth';
 
 export interface HotLeadsViewProps {
   initialSearchQuery?: string;
@@ -59,6 +73,8 @@ export interface HotLeadsViewProps {
   onFindInDatamyne?: (query: string) => void;
   onFindInApollo?: (query: string) => void;
   onNavigateToReport?: (companyName: string, id?: string, source?: string) => void;
+  onLogApproach?: (lead: HotLead) => void;
+  currentUser?: UserSession | null;
 }
 
 export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
@@ -69,6 +85,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   onFindInDatamyne,
   onFindInApollo,
   onNavigateToReport,
+  onLogApproach,
+  currentUser,
 }) => {
   // Parse initial segment into category and contact filter
   const initialCat: HotLeadCategory = useMemo(() => {
@@ -99,6 +117,11 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   const [metrics, setMetrics] = useState(() => computeHotLeadsMetrics(HOT_LEADS_DATA, initialRegion || 'all'));
   const [, setCopiedKey] = useState<string | null>(null);
   const [, setTrackerVersion] = useState(0);
+  const [, setApproachVersion] = useState(0);
+  const [selectedSrNos, setSelectedSrNos] = useState<Set<number>>(new Set());
+  const [isExporting, setIsExporting] = useState(false);
+  const [isDownloadingSummary, setIsDownloadingSummary] = useState(false);
+  const isViewer = currentUser?.role === 'Viewer';
 
   // Inline editing state for sales coordinators (persists directly to SQLite database)
   const [editingCell, setEditingCell] = useState<{
@@ -136,6 +159,16 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     window.addEventListener(TRACKER_UPDATED_EVENT, handleTrackerUpdate);
     return () => {
       window.removeEventListener(TRACKER_UPDATED_EVENT, handleTrackerUpdate);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleApproachUpdate = () => {
+      setApproachVersion((v) => v + 1);
+    };
+    window.addEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
+    return () => {
+      window.removeEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
     };
   }, []);
 
@@ -300,6 +333,78 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   const handleRowClick = (lead: HotLead) => {
     setSelectedLead(lead);
     setIsDrawerOpen(true);
+  };
+
+  const selectedRecords = useMemo(
+    () => records.filter((lead) => selectedSrNos.has(lead.srNo)),
+    [records, selectedSrNos]
+  );
+
+  const isAllVisibleSelected =
+    records.length > 0 && records.every((lead) => selectedSrNos.has(lead.srNo));
+
+  const handleToggleSelectAllVisible = () => {
+    setSelectedSrNos((prev) => {
+      const next = new Set(prev);
+      if (isAllVisibleSelected) {
+        for (const lead of records) next.delete(lead.srNo);
+      } else {
+        for (const lead of records) next.add(lead.srNo);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleRowSelection = (srNo: number) => {
+    setSelectedSrNos((prev) => {
+      const next = new Set(prev);
+      if (next.has(srNo)) {
+        next.delete(srNo);
+      } else {
+        next.add(srNo);
+      }
+      return next;
+    });
+  };
+
+  const handleClearSelection = () => {
+    setSelectedSrNos(new Set());
+  };
+
+  const getExportTargetLeads = (): HotLead[] => {
+    return selectedRecords.length > 0 ? selectedRecords : records;
+  };
+
+  const handleExportCsv = () => {
+    if (isViewer || isExporting) return;
+    const targetLeads = getExportTargetLeads();
+    if (targetLeads.length === 0) return;
+
+    setIsExporting(true);
+    try {
+      const blob = exportHotLeadsCsv(targetLeads);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerCsvDownload(blob, `jfll_hot_leads_export_${dateStr}.csv`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleDownloadSummaryReport = async () => {
+    if (isViewer || isDownloadingSummary) return;
+    const targetLeads = getExportTargetLeads();
+    if (targetLeads.length === 0) return;
+
+    setIsDownloadingSummary(true);
+    try {
+      const entityIds = targetLeads.map((l) => String(l.srNo));
+      const notesMap = await getLatestApproachNotesForEntities('hot_leads', entityIds);
+      const blob = exportHotLeadsSummaryReportCsv(targetLeads, { notesMap });
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerCsvDownload(blob, `jfll_hot_leads_summary_report_${dateStr}.csv`);
+    } finally {
+      setIsDownloadingSummary(false);
+    }
   };
 
   const handleCopy = (text: string, key: string, e: React.MouseEvent) => {
@@ -729,12 +834,111 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
           </div>
         </div>
 
+        {/* Selection & Export Action Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 px-3 bg-white border border-slate-200 rounded-xl shadow-2xs">
+          <div className="flex items-center gap-3 flex-wrap">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={isAllVisibleSelected}
+                onChange={handleToggleSelectAllVisible}
+                disabled={records.length === 0}
+                aria-label="Select all visible hot leads"
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
+              />
+              <span className="font-medium">
+                {selectedRecords.length > 0
+                  ? `${selectedRecords.length} of ${records.length} selected`
+                  : `Select all (${records.length})`}
+              </span>
+            </label>
+
+            {selectedRecords.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClearSelection}
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+              >
+                <X className="w-3 h-3" />
+                Clear selection
+              </button>
+            )}
+
+            {isViewer && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs font-medium text-slate-500">
+                <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
+                Viewer Mode: Read-Only
+              </span>
+            )}
+          </div>
+
+          {!isViewer && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={handleDownloadSummaryReport}
+                disabled={records.length === 0 || isDownloadingSummary}
+                title={
+                  selectedRecords.length > 0
+                    ? `Download Sales Summary Report CSV for ${selectedRecords.length} selected accounts`
+                    : `Download Sales Summary Report CSV for all ${records.length} filtered accounts`
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-2xs"
+              >
+                {isDownloadingSummary ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                )}
+                <span>
+                  {isDownloadingSummary
+                    ? 'Preparing Summary...'
+                    : `Summary Report${selectedRecords.length > 0 ? ` (${selectedRecords.length})` : ''}`}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                disabled={records.length === 0 || isExporting}
+                title={
+                  selectedRecords.length > 0
+                    ? `Export full CSV sheet for ${selectedRecords.length} selected accounts`
+                    : `Export full CSV sheet for all ${records.length} filtered accounts`
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-2xs"
+              >
+                {isExporting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {isExporting
+                    ? 'Exporting...'
+                    : `Export Sheet (${selectedRecords.length > 0 ? selectedRecords.length : records.length})`}
+                </span>
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* Data Table */}
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden shadow-2xs flex-1 flex flex-col min-h-0">
           <div className="overflow-auto flex-1 min-h-0">
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-slate-50/95 backdrop-blur-xs border-b border-slate-200 text-slate-600 sticky top-0 z-10 select-none">
                 <tr className="text-slate-600 font-semibold text-[11px] uppercase tracking-wider">
+                  <th scope="col" className="py-2.5 px-3 w-10 text-center">
+                    <input
+                      type="checkbox"
+                      checked={isAllVisibleSelected}
+                      onChange={handleToggleSelectAllVisible}
+                      disabled={records.length === 0}
+                      aria-label="Select all rows"
+                      className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
+                    />
+                  </th>
                   <th scope="col" className="py-2.5 px-3 w-10 text-center font-semibold text-slate-500">#</th>
                   <th
                     scope="col"
@@ -775,6 +979,9 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                       <span>Status</span>
                       <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
                     </div>
+                  </th>
+                  <th scope="col" className="py-2.5 px-3.5 min-w-[140px] font-semibold text-slate-600">
+                    Sales Status
                   </th>
                   <th scope="col" className="py-2.5 px-3.5 min-w-[150px] font-semibold text-slate-600">Contact Person</th>
                   <th scope="col" className="py-2.5 px-3.5 min-w-[155px] font-semibold text-slate-600">Phone Number</th>
@@ -820,8 +1027,22 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                       <tr
                         key={lead.srNo}
                         onClick={() => handleRowClick(lead)}
-                        className="hover:bg-slate-50/80 cursor-pointer transition-colors group"
+                        className={`hover:bg-slate-50/80 cursor-pointer transition-colors group ${
+                          selectedSrNos.has(lead.srNo) ? 'bg-blue-50/40' : ''
+                        }`}
                       >
+                        <td
+                          className="py-3 px-3 text-center align-middle"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={selectedSrNos.has(lead.srNo)}
+                            onChange={() => handleToggleRowSelection(lead.srNo)}
+                            aria-label={`Select ${lead.customerName}`}
+                            className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          />
+                        </td>
                         <td className="py-3 px-3 text-center font-mono text-slate-500 text-xs">
                           {lead.srNo}
                         </td>
@@ -909,6 +1130,31 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               </span>
                             )}
                           </div>
+                        </td>
+                        <td
+                          className="py-3 px-3.5 align-middle whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {(() => {
+                            const salesStatus = getCachedApproachStatus(
+                              'hot_leads',
+                              String(lead.srNo),
+                              lead.customerName
+                            );
+                            return !isViewer && onLogApproach ? (
+                              <button
+                                type="button"
+                                onClick={() => onLogApproach(lead)}
+                                className="inline-flex items-center hover:opacity-85 transition-opacity cursor-pointer"
+                                title={`Log sales activity for ${lead.customerName}`}
+                                aria-label={`Sales status ${salesStatus} for ${lead.customerName}`}
+                              >
+                                <SalesStatusBadge status={salesStatus} size="sm" />
+                              </button>
+                            ) : (
+                              <SalesStatusBadge status={salesStatus} size="sm" />
+                            );
+                          })()}
                         </td>
                         <td className="py-3 px-3.5 align-middle">
                           {editingCell?.srNo === lead.srNo && editingCell?.field === 'contactPerson' ? (
@@ -1197,6 +1443,17 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               <Eye className="w-3.5 h-3.5 text-slate-400 group-hover/btn:text-white transition-colors" />
                               <span>View</span>
                             </button>
+                            {!isViewer && onLogApproach && (
+                              <button
+                                type="button"
+                                onClick={() => onLogApproach(lead)}
+                                className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 shadow-2xs transition-colors cursor-pointer"
+                                title="Log Sales Activity"
+                                aria-label={`Log sales activity for ${lead.customerName}`}
+                              >
+                                <PhoneCall className="w-3.5 h-3.5 text-indigo-600" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
@@ -1233,7 +1490,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                   })
                 ) : activeRegionMeta.status === 'upcoming' ? (
                   <tr>
-                    <td colSpan={9} className="py-12 px-6 text-center">
+                    <td colSpan={11} className="py-12 px-6 text-center">
                       <div className="max-w-lg mx-auto bg-slate-50 border border-slate-200 rounded-2xl p-6 shadow-2xs space-y-4">
                         <div className="w-12 h-12 rounded-xl bg-blue-50 border border-blue-200 text-blue-600 flex items-center justify-center mx-auto shadow-2xs">
                           <MapPin className="w-6 h-6" />
@@ -1291,7 +1548,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                   </tr>
                 ) : (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center">
+                    <td colSpan={11} className="py-12 text-center">
                       <div className="max-w-md mx-auto space-y-3">
                         <div className="w-10 h-10 rounded-full bg-slate-100 border border-slate-200 text-slate-500 flex items-center justify-center mx-auto">
                           <Search className="w-5 h-5" />
@@ -1327,6 +1584,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
         onNavigateToReport={onNavigateToReport}
         onFindInApollo={onFindInApollo}
         onFindInDatamyne={onFindInDatamyne}
+        onLogApproach={onLogApproach}
+        currentUser={currentUser}
         onLeadUpdated={(updatedLead) => {
           setSelectedLead(updatedLead);
           setRecords((prev) => {

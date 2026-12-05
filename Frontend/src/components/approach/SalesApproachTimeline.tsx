@@ -22,6 +22,7 @@ import {
   fetchEntityApproachHistory,
 } from '@/services/approachLogService';
 import {
+  ApproachEntityType,
   EntityApproachHistory,
   SalesAction,
 } from '@/types/approachLog';
@@ -29,7 +30,7 @@ import { SalesStatusBadge } from './SalesStatusBadge';
 import { formatTimelineDateTime } from '@/utils/formatters';
 
 export interface SalesApproachTimelineProps {
-  entityType: 'datamyne' | 'jfll_customer';
+  entityType: ApproachEntityType;
   entityId: string;
   companyName: string;
   onOpenLogModal: () => void;

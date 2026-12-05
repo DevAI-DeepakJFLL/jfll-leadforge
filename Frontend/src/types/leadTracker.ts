@@ -108,7 +108,7 @@ export interface LeadTrackerLogEntry {
   notes?: string | null;
 }
 
-export type LinkedEntityType = 'datamyne' | 'apollo' | 'jfll_customer' | 'custom';
+export type LinkedEntityType = 'datamyne' | 'apollo' | 'jfll_customer' | 'hot_leads' | 'custom';
 
 export interface LeadTrackerItem {
   id: string; // trk_...

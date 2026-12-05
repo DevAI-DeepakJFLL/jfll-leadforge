@@ -11,6 +11,8 @@ import {
 } from '@/types/hotLeads';
 import { API_BASE_URL } from '@/config/api';
 import { getAuthHeaders } from '@/services/authService';
+import { getCachedApproachLatestNote, getCachedApproachStatus } from '@/services/approachLogService';
+import { createCsvBlob } from '@/utils/csv';
 import { logger } from '@/utils/logger';
 
 export const HOT_LEADS_UPDATED_EVENT = 'jfll_hot_leads_updated';
@@ -357,4 +359,115 @@ export async function updateHotLeadContact(
   }
 
   return result;
+}
+
+export interface HotLeadsSummaryExportOptions {
+  statusMap?: Record<string, string>;
+  notesMap?: Record<string, string>;
+}
+
+/**
+ * Generates an RFC-4180 compliant, CWE-1236 sanitized full CSV export sheet for Hot Leads.
+ */
+export function exportHotLeadsCsv(
+  leads: HotLead[],
+  options?: HotLeadsSummaryExportOptions
+): Blob {
+  const headers = [
+    'Sr. No',
+    'Customer Name',
+    'GSTIN',
+    'Region',
+    'CRM Segment',
+    'Taxable Turnover (INR)',
+    'Formatted Turnover',
+    'Sales Rep',
+    'Contact Person',
+    'Phone',
+    'Email',
+    'Decision Maker',
+    'Decision Maker Title',
+    'Decision Maker Email',
+    'LinkedIn Profile',
+    'DataMyne Trade Activity',
+    'Apollo Matched Entity',
+    'Corporate Domain',
+    'Employees',
+    'Sales Status',
+    'Latest Sales Note',
+  ];
+
+  const rows = leads.map((lead) => {
+    const entityId = String(lead.srNo);
+    const salesStatus =
+      options?.statusMap?.[entityId] ||
+      getCachedApproachStatus('hot_leads', entityId, lead.customerName) ||
+      'Not Contacted';
+    const latestNote =
+      options?.notesMap?.[entityId] ||
+      getCachedApproachLatestNote('hot_leads', entityId, lead.customerName) ||
+      '—';
+
+    return [
+      lead.srNo,
+      lead.customerName,
+      lead.gstin,
+      lead.region || 'Delhi NCR',
+      lead.crmStatus,
+      lead.taxableTurnover,
+      formatInrCurrency(lead.taxableTurnover),
+      lead.salesRep || '—',
+      lead.contactPerson || '—',
+      lead.phone || '—',
+      lead.email || '—',
+      lead.apolloDecisionMaker || '—',
+      lead.decisionMakerTitle || '—',
+      lead.decisionMakerEmail || '—',
+      lead.linkedinProfile || '—',
+      lead.datamyneTradeActivity || '—',
+      lead.apolloMatchedEntity || '—',
+      lead.apolloDomain || '—',
+      lead.apolloEmployees || '—',
+      salesStatus,
+      latestNote,
+    ];
+  });
+
+  return createCsvBlob(headers, rows);
+}
+
+/**
+ * Exports a clean senior management 5-column Summary Report CSV for selected Hot Leads,
+ * aligned with DataMyne and JFLL Customers summary reports.
+ */
+export function exportHotLeadsSummaryReportCsv(
+  leads: HotLead[],
+  options?: HotLeadsSummaryExportOptions
+): Blob {
+  const headers = [
+    'Customer Name & GSTIN',
+    'Region & Segment',
+    'Turnover & Sales Rep',
+    'Sales Status',
+    'Additional Note',
+  ];
+
+  const rows = leads.map((lead) => {
+    const entityId = String(lead.srNo);
+    const companyGstin = `${lead.customerName} (${lead.gstin})`;
+    const regionSegment = `${lead.region || 'Delhi NCR'} · ${lead.crmStatus}`;
+    const turnoverRep = `${formatInrCurrency(lead.taxableTurnover)} · ${lead.salesRep && lead.salesRep !== '-' ? lead.salesRep : 'Unassigned'}`;
+    const status =
+      options?.statusMap?.[entityId] ||
+      getCachedApproachStatus('hot_leads', entityId, lead.customerName) ||
+      'Not Contacted';
+    const note =
+      options?.notesMap?.[entityId] ||
+      getCachedApproachLatestNote('hot_leads', entityId, lead.customerName) ||
+      '—';
+
+    return [companyGstin, regionSegment, turnoverRep, status, note];
+  });
+
+  return createCsvBlob(headers, rows);
 }

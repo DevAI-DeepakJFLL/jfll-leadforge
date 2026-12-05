@@ -11,6 +11,15 @@ from enum import Enum
 
 from pydantic import BaseModel, Field, field_validator
 
+ALLOWED_LINKED_ENTITY_TYPES = frozenset({"datamyne", "apollo", "jfll_customer", "hot_leads", "custom"})
+
+
+def _validate_linked_entity_type(v: str) -> str:
+    clean = v.strip().lower()
+    if clean not in ALLOWED_LINKED_ENTITY_TYPES:
+        raise ValueError(f"linked_entity_type must be one of {sorted(ALLOWED_LINKED_ENTITY_TYPES)}, got '{v}'")
+    return clean
+
 
 class TrackerStatus(str, Enum):
     """Core pipeline stages for freight sales lead tracking."""
@@ -128,11 +137,7 @@ class LeadTrackerItem(BaseModel):
     @field_validator("linked_entity_type")
     @classmethod
     def validate_linked_entity_type(cls, v: str) -> str:
-        allowed = {"datamyne", "apollo", "jfll_customer", "custom"}
-        clean = v.strip().lower()
-        if clean not in allowed:
-            raise ValueError(f"linked_entity_type must be one of {allowed}, got '{v}'")
-        return clean
+        return _validate_linked_entity_type(v)
 
 
 class LeadTrackerCreate(BaseModel):
@@ -176,11 +181,7 @@ class LeadTrackerCreate(BaseModel):
     @field_validator("linked_entity_type")
     @classmethod
     def validate_linked_entity_type(cls, v: str) -> str:
-        allowed = {"datamyne", "apollo", "jfll_customer", "custom"}
-        clean = v.strip().lower()
-        if clean not in allowed:
-            raise ValueError(f"linked_entity_type must be one of {allowed}, got '{v}'")
-        return clean
+        return _validate_linked_entity_type(v)
 
 
 class LeadTrackerUpdate(BaseModel):
@@ -218,11 +219,7 @@ class LeadTrackerUpdate(BaseModel):
     def validate_linked_entity_type(cls, v: str | None) -> str | None:
         if v is None:
             return None
-        allowed = {"datamyne", "apollo", "jfll_customer", "custom"}
-        clean = v.strip().lower()
-        if clean not in allowed:
-            raise ValueError(f"linked_entity_type must be one of {allowed}, got '{v}'")
-        return clean
+        return _validate_linked_entity_type(v)
 
 
 class TrackerActivityCreate(BaseModel):

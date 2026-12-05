@@ -7,7 +7,7 @@ import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
 from pydantic import BaseModel
@@ -16,6 +16,7 @@ from src.api.access_control import Permission
 from src.api.approach_models import (
     FUNNEL_RANKS,
     MANDATORY_NOTE_STATUSES,
+    ApproachEntityType,
     ApproachLogCreate,
     ApproachLogEntry,
     BulkStatusesResponse,
@@ -228,7 +229,7 @@ def _get_or_create_entity(
     summary="Get all latest approach statuses for an entity type",
 )
 def get_bulk_statuses(
-    entity_type: Literal["datamyne", "jfll_customer"] = Query(..., description="Target dataset entity type"),
+    entity_type: ApproachEntityType = Query(..., description="Target dataset entity type"),
     authorization: str | None = Header(None),
 ) -> BulkStatusesResponse:
     """
@@ -335,7 +336,7 @@ def get_bulk_statuses(
     summary="Get approach history and timeline for a customer/lead",
 )
 def get_entity_approach_history(
-    entity_type: Literal["datamyne", "jfll_customer"],
+    entity_type: ApproachEntityType,
     entity_id: str,
     company_name: str | None = Query(None, description="Optional company name fallback for cross-record resolution"),
     authorization: str | None = Header(None),
@@ -749,7 +750,7 @@ def _write_approach_log_to_dsql(
 
 
 class ApproachLogDirectRequest(BaseModel):
-    entity_type: Literal["datamyne", "jfll_customer"] = "datamyne"
+    entity_type: ApproachEntityType = "datamyne"
     entity_id: str
     company_name: str | None = None
     action: SalesAction = SalesAction.CALLED_CUSTOMER
@@ -789,7 +790,7 @@ def post_direct_approach_log(
     summary="Log a sales approach activity",
 )
 def log_approach_activity(
-    entity_type: Literal["datamyne", "jfll_customer"],
+    entity_type: ApproachEntityType,
     entity_id: str,
     payload: ApproachLogCreate,
     authorization: str | None = Header(None),
@@ -923,7 +924,7 @@ def log_approach_activity(
     summary="Convert an inactive client or lead to Active",
 )
 def convert_client_to_active(
-    entity_type: Literal["datamyne", "jfll_customer"],
+    entity_type: ApproachEntityType,
     entity_id: str,
     payload: ConvertToActiveRequest,
     authorization: str | None = Header(None),

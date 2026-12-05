@@ -9,6 +9,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { ApproachEntityType } from '@/types/approachLog';
 import { convertClientToActive } from '@/services/approachLogService';
 import { getStoredSession } from '@/services/authService';
 import { useToast } from '@/components/ui';
@@ -16,7 +17,7 @@ import { useToast } from '@/components/ui';
 export interface ConvertToActiveModalProps {
   isOpen: boolean;
   onClose: () => void;
-  entityType: 'datamyne' | 'jfll_customer';
+  entityType: ApproachEntityType;
   entityId: string;
   companyName: string;
   onSuccess?: () => void;

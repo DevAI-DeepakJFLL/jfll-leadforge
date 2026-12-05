@@ -492,6 +492,49 @@ def test_approach_log_written_to_dsql_when_enabled(tmp_path, monkeypatch):
     conn.close()
 
 
+def test_hot_leads_approach_log_and_bulk_status(tmp_path, monkeypatch):
+    """Verify Hot Leads approach logs persist, return in bulk-statuses, and sync to Lead Tracker."""
+    monkeypatch.setenv("JFLL_LEAD_TRACKER_DB_PATH", str(tmp_path / "tracker_hot_leads.db"))
+    headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+
+    payload = {
+        "action": "Called customer",
+        "status": "In Progress",
+        "note": "Scheduled discovery call for Delhi NCR sea shipments",
+        "company_name": "Kundan Care Products Limited",
+    }
+    res = client.post("/api/v1/approach-logs/hot_leads/1", json=payload, headers=headers)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["entity_type"] == "hot_leads"
+    assert body["entity_id"] == "1"
+    assert body["current_status"] == "In Progress"
+    assert body["logs"][0]["note"] == "Scheduled discovery call for Delhi NCR sea shipments"
+
+    hist_res = client.get("/api/v1/approach-logs/hot_leads/1", headers=headers)
+    assert hist_res.status_code == 200
+    assert hist_res.json()["current_status"] == "In Progress"
+
+    bulk_res = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=hot_leads", headers=headers)
+    assert bulk_res.status_code == 200
+    bulk_data = bulk_res.json()
+    assert bulk_data["entity_type"] == "hot_leads"
+    assert bulk_data["statuses"]["1"] == "In Progress"
+    assert bulk_data["notes"]["1"] == "Scheduled discovery call for Delhi NCR sea shipments"
+    assert bulk_data["company_statuses"]["kundan care products limited"] == "In Progress"
+
+    from src.api.lead_tracker_db import get_all_leads, get_storage_path
+
+    tracked = get_all_leads(db_path=get_storage_path())
+    assert any(
+        item["linked_entity_type"] == "hot_leads"
+        and item["linked_entity_id"] == "1"
+        and item["company_name"] == "Kundan Care Products Limited"
+        for item in tracked
+    )
+
+
+
 
 
 

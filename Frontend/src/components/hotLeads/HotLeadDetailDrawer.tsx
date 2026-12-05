@@ -16,6 +16,7 @@ import {
   CheckCircle2,
   MapPin,
   Pencil,
+  PhoneCall,
   Plus,
   Loader2,
   Database,
@@ -25,6 +26,12 @@ import { HotLead, HotLeadContactUpdatePayload } from '@/types/hotLeads';
 import { formatInrCurrency, hasHotLeadContact, updateHotLeadContact } from '@/services/hotLeadsService';
 import { getTrackedLeadByCompanyOrId } from '@/services/leadTrackerService';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
+import { SalesApproachTimeline, SalesStatusBadge } from '@/components/approach';
+import {
+  APPROACH_STATUS_CHANGED_EVENT,
+  getCachedApproachStatus,
+} from '@/services/approachLogService';
+import { UserSession } from '@/types/auth';
 import { logger } from '@/utils/logger';
 
 interface HotLeadDetailDrawerProps {
@@ -35,6 +42,8 @@ interface HotLeadDetailDrawerProps {
   onFindInApollo?: (query: string) => void;
   onFindInDatamyne?: (query: string) => void;
   onLeadUpdated?: (lead: HotLead) => void;
+  onLogApproach?: (lead: HotLead) => void;
+  currentUser?: UserSession | null;
 }
 
 export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
@@ -45,8 +54,18 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
   onFindInApollo,
   onFindInDatamyne,
   onLeadUpdated,
+  onLogApproach,
+  currentUser,
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [, setApproachVersion] = useState<number>(0);
+  const isViewer = currentUser?.role === 'Viewer';
+
+  useEffect(() => {
+    const handleApproachUpdate = () => setApproachVersion((v) => v + 1);
+    window.addEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
+    return () => window.removeEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
+  }, []);
   const previouslyFocusedElementRef = useRef<HTMLElement | null>(null);
   const copyTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -208,6 +227,10 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
                 <span>{lead.region || 'Delhi NCR'}</span>
               </span>
               {getCrmStatusBadge(lead.crmStatus)}
+              <SalesStatusBadge
+                status={getCachedApproachStatus('hot_leads', String(lead.srNo), lead.customerName)}
+                size="sm"
+              />
               {lead.salesRep && lead.salesRep !== '-' && (
                 <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-blue-700 border border-blue-200 shadow-2xs">
                   <UserCheck className="w-3 h-3 text-blue-600" />
@@ -594,6 +617,19 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
               </p>
             )}
           </div>
+
+          {/* Card 5: Sales Outreach Log & Timeline */}
+          <SalesApproachTimeline
+            entityType="hot_leads"
+            entityId={String(lead.srNo)}
+            companyName={lead.customerName}
+            onOpenLogModal={() => {
+              if (!isViewer) {
+                onLogApproach?.(lead);
+              }
+            }}
+            showConvertButton={false}
+          />
         </div>
 
         {/* Screen Reader Live Status Region */}
@@ -603,6 +639,16 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
 
         {/* Sticky Footer Actions */}
         <div className="p-4 border-t border-slate-200 bg-white sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2.5 shadow-xs">
+          {!isViewer && onLogApproach && (
+            <button
+              type="button"
+              onClick={() => onLogApproach(lead)}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors shadow-2xs"
+            >
+              <PhoneCall className="w-3.5 h-3.5" />
+              <span>Log Sales Activity</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
