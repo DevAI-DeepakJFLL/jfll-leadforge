@@ -4,10 +4,8 @@ import {
   DatamyneDatasetType,
   DatamyneAudienceTab,
   TransportMode,
-  INDIA_CITIES,
-  BRAZIL_CITIES,
-  INDIA_CORRIDORS,
-  BRAZIL_CORRIDORS,
+  COUNTRY_CITIES_MAP,
+  COUNTRY_CORRIDORS_MAP,
   CATEGORY_TO_TAB_MAP,
 } from '@/types/datamyneLead';
 import { toggleArrayItem } from '@/utils/formatters';
@@ -17,29 +15,32 @@ export function pruneFiltersForCountry(
   cities: string[] = [],
   tradeLanes: string[] = []
 ): { cities: string[]; tradeLanes: string[] } {
-  const isBrazilOnly = countries.length === 1 && countries[0] === 'Brazil';
-  const isIndiaOnly = countries.length === 1 && countries[0] === 'India';
-
-  let prunedCities = [...cities];
-  let prunedTradeLanes = [...tradeLanes];
-
-  if (isBrazilOnly) {
-    prunedCities = prunedCities.filter((city) =>
-      (BRAZIL_CITIES as readonly string[]).includes(city)
-    );
-    prunedTradeLanes = prunedTradeLanes.filter((lane) =>
-      BRAZIL_CORRIDORS.some((c) => c.id === lane)
-    );
-  } else if (isIndiaOnly) {
-    prunedCities = prunedCities.filter((city) =>
-      (INDIA_CITIES as readonly string[]).includes(city)
-    );
-    prunedTradeLanes = prunedTradeLanes.filter((lane) =>
-      INDIA_CORRIDORS.some((c) => c.id === lane)
-    );
+  if (!countries || countries.length === 0) {
+    return { cities: [...cities], tradeLanes: [...tradeLanes] };
   }
 
-  return { cities: prunedCities, tradeLanes: prunedTradeLanes };
+  const allowedCities = new Set<string>();
+  const allowedCorridors = new Set<string>();
+
+  for (const country of countries) {
+    const countryCities = COUNTRY_CITIES_MAP[country];
+    if (countryCities) {
+      for (const city of countryCities) {
+        allowedCities.add(city);
+      }
+    }
+    const countryCorridors = COUNTRY_CORRIDORS_MAP[country];
+    if (countryCorridors) {
+      for (const corridor of countryCorridors) {
+        allowedCorridors.add(corridor.id);
+      }
+    }
+  }
+
+  return {
+    cities: cities.filter((city) => allowedCities.has(city)),
+    tradeLanes: tradeLanes.filter((lane) => allowedCorridors.has(lane)),
+  };
 }
 
 export function useDatamyneFilter(initialParams: DatamyneFilterParams = {}) {

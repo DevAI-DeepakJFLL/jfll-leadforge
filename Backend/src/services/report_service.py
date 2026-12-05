@@ -5,6 +5,7 @@ import functools
 import os
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from src.api.cache import resolve_company_ids_cached
@@ -42,6 +43,12 @@ DATAMYNE_BRAZIL_PARQUET_PATH = os.path.join(
     "data",
     "processed",
     "datamyne_brazil_leads_zstd.parquet",
+)
+DATAMYNE_TURKEY_PARQUET_PATH = os.path.join(
+    BACKEND_DIR,
+    "data",
+    "processed",
+    "datamyne_turkey_leads_zstd.parquet",
 )
 CLIENT_TAX_PARQUET_PATH = os.path.join(
     BACKEND_DIR,
@@ -123,47 +130,79 @@ GENERIC_TERMS: set[str] = COMPANY_STOP_WORDS | GENERIC_LOGISTICS_WORDS | {
 def _get_duckdb_cursor():
     return get_db_connection().cursor()
 
-def _get_datamyne_source() -> str:
+def _get_parquet_source(dataset: str, fallback_path: str) -> str:
     try:
-        return get_data_source(dataset="datamyne")
+        return get_data_source(dataset=dataset)
     except Exception as exc:
-        logger.debug("Falling back to local datamyne path: %s", exc)
-        return DATAMYNE_PARQUET_PATH
+        logger.debug("Falling back to local %s path: %s", dataset, exc)
+        return fallback_path
+
+
+def _get_datamyne_source() -> str:
+    return _get_parquet_source("datamyne", DATAMYNE_PARQUET_PATH)
+
 
 def _get_datamyne_brazil_source() -> str:
+    return _get_parquet_source("datamyne_brazil", DATAMYNE_BRAZIL_PARQUET_PATH)
+
+
+def _get_datamyne_turkey_source() -> str:
+    return _get_parquet_source("datamyne_turkey", DATAMYNE_TURKEY_PARQUET_PATH)
+
+
+_BASE_DATAMYNE_COLS = (
+    "id", "company_name", "tax_id", "transport_mode", "category", "subcategory",
+    "city", "address", "pin_code", "email", "phone", "total_shipments",
+    "total_value_usd", "trade_lanes", "top_hs_codes", "directors",
+)
+_OPTIONAL_DATAMYNE_COLS = ("country", "website", "total_weight_kg", "linked_partners")
+
+
+def _can_read_parquet_source(conn: Any, src: str) -> bool:
+    """Checks whether a local or S3 parquet source is readable without failing callers."""
+    if not src:
+        return False
+    if not src.startswith("s3://"):
+        return Path(src).exists()
     try:
-        return get_data_source(dataset="datamyne_brazil")
+        conn.execute(f"SELECT 1 FROM '{src}' LIMIT 1")
+        return True
     except Exception as exc:
-        logger.debug("Falling back to local datamyne brazil path: %s", exc)
-        return DATAMYNE_BRAZIL_PARQUET_PATH
+        logger.debug("Parquet source '%s' unavailable: %s", src, exc)
+        return False
+
+
+def _get_parquet_columns(conn: Any, src: str) -> set[str]:
+    try:
+        rows = conn.execute(f"DESCRIBE SELECT * FROM '{src}'").fetchall()
+        return {str(r[0]).lower() for r in rows if r and r[0]}
+    except Exception as exc:
+        logger.debug("Failed to inspect parquet columns for '%s': %s", src, exc)
+        return set()
+
+
+def _datamyne_select_clause(cols: set[str]) -> str:
+    base = ", ".join(_BASE_DATAMYNE_COLS)
+    if not cols:
+        return base
+    opt = ", ".join(col if col in cols else f"NULL as {col}" for col in _OPTIONAL_DATAMYNE_COLS)
+    return f"{base}, {opt}"
+
 
 def _get_apollo_leads_source() -> str:
-    try:
-        return get_data_source(dataset="apollo")
-    except Exception as exc:
-        logger.debug("Falling back to local apollo leads path: %s", exc)
-        return APOLLO_LEADS_PATH
+    return _get_parquet_source("apollo", APOLLO_LEADS_PATH)
+
 
 def _get_apollo_contacts_source() -> str:
-    try:
-        return get_data_source(dataset="apollo_contacts_profile")
-    except Exception as exc:
-        logger.debug("Falling back to local apollo contacts path: %s", exc)
-        return APOLLO_CONTACTS_PATH
+    return _get_parquet_source("apollo_contacts_profile", APOLLO_CONTACTS_PATH)
+
 
 def _get_apollo_unprofiled_source() -> str:
-    try:
-        return get_data_source(dataset="apollo_contacts_unprofiled")
-    except Exception as exc:
-        logger.debug("Falling back to local apollo unprofiled path: %s", exc)
-        return APOLLO_UNPROFILED_PATH
+    return _get_parquet_source("apollo_contacts_unprofiled", APOLLO_UNPROFILED_PATH)
+
 
 def _get_hot_leads_source() -> str:
-    try:
-        return get_data_source(dataset="client_tax_cross_reference")
-    except Exception as exc:
-        logger.debug("Falling back to local client_tax_cross_reference path: %s", exc)
-        return CLIENT_TAX_PARQUET_PATH
+    return _get_parquet_source("client_tax_cross_reference", CLIENT_TAX_PARQUET_PATH)
 
 @functools.lru_cache(maxsize=128)
 def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str, Any], ...]:
@@ -172,8 +211,31 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
         hot_src = _get_hot_leads_source()
         dm_src = _get_datamyne_source()
         brazil_src = _get_datamyne_brazil_source()
+        turkey_src = _get_datamyne_turkey_source()
+        include_turkey = _can_read_parquet_source(conn, turkey_src)
         apollo_src = _get_apollo_leads_source()
         pattern = f"%{clean_q}%"
+        turkey_union_sql = ""
+        turkey_params: list[Any] = []
+        if include_turkey:
+            turkey_union_sql = f"""
+                UNION ALL
+                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_turkey' as source, CAST(NULL AS INTEGER) as employee_count
+                FROM '{turkey_src}' t
+                WHERE (t.id = ? OR t.company_name ILIKE ?)
+                  AND NOT t.id LIKE 'dm-tur-exp-%'
+                  AND NOT (
+                      lower(COALESCE(t.country, '')) = 'india'
+                      AND EXISTS (
+                          SELECT 1 FROM '{dm_src}' d
+                          WHERE NOT d.id LIKE 'dm-tur-%'
+                            AND lower(trim(d.company_name)) = lower(trim(t.company_name))
+                      )
+                  )
+            """
+            turkey_params = [clean_q, pattern]
+
+        dm_exclude_turkey = " AND NOT id LIKE 'dm-tur-%'" if include_turkey else ""
         sql = f"""
             WITH candidates AS (
                 SELECT CAST(sr_no AS VARCHAR) as id, customer_name as company_name,
@@ -200,11 +262,12 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                 UNION ALL
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
                 FROM '{dm_src}'
-                WHERE id = ? OR company_name ILIKE ?
+                WHERE (id = ? OR company_name ILIKE ?){dm_exclude_turkey}
                 UNION ALL
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
                 FROM '{brazil_src}'
                 WHERE id = ? OR company_name ILIKE ?
+                {turkey_union_sql}
                 UNION ALL
                 SELECT organization_id as id, organization_name as company_name, hq_city as city, hq_country as country,
                        0 as total_shipments, COALESCE(revenue_usd, 0.0) as total_value_usd,
@@ -229,17 +292,23 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
             clean_q, pattern, pattern,
             clean_q, pattern,
             clean_q, pattern,
+            *turkey_params,
             clean_q, pattern,
             clean_q, clean_q, clean_q,
             limit,
         ]).fetchall()
         results = []
         for r in rows:
+            default_country = (
+                "Brazil" if r[7] == "datamyne_brazil"
+                else "Turkey" if r[7] == "datamyne_turkey"
+                else "India"
+            )
             results.append({
                 "id": r[0],
                 "company_name": r[1],
                 "city": r[2],
-                "country": r[3] or ("Brazil" if r[7] == "datamyne_brazil" else "India"),
+                "country": r[3] or default_country,
                 "total_shipments": int(r[4]) if r[4] is not None else 0,
                 "total_value_usd": float(r[5]) if r[5] is not None else 0.0,
                 "category": r[6],
@@ -263,7 +332,7 @@ def clear_search_report_companies_cache() -> None:
 
 
 def search_report_companies(query: str, limit: int = 10) -> list[dict[str, Any]]:
-    """Search for companies across Hot Leads, DataMyne (India), DataMyne Brazil, and Apollo for autocomplete."""
+    """Search for companies across Hot Leads, DataMyne (India), DataMyne Brazil, DataMyne Turkey, and Apollo for autocomplete."""
     if not query or not query.strip():
         return []
     clean_q = query.strip()
@@ -405,57 +474,70 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
 
     return None
 
+def _cursor_col_names(cursor: Any) -> list[str] | None:
+    desc = getattr(cursor, "description", None)
+    if not desc:
+        return None
+    return [str(d[0]).lower() for d in desc]
+
+
+def _fetch_datamyne_row_dict(conn: Any, sql: str, params: list[Any]) -> dict[str, Any] | None:
+    cursor = conn.execute(sql, params)
+    row = cursor.fetchone()
+    if not row:
+        return None
+    return _row_to_lead_dict(row, _cursor_col_names(cursor))
+
+
 def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any] | None:
-    """Helper to query a DataMyne parquet file (India or Brazil) with strict identity verification.
+    """Helper to query a DataMyne parquet file (India, Brazil, or Turkey) with strict identity verification.
     Prevents false-positive matches of unrelated high-volume shippers.
     """
     clean_target = clean_q.strip()
     if not clean_target:
         return None
 
+    cols = _get_parquet_columns(conn, src)
+    select_cols = _datamyne_select_clause(cols)
+
     # 1. Exact ID check
     sql_id = f"""
-        SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-               city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-               trade_lanes, top_hs_codes, directors
+        SELECT {select_cols}
         FROM '{src}'
         WHERE id = ?
         LIMIT 1
     """
-    row = conn.execute(sql_id, [clean_target]).fetchone()
-    if row:
-        return _row_to_lead_dict(row)
+    lead = _fetch_datamyne_row_dict(conn, sql_id, [clean_target])
+    if lead:
+        return lead
 
     # 2. Exact Name check (case-insensitive, whitespace-trimmed)
     sql_exact = f"""
-        SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-               city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-               trade_lanes, top_hs_codes, directors
+        SELECT {select_cols}
         FROM '{src}'
         WHERE lower(trim(company_name)) = lower(trim(?))
         ORDER BY total_shipments DESC, total_value_usd DESC
         LIMIT 1
     """
-    row = conn.execute(sql_exact, [clean_target]).fetchone()
-    if row:
-        return _row_to_lead_dict(row)
+    lead = _fetch_datamyne_row_dict(conn, sql_exact, [clean_target])
+    if lead:
+        return lead
 
     # 3. Normalized Name check (stripping corporate prefixes/suffixes like Pvt Ltd, LLC, Inc)
     clean_q_term = clean_corporate_term(clean_target)
     if clean_q_term and len(clean_q_term) >= 3:
         sql_cand = f"""
-            SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                   city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                   trade_lanes, top_hs_codes, directors
+            SELECT {select_cols}
             FROM '{src}'
             WHERE company_name ILIKE ?
             ORDER BY total_shipments DESC, total_value_usd DESC
             LIMIT 25
         """
-        rows = conn.execute(sql_cand, [f"%{clean_q_term}%"]).fetchall()
-        for r in rows:
+        cursor = conn.execute(sql_cand, [f"%{clean_q_term}%"])
+        col_names = _cursor_col_names(cursor)
+        for r in cursor.fetchall():
             if clean_corporate_term(r[1]) == clean_q_term:
-                return _row_to_lead_dict(r)
+                return _row_to_lead_dict(r, col_names)
 
     # 4. Distinctive Token check with word-boundary enforcement
     tokens = [t.lower() for t in re.split(r"[\s,\-\(\)\.\/\&\+]+", clean_target) if t.strip()]
@@ -473,16 +555,15 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
     # Query with distinctive tokens
     pattern = "%" + "%".join(distinctive) + "%"
     sql_name = f"""
-        SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-               city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-               trade_lanes, top_hs_codes, directors
+        SELECT {select_cols}
         FROM '{src}'
         WHERE company_name ILIKE ?
         ORDER BY total_shipments DESC, total_value_usd DESC
         LIMIT 25
     """
-    rows = conn.execute(sql_name, [pattern]).fetchall()
-    for r in rows:
+    cursor = conn.execute(sql_name, [pattern])
+    col_names = _cursor_col_names(cursor)
+    for r in cursor.fetchall():
         cand_lower = r[1].lower()
         all_matched = True
         for dt in distinctive:
@@ -500,25 +581,24 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
 
             overlap = q_norm_words & c_norm_words
             if q_norm_words and (len(overlap) / len(q_norm_words)) >= 0.5:
-                return _row_to_lead_dict(r)
+                return _row_to_lead_dict(r, col_names)
 
     # 5. Clean fallback for single-word queries without spaces (e.g. 'Sunpharma')
     clean_alnum = re.sub(r"[^a-zA-Z0-9]", "", clean_target.lower())
     if len(clean_alnum) >= 4 and len(tokens) <= 2:
         sql_clean = f"""
-            SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                   city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                   trade_lanes, top_hs_codes, directors
+            SELECT {select_cols}
             FROM '{src}'
             WHERE replace(lower(company_name), ' ', '') LIKE ?
             ORDER BY total_shipments DESC, total_value_usd DESC
             LIMIT 10
         """
-        rows = conn.execute(sql_clean, [f"%{clean_alnum}%"]).fetchall()
-        for r in rows:
+        cursor = conn.execute(sql_clean, [f"%{clean_alnum}%"])
+        col_names = _cursor_col_names(cursor)
+        for r in cursor.fetchall():
             cand_alnum = re.sub(r"[^a-zA-Z0-9]", "", clean_corporate_term(r[1]).lower())
             if clean_alnum in cand_alnum:
-                return _row_to_lead_dict(r)
+                return _row_to_lead_dict(r, col_names)
 
     return None
 
@@ -626,12 +706,47 @@ def _find_apollo_lead(conn: Any, search_target: str) -> dict[str, Any] | None:
 
     return None
 
+def _find_datamyne_by_id(
+    conn: Any,
+    src: str,
+    lead_id: str,
+    source_label: str,
+    default_country: str,
+    force_country: bool = False,
+) -> dict[str, Any] | None:
+    cols = _get_parquet_columns(conn, src)
+    select_cols = _datamyne_select_clause(cols)
+    sql = f"SELECT {select_cols} FROM '{src}' WHERE id = ? LIMIT 1"
+    lead = _fetch_datamyne_row_dict(conn, sql, [lead_id])
+    if not lead:
+        return None
+    lead["source"] = source_label
+    lead["country"] = default_country if force_country else (lead.get("country") or default_country)
+    return lead
+
+
+def _query_datamyne_source(
+    conn: Any,
+    src: str,
+    search_target: str,
+    source_label: str,
+    default_country: str,
+    force_country: bool = False,
+) -> dict[str, Any] | None:
+    lead = _query_datamyne_parquet(conn, src, search_target)
+    if not lead:
+        return None
+    lead["source"] = source_label
+    lead["country"] = default_country if force_country else (lead.get("country") or default_country)
+    return lead
+
+
 def _find_lead(
     query: str,
     lead_id: str | None = None,
     source: str | None = None,
 ) -> dict[str, Any] | None:
-    """Look up a lead across Hot Leads, DataMyne (India), Brazil, and Apollo by ID or company name.
+    """Look up a lead across Hot Leads, DataMyne (India), Brazil, Turkey, and Apollo by ID or company name.
     Strictly enforces source isolation when source is specified.
     """
     clean_id = (lead_id or "").strip()
@@ -642,13 +757,15 @@ def _find_lead(
     try:
         # A. Targeted ID Lookup
         # 1. Hot Leads ID check
-        if norm_source == "hot_leads" or clean_id.startswith("hot-") or (clean_id.isdigit() and norm_source == "hot_leads"):
+        if norm_source == "hot_leads" or (not norm_source and clean_id.startswith("hot-")):
             lead = _find_hot_lead(conn, clean_q, clean_id)
             if lead or norm_source == "hot_leads":
                 return lead
 
         # 2. Apollo ID check
-        if norm_source == "apollo" or (clean_id and len(clean_id) == 24 and re.match(r"^[0-9a-f]{24}$", clean_id)):
+        if (clean_id and norm_source == "apollo") or (
+            not norm_source and clean_id and len(clean_id) == 24 and re.match(r"^[0-9a-f]{24}$", clean_id)
+        ):
             apollo_src = _get_apollo_leads_source()
             sql = f"""
                 SELECT organization_id, organization_name, domain, website_url, phone,
@@ -665,41 +782,29 @@ def _find_lead(
                 return None
 
         # 3. Brazil DataMyne ID check
-        if norm_source == "datamyne_brazil" or clean_id.startswith("dm-bra-"):
-            brazil_src = _get_datamyne_brazil_source()
-            sql = f"""
-                SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                       city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                       trade_lanes, top_hs_codes, directors
-                FROM '{brazil_src}'
-                WHERE id = ?
-                LIMIT 1
-            """
-            row = conn.execute(sql, [clean_id]).fetchone()
-            if row:
-                d = _row_to_lead_dict(row)
-                d["source"] = "datamyne_brazil"
-                d["country"] = "Brazil"
+        if clean_id and (norm_source == "datamyne_brazil" or (not norm_source and clean_id.startswith("dm-bra-"))):
+            d = _find_datamyne_by_id(
+                conn, _get_datamyne_brazil_source(), clean_id, "datamyne_brazil", "Brazil", force_country=True
+            )
+            if d:
                 return d
             if norm_source == "datamyne_brazil":
                 return None
 
-        # 4. India DataMyne ID check
-        if norm_source in ("datamyne", "datamyne_india") or clean_id.startswith("dm-"):
-            dm_src = _get_datamyne_source()
-            sql = f"""
-                SELECT id, company_name, tax_id, transport_mode, category, subcategory, 
-                       city, address, pin_code, email, phone, total_shipments, total_value_usd, 
-                       trade_lanes, top_hs_codes, directors
-                FROM '{dm_src}'
-                WHERE id = ?
-                LIMIT 1
-            """
-            row = conn.execute(sql, [clean_id]).fetchone()
-            if row:
-                d = _row_to_lead_dict(row)
-                d["source"] = "datamyne"
-                d["country"] = "India"
+        # 4. Turkey DataMyne ID check (must precede generic dm- India check)
+        if clean_id and (norm_source == "datamyne_turkey" or (not norm_source and clean_id.startswith("dm-tur-"))):
+            turkey_src = _get_datamyne_turkey_source()
+            if _can_read_parquet_source(conn, turkey_src):
+                d = _find_datamyne_by_id(conn, turkey_src, clean_id, "datamyne_turkey", "Turkey")
+                if d:
+                    return d
+            if norm_source == "datamyne_turkey":
+                return None
+
+        # 5. India DataMyne ID check
+        if clean_id and (norm_source in ("datamyne", "datamyne_india") or (not norm_source and clean_id.startswith("dm-"))):
+            d = _find_datamyne_by_id(conn, _get_datamyne_source(), clean_id, "datamyne", "India")
+            if d:
                 return d
             if norm_source in ("datamyne", "datamyne_india"):
                 return None
@@ -717,41 +822,39 @@ def _find_lead(
             return _find_apollo_lead(conn, search_target)
 
         if norm_source == "datamyne_brazil":
-            brazil_src = _get_datamyne_brazil_source()
-            lead = _query_datamyne_parquet(conn, brazil_src, search_target)
-            if lead:
-                lead["source"] = "datamyne_brazil"
-                lead["country"] = "Brazil"
-                return lead
+            return _query_datamyne_source(
+                conn, _get_datamyne_brazil_source(), search_target, "datamyne_brazil", "Brazil", force_country=True
+            )
+
+        if norm_source == "datamyne_turkey":
+            turkey_src = _get_datamyne_turkey_source()
+            if _can_read_parquet_source(conn, turkey_src):
+                return _query_datamyne_source(conn, turkey_src, search_target, "datamyne_turkey", "Turkey")
             return None
 
         if norm_source in ("datamyne", "datamyne_india"):
-            dm_src = _get_datamyne_source()
-            lead = _query_datamyne_parquet(conn, dm_src, search_target)
-            if lead:
-                lead["source"] = "datamyne"
-                lead["country"] = "India"
-                return lead
-            return None
+            return _query_datamyne_source(conn, _get_datamyne_source(), search_target, "datamyne", "India")
 
-        # Fallback cascade when source is NOT specified: Hot Leads -> DataMyne India -> Brazil -> Apollo
+        # Fallback cascade when source is NOT specified: Hot Leads -> DataMyne India -> Brazil -> Turkey -> Apollo
         lead = _find_hot_lead(conn, search_target, clean_id)
         if lead:
             return lead
 
-        dm_src = _get_datamyne_source()
-        lead = _query_datamyne_parquet(conn, dm_src, search_target)
+        lead = _query_datamyne_source(conn, _get_datamyne_source(), search_target, "datamyne", "India")
         if lead:
-            lead["source"] = "datamyne"
-            lead["country"] = "India"
             return lead
 
-        brazil_src = _get_datamyne_brazil_source()
-        lead = _query_datamyne_parquet(conn, brazil_src, search_target)
+        lead = _query_datamyne_source(
+            conn, _get_datamyne_brazil_source(), search_target, "datamyne_brazil", "Brazil", force_country=True
+        )
         if lead:
-            lead["source"] = "datamyne_brazil"
-            lead["country"] = "Brazil"
             return lead
+
+        turkey_src = _get_datamyne_turkey_source()
+        if _can_read_parquet_source(conn, turkey_src):
+            lead = _query_datamyne_source(conn, turkey_src, search_target, "datamyne_turkey", "Turkey")
+            if lead:
+                return lead
 
         lead = _find_apollo_lead(conn, search_target)
         if lead:
@@ -768,25 +871,53 @@ def _find_datamyne_lead(query: str) -> dict[str, Any] | None:
     """Look up a lead by ID or flexible company name matching (DataMyne India priority for backward compat)."""
     return _find_lead(query=query, source="datamyne")
 
-def _row_to_lead_dict(r) -> dict[str, Any]:
-    return {
-        "id": r[0],
-        "company_name": r[1],
-        "tax_id": r[2],
-        "transport_mode": r[3] or "Air",
-        "category": r[4] or "General Cargo",
-        "subcategory": r[5] or "Commercial Cargo",
-        "city": r[6] or "Mumbai",
-        "address": r[7] or "",
-        "pin_code": r[8] or "",
-        "email": r[9] or "",
-        "phone": r[10] or "",
-        "total_shipments": int(r[11]) if r[11] is not None else 0,
-        "total_value_usd": float(r[12]) if r[12] is not None else 0.0,
-        "trade_lanes": r[13] or "Global Corridors",
-        "top_hs_codes": r[14] or "",
-        "directors": r[15] or "",
+def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any]:
+    if columns:
+        row_map = dict(zip(columns, r))
+    else:
+        col_names = list(_BASE_DATAMYNE_COLS) + list(_OPTIONAL_DATAMYNE_COLS)
+        row_map = dict(zip(col_names[:len(r)], r))
+
+    country_raw = row_map.get("country")
+    country_val = str(country_raw).strip() if country_raw else ""
+    default_city = (
+        "Istanbul" if country_val.lower() == "turkey"
+        else "São Paulo" if country_val.lower() == "brazil"
+        else "Mumbai"
+    )
+    total_shipments = row_map.get("total_shipments")
+    total_value = row_map.get("total_value_usd")
+    weight = row_map.get("total_weight_kg")
+
+    d: dict[str, Any] = {
+        "id": row_map.get("id"),
+        "company_name": row_map.get("company_name"),
+        "tax_id": row_map.get("tax_id"),
+        "transport_mode": row_map.get("transport_mode") or "Air",
+        "category": row_map.get("category") or "General Cargo",
+        "subcategory": row_map.get("subcategory") or "Commercial Cargo",
+        "city": row_map.get("city") or default_city,
+        "address": row_map.get("address") or "",
+        "pin_code": row_map.get("pin_code") or "",
+        "email": row_map.get("email") or "",
+        "phone": row_map.get("phone") or "",
+        "total_shipments": int(total_shipments) if total_shipments is not None else 0,
+        "total_value_usd": float(total_value) if total_value is not None else 0.0,
+        "trade_lanes": row_map.get("trade_lanes") or "Global Corridors",
+        "top_hs_codes": row_map.get("top_hs_codes") or "",
+        "directors": row_map.get("directors") or "",
     }
+    if country_val:
+        d["country"] = country_val
+    website_val = row_map.get("website")
+    if website_val:
+        d["website"] = str(website_val).strip()
+    if weight is not None:
+        d["total_weight_kg"] = float(weight)
+    partners_val = row_map.get("linked_partners")
+    if partners_val:
+        d["linked_partners"] = str(partners_val).strip()
+    return d
 
 def _find_historical_approach_feedback(
     lead_id: str | None = None,
@@ -801,10 +932,14 @@ def _find_historical_approach_feedback(
         target_keys = []
         if lead_id:
             target_keys.append(f"datamyne:{lead_id}")
+            target_keys.append(f"datamyne_brazil:{lead_id}")
+            target_keys.append(f"datamyne_turkey:{lead_id}")
             target_keys.append(f"hot_leads:{lead_id}")
             target_keys.append(lead_id)
         if company_name:
             target_keys.append(f"datamyne:{company_name.lower()}")
+            target_keys.append(f"datamyne_brazil:{company_name.lower()}")
+            target_keys.append(f"datamyne_turkey:{company_name.lower()}")
             target_keys.append(f"apollo:{company_name.lower()}")
             target_keys.append(f"hot_leads:{company_name.lower()}")
 
@@ -882,6 +1017,131 @@ def _build_unlisted_sme_report(
     )
 
 
+_CORRIDOR_SYNTHESIS_CONFIG: dict[str, dict[str, str]] = {
+    "brazil": {
+        "subtitle_suffix": "Brazil Customs Verified Account",
+        "default_subcat": "",
+        "default_city": "São Paulo",
+        "country_label": "Brazil",
+        "gateways": "Santos (SSZ) Sea / Guarulhos (GRU) Air",
+        "lading_port": "BRSSZ (Santos Sea) / BRGRU (Guarulhos Air)",
+        "pitch_angle": (
+            "Multimodal Santos/GRU sea-air connectivity · Full-container & LCL consolidation · Licensed customs broker · "
+            "Listed since 1986 (NSE/BSE: JETFREIGHT) · Dedicated Latin America trade desk"
+        ),
+    },
+    "turkey": {
+        "subtitle_suffix": "India–Turkey Corridor Verified Account",
+        "default_subcat": "Commercial Trade",
+        "default_city": "Istanbul",
+        "country_label": "Turkey",
+        "gateways": "Istanbul (IST / Ambarlı) · Antalya (AYT) · Izmir (ADB)",
+        "lading_port": "TRIST (Istanbul Air/Ambarlı Sea) / TRAYT (Antalya) / INBOM4 (Mumbai)",
+        "pitch_angle": (
+            "Direct BOM/DEL ↔ IST/AYT/ADB air connectivity · Mersin & Ambarlı ↔ JNPT LCL/FCL ocean freight · "
+            "Licensed CHA customs brokerage · ISO 9001:2015 · Listed since 1986 (NSE/BSE: JETFREIGHT) · Dedicated Eurasia corridor desk"
+        ),
+    },
+}
+
+
+def _is_turkey_lead(lead: dict[str, Any]) -> bool:
+    """Return True only for Turkish corridor entities, never for Indian exporters in datamyne_turkey."""
+    country = str(lead.get("country") or "").strip()
+    if country:
+        return country.lower() == "turkey"
+    return lead.get("source") == "datamyne_turkey"
+
+
+def _is_brazil_lead(lead: dict[str, Any]) -> bool:
+    country = str(lead.get("country") or "").strip()
+    if country:
+        return country.lower() == "brazil"
+    return lead.get("source") == "datamyne_brazil"
+
+
+def _get_corridor_key(lead: dict[str, Any]) -> str | None:
+    if _is_brazil_lead(lead):
+        return "brazil"
+    if _is_turkey_lead(lead):
+        return "turkey"
+    return None
+
+
+def _build_turkey_scale_credibility(lead: dict[str, Any]) -> str:
+    tax_id = lead.get("tax_id") or ""
+    total_val = float(lead.get("total_value_usd") or 0.0)
+    total_ships = int(lead.get("total_shipments") or 0)
+    weight_kg = float(lead.get("total_weight_kg") or 0.0)
+    linked_partners = str(lead.get("linked_partners") or "").strip()
+
+    scale_parts = [
+        f"Verified India–Turkey Trade Entity (ID: {tax_id})"
+        if tax_id
+        else "Verified India–Turkey Trade Entity"
+    ]
+    if total_val > 0 and total_ships > 0:
+        scale_parts.append(f"Recorded Trade Turnover: ${total_val:,.2f} USD ({total_ships} shipments)")
+        if weight_kg > 0:
+            scale_parts.append(f"Gross Weight: {weight_kg:,.1f} kg")
+    elif total_val > 0:
+        scale_parts.append(f"Recorded Trade Turnover: ${total_val:,.2f} USD")
+        if weight_kg > 0:
+            scale_parts.append(f"Gross Weight: {weight_kg:,.1f} kg")
+    elif total_ships > 0 or weight_kg > 0:
+        vol_metrics = " · ".join(
+            part
+            for part in (
+                f"{total_ships} shipments" if total_ships > 0 else "",
+                f"{weight_kg:,.1f} kg" if weight_kg > 0 else "",
+            )
+            if part
+        )
+        scale_parts.append(f"Verified India–Turkey Trade Volume: {vol_metrics}")
+    else:
+        scale_parts.append("Verified India–Turkey Bilateral Corridor Manifest Record")
+
+    if linked_partners:
+        scale_parts.append(f"Linked Partners: {linked_partners[:120]}")
+    return "; ".join(scale_parts)
+
+
+def _synthesize_corridor_background(lead: dict[str, Any], corridor: str) -> CompanyBackground:
+    cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
+    subcat = lead.get("subcategory") or lead.get("category") or (cfg["default_subcat"] or "Commercial Cargo")
+    if corridor == "brazil":
+        subcat = lead["subcategory"]
+    hs_snippet = f" (Top HS: {lead['top_hs_codes']})" if lead.get("top_hs_codes") else ""
+    clean_addr = (lead.get("address") or "").replace("*", " ").strip(", ")
+    city = lead.get("city") or cfg["default_city"]
+    full_address = clean_addr or f"{city}, {cfg['country_label']}"
+    website_snippet = f" · Web: {lead['website']}" if lead.get("website") else ""
+    hq_facilities = f"HQ: {city}, {cfg['country_label']} · Gateways: {cfg['gateways']}{website_snippet}"
+
+    if corridor == "brazil":
+        what_they_do = f"Manufacturer-exporter of {subcat}{hs_snippet} (Brazil Customs Record)"
+        export_markets = f"Active corridors: {lead['trade_lanes']} (Brazil ↔ International)"
+        scale_cred = (
+            f"Verified Latin America Shipper (Tax ID: {lead['tax_id']}); "
+            f"Customs Export Turnover: ${lead['total_value_usd']:,.2f} USD ({lead['total_shipments']} shipments)"
+        )
+    else:
+        what_they_do = (
+            f"International exporter/importer of {subcat}{hs_snippet} operating on the India–Turkey trade corridor"
+        )
+        trade_lanes = lead.get("trade_lanes") or "India ↔ Turkey"
+        export_markets = f"Active corridors: {trade_lanes} (India ↔ Turkey)"
+        scale_cred = _build_turkey_scale_credibility(lead)
+
+    return CompanyBackground(
+        what_they_do=what_they_do,
+        address=full_address,
+        hq_facilities=hq_facilities,
+        export_markets=export_markets,
+        scale_credibility=scale_cred,
+    )
+
+
 def _synthesize_subtitle(lead: dict[str, Any]) -> str:
     if lead.get("source") == "hot_leads":
         turnover_inr = lead.get("turnover_inr") or 0
@@ -893,9 +1153,16 @@ def _synthesize_subtitle(lead: dict[str, Any]) -> str:
     if lead.get("source") == "apollo":
         cat = lead.get("category", "")
         return f"{cat.title() if cat else 'Commercial'} · Verified International Account"
-    if lead.get("country") == "Brazil" or lead.get("source") == "datamyne_brazil":
-        subcat = lead.get("subcategory", "")
-        return f"{subcat} · Brazil Customs Verified Account"
+
+    corridor = _get_corridor_key(lead)
+    if corridor:
+        cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
+        subcat = (
+            lead.get("subcategory", "")
+            if corridor == "brazil"
+            else (lead.get("subcategory") or lead.get("category") or cfg["default_subcat"])
+        )
+        return f"{subcat} · {cfg['subtitle_suffix']}"
 
     subcat = lead["subcategory"]
     cat = lead["category"]
@@ -954,25 +1221,9 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
             scale_credibility=scale_cred,
         )
 
-    if lead.get("country") == "Brazil" or lead.get("source") == "datamyne_brazil":
-        subcat = lead["subcategory"]
-        hs_snippet = f" (Top HS: {lead['top_hs_codes']})" if lead["top_hs_codes"] else ""
-        what_they_do = f"Manufacturer-exporter of {subcat}{hs_snippet} (Brazil Customs Record)"
-        clean_addr = lead["address"].replace("*", " ").strip(", ")
-        full_address = clean_addr or f"{lead['city']}, Brazil"
-        hq_facilities = f"HQ: {lead['city']}, Brazil · Gateways: Santos (SSZ) Sea / Guarulhos (GRU) Air"
-        export_markets = f"Active corridors: {lead['trade_lanes']} (Brazil ↔ International)"
-        scale_cred = (
-            f"Verified Latin America Shipper (Tax ID: {lead['tax_id']}); "
-            f"Customs Export Turnover: ${lead['total_value_usd']:,.2f} USD ({lead['total_shipments']} shipments)"
-        )
-        return CompanyBackground(
-            what_they_do=what_they_do,
-            address=full_address,
-            hq_facilities=hq_facilities,
-            export_markets=export_markets,
-            scale_credibility=scale_cred,
-        )
+    corridor = _get_corridor_key(lead)
+    if corridor:
+        return _synthesize_corridor_background(lead, corridor)
 
     subcat = lead["subcategory"]
     hs_snippet = f" (Top HS: {lead['top_hs_codes']})" if lead["top_hs_codes"] else ""
@@ -1044,19 +1295,53 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
             lading_port="International Air / Ocean Hubs",
         )
 
-    if lead.get("country") == "Brazil" or lead.get("source") == "datamyne_brazil":
-        origin_dest = f"Brazil ({lead['city']}) → {lead['trade_lanes']}"
-        commodity = f"{lead['category']} — {lead['subcategory']}"
-        primary_mode = f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)"
-        special_handling = "International multimodal handling · Reefer/Containerized ocean · Air cargo clearance"
+    corridor = _get_corridor_key(lead)
+    if corridor:
+        cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
+        if corridor == "brazil":
+            return TradeLaneCommodity(
+                origin_destination=f"Brazil ({lead['city']}) → {lead['trade_lanes']}",
+                commodity=f"{lead['category']} — {lead['subcategory']}",
+                primary_mode=f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)",
+                special_handling="International multimodal handling · Reefer/Containerized ocean · Air cargo clearance",
+                total_shipments=lead["total_shipments"],
+                total_value_usd=lead["total_value_usd"],
+                lading_port=cfg["lading_port"],
+            )
+
+        city = lead.get("city") or cfg["default_city"]
+        cat = lead.get("category") or "General Cargo"
+        subcat = lead.get("subcategory") or "Commercial Cargo"
+        shipments = int(lead.get("total_shipments") or 0)
+        mode = (lead.get("transport_mode") or "MULTIMODAL").upper()
+        cat_sub = f"{cat} {subcat}".lower()
+        if "pharma" in cat_sub or "chem" in cat_sub:
+            special_handling = (
+                "IATA DG / IMO Chemical & Pharma Cold-Chain (2–8°C / 15–25°C) · "
+                "Regulated Eurasia Customs Documentation"
+            )
+        elif any(k in cat_sub for k in ("agri", "perish", "food", "fruit", "veg", "produce")):
+            special_handling = (
+                "Agricultural & Cold-Chain Reefer Handling · Phytosanitary & "
+                "Perishables Tarmac Clearance · Pre-Cooling Coordination"
+            )
+        else:
+            special_handling = (
+                "Industrial & Commercial Multimodal Handling · Containerized FCL/LCL Ocean & "
+                "Express Air · India–Turkey Customs Brokerage"
+            )
         return TradeLaneCommodity(
-            origin_destination=origin_dest,
-            commodity=commodity,
-            primary_mode=primary_mode,
+            origin_destination=f"Turkey ({city}) ↔ India",
+            commodity=f"{cat} — {subcat}",
+            primary_mode=(
+                f"{mode} ({shipments} recorded shipments)"
+                if shipments > 0
+                else f"{mode} (India–Turkey Bilateral Corridor)"
+            ),
             special_handling=special_handling,
-            total_shipments=lead["total_shipments"],
-            total_value_usd=lead["total_value_usd"],
-            lading_port="BRSSZ (Santos Sea) / BRGRU (Guarulhos Air)",
+            total_shipments=shipments,
+            total_value_usd=float(lead.get("total_value_usd") or 0.0),
+            lading_port=cfg["lading_port"],
         )
 
     cat = lead["category"]
@@ -1121,18 +1406,38 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
             pitch_angle=pitch_angle,
         )
 
-    if lead.get("country") == "Brazil" or lead.get("source") == "datamyne_brazil":
-        cargo_strength = (
-            f"Latin America trade volumes ({lead['total_shipments']} shipments, ${lead['total_value_usd']:,.2f} USD) suit Jet Freight's "
-            "multimodal network, South America-to-India/Middle East corridors, and specialized cross-border customs brokerage."
-        )
-        pitch_angle = (
-            "Multimodal Santos/GRU sea-air connectivity · Full-container & LCL consolidation · Licensed customs broker · "
-            "Listed since 1986 (NSE/BSE: JETFREIGHT) · Dedicated Latin America trade desk"
-        )
+    corridor = _get_corridor_key(lead)
+    if corridor:
+        cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
+        if corridor == "brazil":
+            cargo_strength = (
+                f"Latin America trade volumes ({lead['total_shipments']} shipments, ${lead['total_value_usd']:,.2f} USD) suit Jet Freight's "
+                "multimodal network, South America-to-India/Middle East corridors, and specialized cross-border customs brokerage."
+            )
+        else:
+            shipments = int(lead.get("total_shipments") or 0)
+            val_usd = float(lead.get("total_value_usd") or 0.0)
+            weight_kg = float(lead.get("total_weight_kg") or 0.0)
+            subcat = lead.get("subcategory") or lead.get("category") or "commercial cargo"
+            if val_usd > 0 and shipments > 0:
+                vol_note = f"({shipments} shipments, ${val_usd:,.2f} USD)"
+            elif weight_kg > 0 and shipments > 0:
+                vol_note = f"({shipments} shipments, {weight_kg:,.1f} kg)"
+            elif weight_kg > 0:
+                vol_note = f"({weight_kg:,.1f} kg recorded volume)"
+            elif shipments > 0:
+                vol_note = f"({shipments} recorded shipments)"
+            else:
+                vol_note = "across the India–Turkey Eurasia corridor"
+
+            cargo_strength = (
+                f"Active {subcat} trade flows {vol_note} suit Jet Freight's India–Turkey Eurasia corridor capabilities, "
+                "combining BOM/DEL ↔ IST/AYT/ADB scheduled air freight, Mersin/Ambarlı ↔ JNPT ocean LCL/FCL consolidation, "
+                "and licensed two-way customs brokerage."
+            )
         return JfllFit(
             cargo_strength=cargo_strength,
-            pitch_angle=pitch_angle,
+            pitch_angle=cfg["pitch_angle"],
         )
 
     cat = lead["category"]
@@ -1339,27 +1644,42 @@ def _get_std_code_for_city(city: str) -> str:
     return "022"
 
 
-def _parse_and_format_phones(raw_phone: str, city: str = "") -> list[tuple[str, str, str]]:
+def _parse_and_format_phones(raw_phone: str, city: str = "", country: str = "") -> list[tuple[str, str, str]]:
     """Parses raw manifest phone string into [(formatted_display, label, type)]. Matches frontend parseAndFormatContactNumbers."""
     if not raw_phone or not str(raw_phone).strip():
         return []
 
+    is_turkey = country.strip().lower() == "turkey"
     context_std = _get_std_code_for_city(city)
-    segments = re.split(r"[/,;]|\s+-\s+", str(raw_phone))
+    split_pattern = r"[/,;|]|\s+-\s+" if is_turkey else r"[/,;]|\s+-\s+"
+    segments = re.split(split_pattern, str(raw_phone))
     results: list[tuple[str, str, str]] = []
 
     for seg in segments:
         trimmed = seg.strip()
+        if is_turkey:
+            trimmed = re.sub(r"^(?:mobile|phone|tel|t)\s*:\s*", "", trimmed, flags=re.IGNORECASE).strip()
         if not trimmed:
             continue
 
         if trimmed.startswith("+"):
-            is_brazil = trimmed.startswith("+55")
-            label = "Brazil Line" if is_brazil else "International Line"
+            if trimmed.startswith("+55"):
+                label = "Brazil Line"
+            elif trimmed.startswith("+90"):
+                label = "Turkey Line"
+            else:
+                label = "International Line"
             results.append((trimmed, label, "landline"))
             continue
 
         digits = re.sub(r"\D", "", trimmed)
+        if is_turkey:
+            if len(digits) < 7:
+                continue
+            display = f"+{digits}" if digits.startswith("90") and len(digits) >= 12 else trimmed
+            results.append((display, "Turkey Line", "landline"))
+            continue
+
         if len(digits) < 5 or digits == "91":
             continue
 
@@ -1521,9 +1841,17 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
     dm_email = str(lead.get("email", "") or "").strip()
     city = str(lead.get("city", "") or "").strip()
 
-    parsed_phones = _parse_and_format_phones(dm_phone, city)
+    is_turkey = _is_turkey_lead(lead)
+    parsed_phones = _parse_and_format_phones(
+        dm_phone,
+        city,
+        country="Turkey" if is_turkey else str(lead.get("country") or ""),
+    )
 
     # Customs Manifest Channels (Row 1 and optional Row 2 when multiple numbers exist)
+    record_id_note = (
+        f"Tax / Trade ID: {lead['tax_id']}" if is_turkey else f"IEC: {lead['tax_id']}"
+    )
     if not parsed_phones:
         dm_info = f"{dm_email} | {dm_phone}".strip(" |")
         contacts.append(
@@ -1533,7 +1861,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                 phone=dm_phone,
                 email=dm_email,
                 contact_info=dm_info or "Customs Manifest Record",
-                notes=f"IEC: {lead['tax_id']} (Customs Record)",
+                notes=f"{record_id_note} (Customs Record)",
             )
         )
     elif len(parsed_phones) == 1:
@@ -1546,7 +1874,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                 phone=phone_val,
                 email=dm_email,
                 contact_info=dm_info or "Customs Manifest Record",
-                notes=f"IEC: {lead['tax_id']} (Customs Record)",
+                notes=f"{record_id_note} (Customs Record)",
             )
         )
     else:
@@ -1561,7 +1889,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                     phone=phone_val,
                     email=dm_email if idx == 0 else "",
                     contact_info=channel_info or "Customs Manifest Record",
-                    notes=f"IEC: {lead['tax_id']} (Customs Record)" if idx == 0 else f"IEC: {lead['tax_id']} (Manifest {label})",
+                    notes=f"{record_id_note} (Customs Record)" if idx == 0 else f"{record_id_note} (Manifest {label})",
                 )
             )
 

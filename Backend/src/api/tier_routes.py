@@ -44,6 +44,68 @@ def _format_score_breakdown(record: dict[str, Any], pop: bool = False) -> dict[s
     }
 
 
+_TURKISH_FOLD_TRANS = str.maketrans({
+    "İ": "i",
+    "ı": "i",
+    "ş": "s",
+    "Ş": "s",
+    "ğ": "g",
+    "Ğ": "g",
+    "ü": "u",
+    "Ü": "u",
+    "ö": "o",
+    "Ö": "o",
+    "ç": "c",
+    "Ç": "c",
+})
+
+_CITY_FOLD_SQL = (
+    "replace(replace(replace(replace(replace(replace(replace("
+    "lower(d.city), 'i\u0307', 'i'), 'ı', 'i'), 'ş', 's'), 'ğ', 'g'), 'ü', 'u'), 'ö', 'o'), 'ç', 'c')"
+)
+
+
+def _fold_turkish_text(val: str) -> str:
+    """Fold Turkish diacritics and combining dots to ASCII-lowercase equivalents."""
+    return val.translate(_TURKISH_FOLD_TRANS).replace("\u0307", "").lower()
+
+
+def _get_available_columns(con: Any, parquet_path: Any) -> set[str]:
+    """Return lowercase column names present in a Parquet file, or empty set on failure."""
+    try:
+        rows = con.execute(f"DESCRIBE SELECT * FROM '{parquet_path}'").fetchall()
+        return {str(r[0]).lower() for r in rows if r and r[0]}
+    except Exception as exc:
+        logger.debug("Failed to inspect parquet columns for '%s': %s", parquet_path, exc)
+        return set()
+
+
+def _optional_col_expr(
+    available_cols: set[str],
+    col: str,
+    expr: str | None = None,
+    alias: str | None = None,
+) -> str:
+    """Project an optional DataMyne column when present, or NULL alias on older schemas."""
+    target_alias = alias or col
+    if not available_cols or col.lower() in available_cols:
+        return f"{expr} as {target_alias}" if expr else f"d.{col}"
+    return f"NULL as {target_alias}"
+
+
+def _flatten_csv_filters(*values: list[str] | str | None) -> list[str]:
+    """Flatten multi-value or comma-separated query filter parameters while preserving order."""
+    tokens: list[str] = []
+    for val in values:
+        if not val:
+            continue
+        items = val if isinstance(val, list) else [val]
+        for item in items:
+            if isinstance(item, str):
+                tokens.extend(part.strip() for part in item.split(",") if part.strip())
+    return list(dict.fromkeys(tokens))
+
+
 def _build_tier_filter_conditions(
     status: str | None = None,
     search: str | None = None,
@@ -68,6 +130,7 @@ def _build_tier_filter_conditions(
     min_value: float | None = None,
     has_directors: bool | None = None,
     dataset: str | None = None,
+    available_cols: set[str] | None = None,
 ) -> tuple[list[str], list[Any]]:
     """Build parameterized WHERE clauses for combined status and Datamyne faceted filters."""
     conditions = ["1=1"]
@@ -98,10 +161,20 @@ def _build_tier_filter_conditions(
 
     if search and search.strip():
         pat = f"%{search.strip().lower()}%"
-        conditions.append(
-            "(lower(d.company_name) LIKE ? OR lower(d.city) LIKE ? OR lower(d.category) LIKE ? OR lower(d.subcategory) LIKE ? OR lower(d.top_hs_codes) LIKE ? OR lower(d.address) LIKE ?)"
-        )
-        params.extend([pat, pat, pat, pat, pat, pat])
+        search_clauses = [
+            "lower(d.company_name) LIKE ?",
+            "lower(d.city) LIKE ?",
+            "lower(d.category) LIKE ?",
+            "lower(d.subcategory) LIKE ?",
+            "lower(d.top_hs_codes) LIKE ?",
+            "lower(d.address) LIKE ?",
+        ]
+        if not available_cols or "website" in available_cols:
+            search_clauses.append("d.website ILIKE ?")
+        if not available_cols or "linked_partners" in available_cols:
+            search_clauses.append("d.linked_partners ILIKE ?")
+        conditions.append(f"({' OR '.join(search_clauses)})")
+        params.extend([pat] * len(search_clauses))
 
     # HS Code Prefix/Filter
     if hs_code and hs_code.strip():
@@ -111,92 +184,49 @@ def _build_tier_filter_conditions(
             params.append(f"%{clean_hs}%")
 
     # Categories
-    all_cats: list[str] = []
-    if categories:
-        all_cats.extend(categories if isinstance(categories, list) else [categories])
-    if category and category not in all_cats:
-        all_cats.append(category)
-    flat_cats = []
-    for c in all_cats:
-        if isinstance(c, str):
-            flat_cats.extend([x.strip() for x in c.split(",") if x.strip()])
+    flat_cats = _flatten_csv_filters(categories, category)
     if flat_cats:
         placeholders = ", ".join(["?"] * len(flat_cats))
         conditions.append(f"d.category IN ({placeholders})")
         params.extend(flat_cats)
 
     # Subcategories
-    all_subs: list[str] = []
-    if subcategories:
-        all_subs.extend(subcategories if isinstance(subcategories, list) else [subcategories])
-    if subcategory and subcategory not in all_subs:
-        all_subs.append(subcategory)
-    flat_subs = []
-    for s in all_subs:
-        if isinstance(s, str):
-            flat_subs.extend([x.strip() for x in s.split(",") if x.strip()])
+    flat_subs = _flatten_csv_filters(subcategories, subcategory)
     if flat_subs:
         placeholders = ", ".join(["?"] * len(flat_subs))
         conditions.append(f"d.subcategory IN ({placeholders})")
         params.extend(flat_subs)
 
-    # Cities (normalized matching for hub aliases)
-    all_cities: list[str] = []
-    if cities:
-        all_cities.extend(cities if isinstance(cities, list) else [cities])
-    if city and city not in all_cities:
-        all_cities.append(city)
-    flat_cities = []
-    for ct in all_cities:
-        if isinstance(ct, str):
-            flat_cities.extend([x.strip() for x in ct.split(",") if x.strip()])
+    # Cities (normalized matching for hub aliases and Turkish diacritics)
+    flat_cities = _flatten_csv_filters(cities, city)
     if flat_cities:
         city_clauses = []
         for c in flat_cities:
-            city_clauses.append("lower(d.city) LIKE ?")
-            params.append(f"%{c.lower()}%")
+            city_clauses.append(f"{_CITY_FOLD_SQL} LIKE ?")
+            params.append(f"%{_fold_turkish_text(c)}%")
         conditions.append(f"({' OR '.join(city_clauses)})")
 
-    # Countries
-    all_countries: list[str] = []
-    if countries:
-        all_countries.extend(countries if isinstance(countries, list) else [countries])
-    if country and country not in all_countries:
-        all_countries.append(country)
-    flat_countries = []
-    for c in all_countries:
-        if isinstance(c, str):
-            flat_countries.extend([x.strip() for x in c.split(",") if x.strip()])
+    # Countries (case-insensitive)
+    flat_countries = _flatten_csv_filters(countries, country)
     if flat_countries:
         placeholders = ", ".join(["?"] * len(flat_countries))
-        conditions.append(f"COALESCE(d.country, 'India') IN ({placeholders})")
-        params.extend(flat_countries)
+        country_expr = (
+            "lower(COALESCE(d.country, 'India'))"
+            if (not available_cols or "country" in available_cols)
+            else "'india'"
+        )
+        conditions.append(f"{country_expr} IN ({placeholders})")
+        params.extend([c.lower() for c in flat_countries])
 
     # Transport Modes
-    all_modes: list[str] = []
-    if transport_modes:
-        all_modes.extend(transport_modes if isinstance(transport_modes, list) else [transport_modes])
-    if transport_mode and transport_mode not in all_modes:
-        all_modes.append(transport_mode)
-    flat_modes = []
-    for m in all_modes:
-        if isinstance(m, str):
-            flat_modes.extend([x.strip() for x in m.split(",") if x.strip()])
+    flat_modes = _flatten_csv_filters(transport_modes, transport_mode)
     if flat_modes:
         placeholders = ", ".join(["?"] * len(flat_modes))
         conditions.append(f"d.transport_mode IN ({placeholders})")
         params.extend(flat_modes)
 
     # Roles
-    all_roles: list[str] = []
-    if roles:
-        all_roles.extend(roles if isinstance(roles, list) else [roles])
-    if role and role not in all_roles:
-        all_roles.append(role)
-    flat_roles = []
-    for r in all_roles:
-        if isinstance(r, str):
-            flat_roles.extend([x.strip() for x in r.split(",") if x.strip()])
+    flat_roles = _flatten_csv_filters(roles, role)
     if flat_roles:
         has_exp = "Exporter" in flat_roles
         has_imp = "Importer" in flat_roles
@@ -214,13 +244,7 @@ def _build_tier_filter_conditions(
             conditions.append(f"({' OR '.join(role_clauses)})")
 
     # Trade Lanes
-    all_lanes: list[str] = []
-    if trade_lanes:
-        all_lanes.extend(trade_lanes if isinstance(trade_lanes, list) else [trade_lanes])
-    flat_lanes = []
-    for tl in all_lanes:
-        if isinstance(tl, str):
-            flat_lanes.extend([x.strip() for x in tl.split(",") if x.strip()])
+    flat_lanes = _flatten_csv_filters(trade_lanes)
     if flat_lanes:
         lane_clauses = []
         for lane in flat_lanes:
@@ -229,13 +253,7 @@ def _build_tier_filter_conditions(
         conditions.append(f"({' OR '.join(lane_clauses)})")
 
     # Contact Status
-    all_contacts: list[str] = []
-    if contact_status:
-        all_contacts.extend(contact_status if isinstance(contact_status, list) else [contact_status])
-    flat_contacts = []
-    for cs in all_contacts:
-        if isinstance(cs, str):
-            flat_contacts.extend([x.strip() for x in cs.split(",") if x.strip()])
+    flat_contacts = _flatten_csv_filters(contact_status)
     if flat_contacts:
         contact_clauses = []
         if "both" in flat_contacts:
@@ -302,6 +320,7 @@ def get_tier_counts(
         dm_path = get_cached_parquet_path("datamyne")
         tier_path = get_cached_parquet_path("datamyne_tiers")
         con = get_db_connection()
+        dm_cols = _get_available_columns(con, dm_path)
 
         conditions, params = _build_tier_filter_conditions(
             status=None,
@@ -327,6 +346,7 @@ def get_tier_counts(
             min_value=min_value,
             has_directors=has_directors,
             dataset=dataset,
+            available_cols=dm_cols,
         )
         where_clause = " AND ".join(conditions)
 
@@ -410,6 +430,7 @@ def get_tier_leads(
         dm_path = get_cached_parquet_path("datamyne")
         tier_path = get_cached_parquet_path("datamyne_tiers")
         con = get_db_connection()
+        dm_cols = _get_available_columns(con, dm_path)
 
         conditions, params = _build_tier_filter_conditions(
             status=status,
@@ -435,6 +456,7 @@ def get_tier_leads(
             min_value=min_value,
             has_directors=has_directors,
             dataset=dataset,
+            available_cols=dm_cols,
         )
 
         where_clause = " AND ".join(conditions)
@@ -447,11 +469,17 @@ def get_tier_leads(
         """
         total_records = con.execute(count_query, params).fetchone()[0]
 
+        country_expr = _optional_col_expr(dm_cols, "country", "COALESCE(d.country, 'India')", "country")
+        website_expr = _optional_col_expr(dm_cols, "website")
+        weight_expr = _optional_col_expr(dm_cols, "total_weight_kg")
+        partners_expr = _optional_col_expr(dm_cols, "linked_partners")
+
         offset = (page - 1) * page_size
         data_query = f"""
             SELECT 
                 d.id,
                 d.company_name,
+                {country_expr},
                 d.role,
                 d.transport_mode,
                 d.category,
@@ -470,6 +498,9 @@ def get_tier_leads(
                 d.total_value_usd,
                 d.latest_activity_date,
                 d.dataset_type,
+                {website_expr},
+                {weight_expr},
+                {partners_expr},
                 t.segment_status,
                 t.tier_reason,
                 t.total_score,
@@ -528,6 +559,12 @@ def get_lead_score_breakdown(
         tier_path = get_cached_parquet_path("datamyne_tiers")
         dm_path = get_cached_parquet_path("datamyne")
         con = get_db_connection()
+        dm_cols = _get_available_columns(con, dm_path)
+
+        country_expr = _optional_col_expr(dm_cols, "country", "COALESCE(d.country, 'India')", "country")
+        website_expr = _optional_col_expr(dm_cols, "website")
+        weight_expr = _optional_col_expr(dm_cols, "total_weight_kg")
+        partners_expr = _optional_col_expr(dm_cols, "linked_partners")
 
         query = f"""
             SELECT 
@@ -538,7 +575,11 @@ def get_lead_score_breakdown(
                 d.trade_lanes,
                 d.total_shipments,
                 d.latest_activity_date,
-                d.city
+                d.city,
+                {country_expr},
+                {website_expr},
+                {weight_expr},
+                {partners_expr}
             FROM '{tier_path}' t
             JOIN '{dm_path}' d ON t.id = d.id
             WHERE t.id = ?

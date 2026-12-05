@@ -81,7 +81,7 @@ export interface ReportCompanySuggestion {
   total_shipments: number;
   total_value_usd: number;
   category?: string | null;
-  source?: 'datamyne' | 'datamyne_brazil' | 'apollo' | string | null;
+  source?: 'datamyne' | 'datamyne_brazil' | 'datamyne_turkey' | 'apollo' | string | null;
   employee_count?: number | null;
 }
 

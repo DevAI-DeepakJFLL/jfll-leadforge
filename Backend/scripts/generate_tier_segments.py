@@ -3,16 +3,17 @@ Saves the results to an isolated companion Parquet file: Backend/data/processed/
 Preserves the base datamyne dataset 100% untouched.
 """
 import sys
-from pathlib import Path
 from datetime import date
+from pathlib import Path
+
 import duckdb
 
 # Add backend root to path
 backend_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_root))
 
-from src.services.tier_scoring_engine import score_lead_record, evaluate_capacity_threshold
 from src.core.tier_rules_config import DEFAULT_TIER_CONFIG
+from src.services.tier_scoring_engine import evaluate_capacity_threshold, score_lead_record
 
 
 def run_batch_segmentation():
@@ -21,7 +22,7 @@ def run_batch_segmentation():
     active_cust_path = data_dir / "active_customers_leads_zstd.parquet"
     output_path = data_dir / "datamyne_tier_segments_zstd.parquet"
 
-    print(f"Connecting to DuckDB...")
+    print("Connecting to DuckDB...")
     con = duckdb.connect()
 
     # Load existing customer names for exclusion rule
@@ -68,7 +69,7 @@ def run_batch_segmentation():
             trade_lanes,
             top_hs_codes,
             total_shipments,
-            total_value_usd,
+            _total_value_usd,
             latest_activity_date,
         ) = row
 
@@ -123,13 +124,13 @@ def run_batch_segmentation():
             "rules_version": res.rules_version,
         })
 
-    print(f"\n=== SEGMENTATION DISTRIBUTION ===")
+    print("\n=== SEGMENTATION DISTRIBUTION ===")
     for status, count in status_counts.items():
         pct = (count / total_leads) * 100
         print(f"  {status:12}: {count:6,} ({pct:5.1f}%)")
 
     capacity_report = evaluate_capacity_threshold(status_counts)
-    print(f"\n=== CAPACITY CHECK ===")
+    print("\n=== CAPACITY CHECK ===")
     print(f"  Tier A share among scored: {capacity_report['tier_a_percentage']}% (Guideline: 10-20%)")
     print(f"  Exceeds guideline: {capacity_report['exceeds_guideline']}")
     print(f"  Suggested cutoff: {capacity_report['suggested_cutoff']}")

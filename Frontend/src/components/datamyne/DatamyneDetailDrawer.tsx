@@ -17,16 +17,18 @@ import {
   Sparkles,
   Loader2,
   MoreHorizontal,
+  ExternalLink,
 } from 'lucide-react';
 import { getTrackedLeadByCompanyOrId } from '@/services/leadTrackerService';
 import { DatamyneLead } from '@/types/datamyneLead';
+import { toSafeExternalUrl } from '@/types/apolloLead';
 import { Lead } from '@/types/lead';
 import { DatamyneCategoryBadge } from './DatamyneCategoryBadge';
 import { TierScoreBadge, TierScoreBreakdownModal } from '@/components/tiers';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
 import { TieredLead } from '@/types/tierSegmentation';
 import { useToast } from '@/components/ui';
-import { formatDisplayDate } from '@/utils/formatters';
+import { formatCargoWeight, formatDisplayDate } from '@/utils/formatters';
 import { parseAndFormatContactNumbers } from '@/utils/phoneUtils';
 import { SalesApproachTimeline, SalesStatusBadge } from '@/components/approach';
 import { getCachedApproachStatus } from '@/services/approachLogService';
@@ -37,9 +39,20 @@ import {
   getContactInitials,
   getSeniorityBadge,
   extractDomainFromEmail,
+  extractDomainFromWebsite,
   extractFirstDirectorName,
   cleanCustomsCompanyName,
 } from '@/utils/apolloUtils';
+
+export function getDatamyneReportSource(lead: Pick<DatamyneLead, 'id' | 'country'>): string {
+  if (lead.country === 'Brazil' || lead.id?.startsWith('dm-bra-')) {
+    return 'datamyne_brazil';
+  }
+  if (lead.country === 'Turkey' || lead.id?.startsWith('dm-tur-')) {
+    return 'datamyne_turkey';
+  }
+  return 'datamyne';
+}
 
 export interface DatamyneDetailDrawerProps {
   isOpen: boolean;
@@ -96,7 +109,8 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
     setHasSearched(true);
     setIsLoadingContacts(true);
     setActiveTab('contacts');
-    const domain = extractDomainFromEmail(lead.email);
+    const domain =
+      extractDomainFromEmail(lead.email) || extractDomainFromWebsite(lead.website);
     const cleaned = cleanCustomsCompanyName(lead.company_name);
 
     fetchApolloPeopleLeads({
@@ -153,7 +167,9 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
     .join('')
     .toUpperCase();
 
-  const corporateDomain = extractDomainFromEmail(lead.email);
+  const safeWebsiteUrl = toSafeExternalUrl(lead.website);
+  const websiteDomain = extractDomainFromWebsite(lead.website);
+  const corporateDomain = extractDomainFromEmail(lead.email) || websiteDomain;
   const directorName = extractFirstDirectorName(lead.directors);
   const cleanedCompany = cleanCustomsCompanyName(lead.company_name);
 
@@ -171,7 +187,14 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
         .filter(Boolean)
     : [];
 
-  const reportSource = lead.country === 'Brazil' || lead.id.startsWith('dm-bra-') ? 'datamyne_brazil' : 'datamyne';
+  const linkedPartnersList = lead.linked_partners
+    ? lead.linked_partners
+        .split(/[;|\n]/.test(lead.linked_partners) ? /[;|\n]/ : /,/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
+  const reportSource = getDatamyneReportSource(lead);
 
   const handleGenerateReportClick = () => {
     if (!onGenerateReport) return;
@@ -345,14 +368,26 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                   {lead.total_shipments != null ? lead.total_shipments.toLocaleString('en-US') : '—'}
                 </div>
               </div>
-              <div className="bg-white p-1.5 rounded-lg border border-slate-200/80 text-center shadow-2xs">
-                <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">Traded USD</div>
-                <div className="font-mono font-bold text-emerald-700 text-xs mt-0.5 truncate">
-                  {lead.total_value_usd != null
-                    ? `$${lead.total_value_usd.toLocaleString('en-US', { minimumFractionDigits: 0 })}`
-                    : '—'}
+              {(lead.total_value_usd ?? 0) === 0 && lead.total_weight_kg && lead.total_weight_kg > 0 ? (
+                <div className="bg-white p-1.5 rounded-lg border border-slate-200/80 text-center shadow-2xs">
+                  <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">Weight</div>
+                  <div
+                    className="font-mono font-bold text-emerald-700 text-xs mt-0.5 truncate"
+                    title={`${Math.round(lead.total_weight_kg).toLocaleString('en-US')} kg`}
+                  >
+                    {formatCargoWeight(lead.total_weight_kg, 2)}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="bg-white p-1.5 rounded-lg border border-slate-200/80 text-center shadow-2xs">
+                  <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate">Traded USD</div>
+                  <div className="font-mono font-bold text-emerald-700 text-xs mt-0.5 truncate">
+                    {lead.total_value_usd != null
+                      ? `$${lead.total_value_usd.toLocaleString('en-US', { minimumFractionDigits: 0 })}`
+                      : '—'}
+                  </div>
+                </div>
+              )}
               <div className="bg-white p-1.5 rounded-lg border border-slate-200/80 text-center shadow-2xs">
                 <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider truncate" title="Customs Tax ID / IEC">Tax ID (IEC)</div>
                 <div className="font-mono font-bold text-slate-900 text-xs mt-0.5 truncate" title={lead.tax_id || ''}>
@@ -478,7 +513,7 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                           {corporateDomain && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white text-blue-700 font-mono text-[10px] rounded border border-blue-200">
                               <Globe className="w-2.5 h-2.5 text-blue-500" />
-                              @{corporateDomain}
+                              {`@${corporateDomain}`}
                             </span>
                           )}
                           {directorName && (
@@ -647,6 +682,36 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                     </div>
                   )}
 
+                  {/* Corporate Website */}
+                  {safeWebsiteUrl && (
+                    <div className="flex items-center justify-between py-1.5 border-t border-slate-200/60">
+                      <span className="text-slate-600 font-medium text-[11px] flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                        <span>Corporate Website:</span>
+                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <a
+                          href={safeWebsiteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-apollo hover:underline truncate max-w-[200px] text-xs font-mono"
+                          title={safeWebsiteUrl}
+                        >
+                          <span className="truncate">{websiteDomain || safeWebsiteUrl}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0" />
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(safeWebsiteUrl, 'Corporate Website')}
+                          className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 rounded cursor-pointer transition-colors shrink-0"
+                          title="Copy website URL"
+                        >
+                          <Copy className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Physical Address */}
                   <div className="pt-2 border-t border-slate-200/60 flex items-start gap-2">
                     <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
@@ -709,6 +774,30 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                             title={`Declared HS Code: ${code.trim()}`}
                           >
                             {code.trim()}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Linked Trade Partners */}
+                  {linkedPartnersList.length > 0 && (
+                    <div className="pt-2.5 border-t border-slate-100 space-y-2 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-slate-500 font-medium">
+                          Linked Trade Partners (Buyers / Suppliers):
+                        </span>
+                        <span className="text-[10px] font-semibold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-200/80">
+                          {linkedPartnersList.length}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {linkedPartnersList.map((partner, idx) => (
+                          <span
+                            key={idx}
+                            className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium bg-blue-50/70 text-slate-800 border border-blue-200/80 rounded-md"
+                          >
+                            {partner}
                           </span>
                         ))}
                       </div>
@@ -787,7 +876,7 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                           {corporateDomain && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-white text-blue-700 font-mono text-[10px] rounded border border-blue-200">
                               <Globe className="w-2.5 h-2.5 text-blue-500" />
-                              @{corporateDomain}
+                              {`@${corporateDomain}`}
                             </span>
                           )}
                           {directorName && (
@@ -940,7 +1029,7 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-600 hover:text-white rounded-lg border border-blue-200 transition-colors cursor-pointer"
                           >
                             <Globe className="w-3 h-3" />
-                            <span>@{corporateDomain}</span>
+                            <span>{`@${corporateDomain}`}</span>
                           </button>
                         )}
                       </div>

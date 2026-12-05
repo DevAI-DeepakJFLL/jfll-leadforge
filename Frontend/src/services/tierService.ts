@@ -55,6 +55,7 @@ export async function loadFullTierDataset(): Promise<TieredLead[]> {
       const data: TieredLead[] = raw.map((d) => ({
         ...d,
         country: (d.country as string) || 'India',
+        _normCity: d.city ? normalizeCityString(d.city as string) : '',
       } as TieredLead));
       cachedFullTierDataset = data;
       logger.info('TIER SERVICE', `Loaded full tier dataset with ${data.length} records into memory.`);
@@ -100,7 +101,10 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
   } = params;
 
   // Pre-compile filter lookup structures for O(1) membership tests and single-pass iteration
-  const countrySet = countries.length > 0 ? new Set(countries) : null;
+  const countrySet =
+    countries.length > 0
+      ? new Set(countries.map((c) => c.trim().toLowerCase()).filter(Boolean))
+      : null;
   const transportModeSet = transportModes.length > 0 ? new Set(transportModes) : null;
   const categorySet = categories.length > 0 ? new Set(categories) : null;
   const subcategorySet = subcategories.length > 0 ? new Set(subcategories) : null;
@@ -111,9 +115,14 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
   const hasBoth = roles.includes('Both') || roles.includes('Both (Exporter & Importer)');
   const filterRoles = roles.length > 0;
 
-  const normalizedFilterCities = cities.length > 0 ? cities.map(normalizeCityString) : null;
-  const cityExactSet = normalizedFilterCities ? new Set(normalizedFilterCities) : null;
+  const normalizedFilterCities =
+    cities.length > 0 ? cities.map(normalizeCityString).filter(Boolean) : null;
+  const cityExactSet =
+    normalizedFilterCities && normalizedFilterCities.length > 0
+      ? new Set(normalizedFilterCities)
+      : null;
   const searchTerm = search?.trim().toLowerCase() || null;
+  const normalizedSearchCity = searchTerm ? normalizeCityString(searchTerm) : '';
   const statusNorm = status && status !== 'all' ? status.toLowerCase().replace(/[-_]/g, ' ').trim() : null;
 
   const filtered: TieredLead[] = [];
@@ -135,18 +144,29 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     if (searchTerm) {
       const matched =
         lead.company_name.toLowerCase().includes(searchTerm) ||
-        (lead.city && lead.city.toLowerCase().includes(searchTerm)) ||
+        (lead.country && lead.country.toLowerCase().includes(searchTerm)) ||
+        (lead.city &&
+          (lead.city.toLowerCase().includes(searchTerm) ||
+            (normalizedSearchCity && normalizeCityString(lead.city).includes(normalizedSearchCity)))) ||
         (lead.category && lead.category.toLowerCase().includes(searchTerm)) ||
         (lead.subcategory && lead.subcategory.toLowerCase().includes(searchTerm)) ||
         (lead.top_hs_codes && lead.top_hs_codes.toLowerCase().includes(searchTerm)) ||
         (lead.address && lead.address.toLowerCase().includes(searchTerm)) ||
         (lead.directors && lead.directors.toLowerCase().includes(searchTerm)) ||
-        (lead.tax_id && lead.tax_id.toLowerCase().includes(searchTerm));
+        (lead.tax_id && lead.tax_id.toLowerCase().includes(searchTerm)) ||
+        (lead.linked_partners && lead.linked_partners.toLowerCase().includes(searchTerm)) ||
+        (lead.website && lead.website.toLowerCase().includes(searchTerm));
       if (!matched) continue;
     }
 
-    // 4. Country Filter
-    if (countrySet && !countrySet.has(lead.country || 'India')) continue;
+    // 4. Country Filter (case-insensitive & trimmed)
+    if (
+      countrySet &&
+      countrySet.size > 0 &&
+      !countrySet.has((lead.country || 'India').trim().toLowerCase())
+    ) {
+      continue;
+    }
 
     // 5. Transport Mode Filter
     if (transportModeSet && !transportModeSet.has(lead.transport_mode as any)) continue;
@@ -169,7 +189,7 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     }
 
     // 9. Cities Filter (O(1) exact match check with fallback substring scan for composite addresses)
-    if (normalizedFilterCities && cityExactSet) {
+    if (normalizedFilterCities && normalizedFilterCities.length > 0 && cityExactSet) {
       if (!lead.city || !lead.city.trim()) continue;
       const dCityNorm = lead._normCity || (lead._normCity = normalizeCityString(lead.city));
       if (!cityExactSet.has(dCityNorm)) {
@@ -182,7 +202,7 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
 
     // 10. Trade Lanes Filter
     if (tradeLanes.length > 0) {
-      const tlMatches = tradeLanes.some((tl) => lead.trade_lanes.includes(tl));
+      const tlMatches = tradeLanes.some((tl) => (lead.trade_lanes || '').includes(tl));
       if (!tlMatches) continue;
     }
 

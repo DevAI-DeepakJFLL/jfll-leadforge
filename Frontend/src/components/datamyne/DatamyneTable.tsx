@@ -14,9 +14,13 @@ import {
   ClipboardList,
   Sparkles,
   Loader2,
+  Globe,
 } from 'lucide-react';
 import { DatamyneLead } from '@/types/datamyneLead';
+import { toSafeExternalUrl } from '@/types/apolloLead';
 import { TieredLead } from '@/types/tierSegmentation';
+import { formatCargoWeight, formatCompactUsd } from '@/utils/formatters';
+import { extractDomainFromWebsite } from '@/utils/apolloUtils';
 import { DatamyneCategoryBadge } from './DatamyneCategoryBadge';
 import { TierScoreBadge } from '@/components/tiers';
 import { SalesStatusBadge } from '@/components/approach';
@@ -422,6 +426,29 @@ export const DatamyneTable: React.FC<DatamyneTableProps> = ({
                               </>
                             );
                           })()}
+
+                          {/* Corporate Website */}
+                          {(() => {
+                            const safeWebsiteUrl = toSafeExternalUrl(l.website);
+                            if (!safeWebsiteUrl) return null;
+                            const displayDomain = extractDomainFromWebsite(l.website) || safeWebsiteUrl;
+                            return (
+                              <>
+                                <span className="text-slate-300">·</span>
+                                <a
+                                  href={safeWebsiteUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  className="inline-flex items-center gap-0.5 font-mono text-[10px] text-apollo hover:underline truncate max-w-[140px]"
+                                  title={safeWebsiteUrl}
+                                >
+                                  <Globe className="w-2.5 h-2.5 shrink-0" />
+                                  <span className="truncate">{displayDomain}</span>
+                                </a>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -443,10 +470,16 @@ export const DatamyneTable: React.FC<DatamyneTableProps> = ({
                   {/* City & Trade Corridor */}
                   <td className="py-2 px-2.5 align-middle">
                     <div className="min-w-0">
-                      <div className="font-medium text-xs text-slate-900 truncate max-w-[130px] leading-tight">
+                      <div
+                        className="font-medium text-xs text-slate-900 truncate max-w-[130px] leading-tight"
+                        title={l.city || undefined}
+                      >
                         {l.city || '—'}
                       </div>
-                      <div className="text-[11px] text-slate-500 font-normal truncate max-w-[130px] mt-0.5 leading-tight">
+                      <div
+                        className="text-[11px] text-slate-500 font-normal truncate max-w-[130px] mt-0.5 leading-tight"
+                        title={l.trade_lanes || undefined}
+                      >
                         {l.trade_lanes || '—'}
                       </div>
                     </div>
@@ -454,20 +487,51 @@ export const DatamyneTable: React.FC<DatamyneTableProps> = ({
 
                   {/* Volume & Value */}
                   <td className="py-2 px-2.5 align-middle">
-                    <div>
-                      <div className="font-semibold text-xs text-slate-900 leading-tight">
-                        {(l.total_shipments ?? 0).toLocaleString('en-US')} shipments
-                      </div>
-                      <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 leading-tight">
-                        {l.total_value_usd != null && l.total_value_usd > 0
-                          ? `$${l.total_value_usd >= 1_000_000
-                              ? (l.total_value_usd / 1_000_000).toFixed(2) + 'M'
-                              : l.total_value_usd >= 1_000
-                              ? (l.total_value_usd / 1_000).toFixed(1) + 'K'
-                              : l.total_value_usd.toFixed(0)}`
-                          : '—'}
-                      </div>
-                    </div>
+                    {(() => {
+                      const hasWeight = Boolean(l.total_weight_kg && l.total_weight_kg > 0);
+                      const showWeightPrimary =
+                        (l.total_shipments ?? 0) === 0 &&
+                        (l.total_value_usd ?? 0) === 0 &&
+                        hasWeight;
+
+                      if (showWeightPrimary) {
+                        const weightKg = l.total_weight_kg!;
+                        const formattedWeight = formatCargoWeight(weightKg, 1);
+                        return (
+                          <div title={`${Math.round(weightKg).toLocaleString('en-US')} kg gross weight`}>
+                            <div className="font-semibold text-xs text-slate-900 leading-tight font-mono">
+                              {formattedWeight}
+                            </div>
+                            <div className="text-[11px] font-medium text-emerald-700 mt-0.5 leading-tight">
+                              {weightKg >= 1000
+                                ? `${Math.round(weightKg).toLocaleString('en-US')} kg cargo`
+                                : 'Cargo weight'}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          title={
+                            hasWeight
+                              ? `${Math.round(l.total_weight_kg!).toLocaleString('en-US')} kg gross weight`
+                              : undefined
+                          }
+                        >
+                          <div className="font-semibold text-xs text-slate-900 leading-tight">
+                            {(l.total_shipments ?? 0).toLocaleString('en-US')} shipments
+                          </div>
+                          <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 leading-tight">
+                            {l.total_value_usd != null && l.total_value_usd > 0
+                              ? formatCompactUsd(l.total_value_usd)
+                              : hasWeight
+                              ? formatCargoWeight(l.total_weight_kg, 1)
+                              : '—'}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </td>
 
                   {/* Contact Readiness */}

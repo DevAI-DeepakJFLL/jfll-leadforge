@@ -3,10 +3,8 @@ import {
   DatamyneFilterParams,
   DatamyneDatasetType,
   TransportMode,
-  INDIA_CITIES,
-  BRAZIL_CITIES,
-  INDIA_CORRIDORS,
-  BRAZIL_CORRIDORS,
+  COUNTRY_CITIES_MAP,
+  COUNTRY_CORRIDORS_MAP,
   TAB_TO_CATEGORY_MAP,
 } from '@/types/datamyneLead';
 import { FilterAccordion } from '@/components/filters/FilterAccordion';
@@ -122,7 +120,10 @@ const ROLES_LIST = ['Exporter', 'Importer', 'Both'];
 const COUNTRIES_LIST = [
   { id: 'India', label: 'India' },
   { id: 'Brazil', label: 'Brazil' },
+  { id: 'Turkey', label: 'Turkey' },
 ];
+
+const GROUP_COUNTRIES_ORDER = ['Brazil', 'India', 'Turkey'] as const;
 
 const POPULAR_HS_CODES = [
   { code: '2709', label: 'Crude Petroleum Oils' },
@@ -168,13 +169,15 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
     setSearch(searchInput);
   };
 
-  const isBrazilSelected =
-    Boolean(filters.countries?.includes('Brazil')) &&
-    !Boolean(filters.countries?.includes('India'));
-  const isIndiaSelected =
-    Boolean(filters.countries?.includes('India')) &&
-    !Boolean(filters.countries?.includes('Brazil'));
-  const isAllSelected = !isBrazilSelected && !isIndiaSelected;
+  const selectedCountries = (filters.countries || []).filter(
+    (c) => c in COUNTRY_CITIES_MAP
+  );
+  const singleSelectedCountry =
+    selectedCountries.length === 1 ? selectedCountries[0] : null;
+  const displayedCountryGroups =
+    selectedCountries.length > 0
+      ? GROUP_COUNTRIES_ORDER.filter((c) => selectedCountries.includes(c))
+      : GROUP_COUNTRIES_ORDER;
 
   const filterContent = (
     <div className="flex-1 flex flex-col h-full overflow-hidden bg-white">
@@ -581,19 +584,17 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
       <FilterAccordion
         icon={<Plane className="w-4 h-4" />}
         label={
-          isBrazilSelected
-            ? 'Trade Corridors (Brazil)'
-            : isIndiaSelected
-            ? 'Trade Corridors (India)'
+          singleSelectedCountry
+            ? `Trade Corridors (${singleSelectedCountry})`
             : 'Trade Corridors'
         }
         defaultOpen={true}
         activeCount={filters.tradeLanes?.length || 0}
       >
         <div className="space-y-2">
-          {isBrazilSelected && (
+          {singleSelectedCountry ? (
             <div className="space-y-1.5">
-              {BRAZIL_CORRIDORS.map((c) => (
+              {(COUNTRY_CORRIDORS_MAP[singleSelectedCountry] || []).map((c) => (
                 <label
                   key={c.id}
                   className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
@@ -608,80 +609,40 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
                 </label>
               ))}
             </div>
-          )}
-
-          {isIndiaSelected && (
-            <div className="space-y-1.5">
-              {INDIA_CORRIDORS.map((c) => (
-                <label
-                  key={c.id}
-                  className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                >
-                  <input
-                    type="checkbox"
-                    checked={filters.tradeLanes?.includes(c.id) || false}
-                    onChange={() => toggleTradeLane(c.id)}
-                    className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                  />
-                  <span className="text-xs text-slate-700">{c.label}</span>
-                </label>
-              ))}
-            </div>
-          )}
-
-          {isAllSelected && (
+          ) : (
             <div className="space-y-2.5">
-              {/* Brazil Corridors Sub-group */}
-              <div>
-                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
-                  <span>Brazil Corridors</span>
-                  <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
-                    {BRAZIL_CORRIDORS.length}
-                  </span>
-                </div>
-                <div className="space-y-1.5 pl-0.5">
-                  {BRAZIL_CORRIDORS.map((c) => (
-                    <label
-                      key={c.id}
-                      className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={filters.tradeLanes?.includes(c.id) || false}
-                        onChange={() => toggleTradeLane(c.id)}
-                        className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                      />
-                      <span className="text-xs text-slate-700">{c.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              {/* India Corridors Sub-group */}
-              <div className="border-t border-slate-100 pt-2">
-                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
-                  <span>India Corridors</span>
-                  <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
-                    {INDIA_CORRIDORS.length}
-                  </span>
-                </div>
-                <div className="space-y-1.5 pl-0.5">
-                  {INDIA_CORRIDORS.map((c) => (
-                    <label
-                      key={c.id}
-                      className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={filters.tradeLanes?.includes(c.id) || false}
-                        onChange={() => toggleTradeLane(c.id)}
-                        className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                      />
-                      <span className="text-xs text-slate-700">{c.label}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
+              {displayedCountryGroups.map((country, idx) => {
+                const corridors = COUNTRY_CORRIDORS_MAP[country] || [];
+                return (
+                  <div
+                    key={country}
+                    className={idx > 0 ? 'border-t border-slate-100 pt-2' : undefined}
+                  >
+                    <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
+                      <span>{`${country} Corridors`}</span>
+                      <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
+                        {corridors.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 pl-0.5">
+                      {corridors.map((c) => (
+                        <label
+                          key={c.id}
+                          className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={filters.tradeLanes?.includes(c.id) || false}
+                            onChange={() => toggleTradeLane(c.id)}
+                            className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
+                          />
+                          <span className="text-xs text-slate-700">{c.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -691,19 +652,17 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
       <FilterAccordion
         icon={<MapPin className="w-4 h-4" />}
         label={
-          isBrazilSelected
-            ? 'Operational Hubs (Brazil)'
-            : isIndiaSelected
-            ? 'Operational Hubs (India)'
+          singleSelectedCountry
+            ? `Operational Hubs (${singleSelectedCountry})`
             : 'Operational Hub / City'
         }
         defaultOpen={true}
         activeCount={filters.cities?.length || 0}
       >
         <div className="space-y-2 max-h-56 overflow-y-auto no-scrollbar">
-          {isBrazilSelected && (
+          {singleSelectedCountry ? (
             <div className="space-y-1.5">
-              {BRAZIL_CITIES.map((city) => (
+              {(COUNTRY_CITIES_MAP[singleSelectedCountry] || []).map((city) => (
                 <label
                   key={city}
                   className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
@@ -718,80 +677,40 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
                 </label>
               ))}
             </div>
-          )}
-
-          {isIndiaSelected && (
-            <div className="space-y-1.5">
-              {INDIA_CITIES.map((city) => (
-                <label
-                  key={city}
-                  className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                >
-                  <input
-                    type="checkbox"
-                    checked={filters.cities?.includes(city) || false}
-                    onChange={() => toggleCity(city)}
-                    className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                  />
-                  <span className="text-xs text-slate-700">{city}</span>
-                </label>
-              ))}
-            </div>
-          )}
-
-          {isAllSelected && (
+          ) : (
             <div className="space-y-2.5">
-              {/* Brazil Hubs Sub-group */}
-              <div>
-                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
-                  <span>Brazil Hubs</span>
-                  <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
-                    {BRAZIL_CITIES.length}
-                  </span>
-                </div>
-                <div className="space-y-1.5 pl-0.5">
-                  {BRAZIL_CITIES.map((city) => (
-                    <label
-                      key={city}
-                      className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={filters.cities?.includes(city) || false}
-                        onChange={() => toggleCity(city)}
-                        className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                      />
-                      <span className="text-xs text-slate-700">{city}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
-
-              {/* India Hubs Sub-group */}
-              <div className="border-t border-slate-100 pt-2">
-                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
-                  <span>India Hubs</span>
-                  <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
-                    {INDIA_CITIES.length}
-                  </span>
-                </div>
-                <div className="space-y-1.5 pl-0.5">
-                  {INDIA_CITIES.map((city) => (
-                    <label
-                      key={city}
-                      className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={filters.cities?.includes(city) || false}
-                        onChange={() => toggleCity(city)}
-                        className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
-                      />
-                      <span className="text-xs text-slate-700">{city}</span>
-                    </label>
-                  ))}
-                </div>
-              </div>
+              {displayedCountryGroups.map((country, idx) => {
+                const cities = COUNTRY_CITIES_MAP[country] || [];
+                return (
+                  <div
+                    key={country}
+                    className={idx > 0 ? 'border-t border-slate-100 pt-2' : undefined}
+                  >
+                    <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between pb-1.5 pt-0.5">
+                      <span>{`${country} Hubs`}</span>
+                      <span className="px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded text-[9px] font-semibold leading-none">
+                        {cities.length}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 pl-0.5">
+                      {cities.map((city) => (
+                        <label
+                          key={city}
+                          className="flex items-center gap-2 cursor-pointer hover:text-slate-900 transition-colors"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={filters.cities?.includes(city) || false}
+                            onChange={() => toggleCity(city)}
+                            className="w-3.5 h-3.5 text-apollo rounded border-slate-300 focus:ring-apollo/20 cursor-pointer"
+                          />
+                          <span className="text-xs text-slate-700">{city}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>

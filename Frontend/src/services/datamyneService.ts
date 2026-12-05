@@ -48,15 +48,28 @@ export function setLoadedDatamyneDataset(data: DatamyneLead[]): void {
 const cityNormCache = new Map<string, string>();
 
 /**
- * Normalizes city names by stripping diacritics/accents and converting to uppercase
- * for robust cross-geographic matching (e.g. SÃO PAULO <-> SAO PAULO).
+ * Normalizes city names by folding Turkish-specific letters and stripping
+ * diacritics/accents before converting to uppercase for cross-geographic
+ * matching (e.g. SÃO PAULO <-> SAO PAULO, İSTANBUL <-> ISTANBUL, TEKİRDAĞ <-> TEKIRDAG).
  * Results are cached in a Map to avoid repeated Unicode decomposition.
  */
 export function normalizeCityString(str: string): string {
   if (!str) return '';
   const cached = cityNormCache.get(str);
   if (cached !== undefined) return cached;
-  const normalized = str.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const turkishFolded = str
+    .replace(/İ/g, 'I')
+    .replace(/ı/g, 'I')
+    .replace(/[Şş]/g, 'S')
+    .replace(/[Ğğ]/g, 'G')
+    .replace(/[Üü]/g, 'U')
+    .replace(/[Öö]/g, 'O')
+    .replace(/[Çç]/g, 'C');
+  const normalized = turkishFolded
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toUpperCase();
   cityNormCache.set(str, normalized);
   return normalized;
 }
@@ -204,7 +217,9 @@ export function queryDatamyneLeads(params: DatamyneFilterParams = {}): DatamyneR
         d.category.toLowerCase().includes(query) ||
         d.tax_id.toLowerCase().includes(query) ||
         d.directors.toLowerCase().includes(query) ||
-        d.top_hs_codes.toLowerCase().includes(query);
+        d.top_hs_codes.toLowerCase().includes(query) ||
+        (d.linked_partners && d.linked_partners.toLowerCase().includes(query)) ||
+        (d.website && d.website.toLowerCase().includes(query));
       if (!match) continue;
     }
 
@@ -349,6 +364,9 @@ export function exportDatamyneLeadsCsv(leads: DatamyneLead[]): Blob {
     'Total FOB/CIF (USD)',
     'Latest Activity Date',
     'Dataset Type',
+    'Total Weight (kg)',
+    'Website',
+    'Linked Trade Partners',
   ];
 
   const rows = leads.map((l) => [
@@ -371,6 +389,9 @@ export function exportDatamyneLeadsCsv(leads: DatamyneLead[]): Blob {
     l.total_value_usd,
     l.latest_activity_date,
     l.dataset_type,
+    l.total_weight_kg ?? '',
+    l.website ?? '',
+    l.linked_partners ?? '',
   ]);
 
   return createCsvBlob(headers, rows);

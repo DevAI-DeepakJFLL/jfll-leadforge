@@ -115,6 +115,37 @@ export function formatTimelineDateTime(isoString?: string | null): { date: strin
 }
 
 /**
+ * Formats cargo weight in kilograms to metric tons (`MT`) when >= 1,000 kg or `kg` otherwise.
+ * Returns `'—'` for empty, non-finite, or non-positive values.
+ */
+export function formatCargoWeight(weightKg?: number | null, decimals = 1): string {
+  if (weightKg === undefined || weightKg === null || !Number.isFinite(weightKg) || weightKg <= 0) {
+    return '—';
+  }
+  if (weightKg >= 1000) {
+    return `${(weightKg / 1000).toFixed(decimals)} MT`;
+  }
+  return `${Math.round(weightKg).toLocaleString('en-US')} kg`;
+}
+
+/**
+ * Formats USD trade values into compact shorthand (e.g. "$1.23M", "$45.6K", "$123").
+ * Returns `'—'` for empty, non-finite, or non-positive values.
+ */
+export function formatCompactUsd(valueUsd?: number | null): string {
+  if (valueUsd === undefined || valueUsd === null || !Number.isFinite(valueUsd) || valueUsd <= 0) {
+    return '—';
+  }
+  if (valueUsd >= 1_000_000) {
+    return `$${(valueUsd / 1_000_000).toFixed(2)}M`;
+  }
+  if (valueUsd >= 1_000) {
+    return `$${(valueUsd / 1_000).toFixed(1)}K`;
+  }
+  return `$${valueUsd.toFixed(0)}`;
+}
+
+/**
  * Toggles an item in an array immutably.
  * If the item is present, returns an array without it; otherwise returns an array with it appended.
  */

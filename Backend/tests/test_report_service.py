@@ -392,6 +392,324 @@ def test_upsert_hot_lead_contact_invalidates_search_cache(tmp_path):
     assert _cached_search_report_companies.cache_info().currsize == 0
 
 
+def test_turkey_config_and_country_code_normalization():
+    """Verify Turkey dataset filename config and ISO/Turkish country code normalization."""
+    from src.api.config import settings
+    from src.api.helpers import COUNTRY_CODE_TO_NAME, normalize_country_names
+
+    assert settings.get_dataset_filename("datamyne_turkey") == "datamyne_turkey_leads_zstd.parquet"
+    assert settings.DATASET_FILES["datamyne_turkey"] == "datamyne_turkey_leads_zstd.parquet"
+    assert COUNTRY_CODE_TO_NAME["tr"] == "turkey"
+    assert COUNTRY_CODE_TO_NAME["tur"] == "turkey"
+    assert COUNTRY_CODE_TO_NAME["türkiye"] == "turkey"
+    assert COUNTRY_CODE_TO_NAME["turkiye"] == "turkey"
+    assert normalize_country_names(["TR", "TUR", "Türkiye"]) == ["turkey"]
+
+
+def test_turkey_synthesis_branches_and_zero_value_handling():
+    """Verify Turkey synthesis produces India-Turkey corridor framing without Mumbai/IEC defaults."""
+    from src.services.report_service import (
+        _synthesize_company_background,
+        _synthesize_jfll_fit,
+        _synthesize_subtitle,
+        _synthesize_trade_lane,
+    )
+
+    turkey_lead = {
+        "id": "dm-tur-00001",
+        "company_name": "ANADOLU FRESH PRODUCE A.S.",
+        "tax_id": "TR-34098122",
+        "transport_mode": "Air",
+        "category": "Agricultural & Perishables",
+        "subcategory": "Fresh Produce & Cold-Chain",
+        "city": "Antalya",
+        "address": "Organize Sanayi Bolgesi, Antalya",
+        "pin_code": "07190",
+        "email": "exports@anadolufresh.tr",
+        "phone": "+90 242 555 0199",
+        "total_shipments": 42,
+        "total_value_usd": 0.0,
+        "total_weight_kg": 18500.0,
+        "linked_partners": "FRESH BAZAAR INDIA PVT LTD",
+        "website": "https://anadolufresh.tr",
+        "trade_lanes": "Antalya → Mumbai / Delhi",
+        "top_hs_codes": "080810",
+        "directors": "",
+        "country": "Turkey",
+        "source": "datamyne_turkey",
+    }
+
+    subtitle = _synthesize_subtitle(turkey_lead)
+    assert "India–Turkey Corridor Verified Account" in subtitle
+
+    bg = _synthesize_company_background(turkey_lead)
+    assert "Istanbul (IST / Ambarlı)" in bg.hq_facilities
+    assert "Antalya (AYT)" in bg.hq_facilities
+    assert "Izmir (ADB)" in bg.hq_facilities
+    assert "India ↔ Turkey" in bg.export_markets
+    assert "IEC:" not in bg.scale_credibility
+    assert "$0.00 USD (0 shipments)" not in bg.scale_credibility
+    assert "18,500.0 kg" in bg.scale_credibility
+    assert "42 shipments" in bg.scale_credibility
+    assert "FRESH BAZAAR INDIA PVT LTD" in bg.scale_credibility
+
+    lane = _synthesize_trade_lane(turkey_lead)
+    assert lane.origin_destination == "Turkey (Antalya) ↔ India"
+    assert "TRIST (Istanbul Air/Ambarlı Sea) / TRAYT (Antalya) / INBOM4 (Mumbai)" == lane.lading_port
+    assert "Cold-Chain" in lane.special_handling or "Reefer" in lane.special_handling
+    assert "INNSA1" not in lane.lading_port
+
+    fit = _synthesize_jfll_fit(turkey_lead)
+    assert "BOM/DEL ↔ IST/AYT/ADB" in fit.cargo_strength
+    assert "Mersin/Ambarlı ↔ JNPT" in fit.cargo_strength
+    assert "Mumbai-local" not in fit.pitch_angle
+
+
+def test_find_lead_datamyne_turkey_strict_isolation_and_search_resilience(tmp_path, monkeypatch):
+    """Verify _find_lead strict isolation for datamyne_turkey using a temporary Parquet file."""
+    import duckdb
+
+    from src.services.report_service import _find_lead
+
+    turkey_parquet = tmp_path / "datamyne_turkey_leads_zstd.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-tur-00001' AS id,
+                'BOSPHORUS PHARMA DIS TICARET A.S.' AS company_name,
+                'Turkey' AS country,
+                'Exporter' AS role,
+                'Air' AS transport_mode,
+                'Pharmaceuticals' AS category,
+                'APIs & Formulations' AS subcategory,
+                'Commercial' AS contact_type,
+                '+90 212 555 0101' AS phone,
+                'trade@bosphoruspharma.com.tr' AS email,
+                'TR-IST-88912' AS tax_id,
+                'Istanbul' AS city,
+                'Maslak Mah, Istanbul' AS address,
+                '34485' AS pin_code,
+                '' AS directors,
+                'Istanbul → Mumbai / Delhi' AS trade_lanes,
+                '300490' AS top_hs_codes,
+                CAST(19 AS BIGINT) AS total_shipments,
+                CAST(0.0 AS DOUBLE) AS total_value_usd,
+                'https://bosphoruspharma.com.tr' AS website,
+                CAST(6400.5 AS DOUBLE) AS total_weight_kg,
+                'MEGA FINE PHARMA PVT LTD' AS linked_partners
+        ) TO '{turkey_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr(
+        "src.services.report_service._get_datamyne_turkey_source",
+        lambda: str(turkey_parquet),
+    )
+
+    # 1. Exact ID lookup with source="datamyne_turkey"
+    by_id = _find_lead(query="Bosphorus", lead_id="dm-tur-00001", source="datamyne_turkey")
+    assert by_id is not None
+    assert by_id["id"] == "dm-tur-00001"
+    assert by_id["source"] == "datamyne_turkey"
+    assert by_id["country"] == "Turkey"
+    assert by_id["website"] == "https://bosphoruspharma.com.tr"
+    assert by_id["total_weight_kg"] == pytest.approx(6400.5)
+    assert by_id["linked_partners"] == "MEGA FINE PHARMA PVT LTD"
+
+    # 2. Name-only lookup with source="datamyne_turkey"
+    by_name = _find_lead(query="Bosphorus Pharma Dis Ticaret", source="datamyne_turkey")
+    assert by_name is not None
+    assert by_name["id"] == "dm-tur-00001"
+    assert by_name["source"] == "datamyne_turkey"
+
+    # 3. Strict isolation: Indian/Brazilian IDs or names must NOT leak into datamyne_turkey
+    assert _find_lead(query="TRENT LIMITED", lead_id="dm-val-00001", source="datamyne_turkey") is None
+    assert _find_lead(query="Titan Laboratories", source="datamyne_turkey") is None
+    assert _find_lead(query="PETROBRAS", lead_id="dm-bra-00002", source="datamyne_turkey") is None
+
+    # 4. End-to-end report generation with source="datamyne_turkey"
+    report = generate_client_report_data(
+        company_query="BOSPHORUS PHARMA DIS TICARET A.S.",
+        lead_id="dm-tur-00001",
+        source="datamyne_turkey",
+    )
+    assert report.lead_id == "dm-tur-00001"
+    assert "India–Turkey Corridor Verified Account" in report.header.subtitle
+    assert "Istanbul (IST / Ambarlı)" in report.section_1_background.hq_facilities
+    assert "TRIST (Istanbul Air/Ambarlı Sea)" in report.section_2_trade_lane.lading_port
+    assert "IATA DG" in report.section_2_trade_lane.special_handling
+
+    # 5. Autocomplete search works both when Turkey parquet is present and when missing
+    clear_search_report_companies_cache()
+    try:
+        tur_results = search_report_companies("Bosphorus Pharma", limit=5)
+        assert any(r["source"] == "datamyne_turkey" and r["country"] == "Turkey" for r in tur_results)
+
+        monkeypatch.setattr(
+            "src.services.report_service._get_datamyne_turkey_source",
+            lambda: str(tmp_path / "missing_turkey.parquet"),
+        )
+        clear_search_report_companies_cache()
+        india_results = search_report_companies("Titan", limit=5)
+        assert any("TITAN LABORATORIES" in r["company_name"] for r in india_results)
+    finally:
+        clear_search_report_companies_cache()
+
+
+def test_search_report_companies_turkey_no_duplicates():
+    """Verify real dm-tur-* companies appear once via datamyne_turkey without duplicating datamyne."""
+    clear_search_report_companies_cache()
+    try:
+        results = search_report_companies("NESTLE TURKIYE", limit=10)
+        nestle_hits = [r for r in results if "NESTLE TURKIYE" in r["company_name"].upper()]
+        assert len(nestle_hits) == 1
+        assert nestle_hits[0]["source"] == "datamyne_turkey"
+        assert nestle_hits[0]["country"] == "Turkey"
+    finally:
+        clear_search_report_companies_cache()
+
+
+def test_search_report_companies_adgums_no_duplicates():
+    """Verify overlapping Indian exporters (e.g. ADGUMS PVT LTD) appear only once across datamyne and datamyne_turkey."""
+    clear_search_report_companies_cache()
+    try:
+        results = search_report_companies("ADGUMS", limit=10)
+        adgums_hits = [r for r in results if "ADGUMS" in r["company_name"].upper()]
+        assert len(adgums_hits) == 1
+        assert adgums_hits[0]["company_name"] == "ADGUMS PVT LTD"
+    finally:
+        clear_search_report_companies_cache()
+
+
+def test_indian_exporter_via_datamyne_turkey_gets_indian_framing(tmp_path, monkeypatch):
+    """Verify an Indian exporter fetched from datamyne_turkey receives India BOM/JNPT & IEC framing, not Turkey framing."""
+    import duckdb
+
+    from src.services.report_service import (
+        _parse_and_format_phones,
+        _synthesize_company_background,
+        _synthesize_contacts,
+        _synthesize_jfll_fit,
+        _synthesize_subtitle,
+        _synthesize_trade_lane,
+    )
+
+    indian_via_turkey = {
+        "id": "dm-tur-exp-00001",
+        "company_name": "ADGUMS PVT LTD",
+        "tax_id": "0804001234",
+        "transport_mode": "Sea",
+        "category": "Chemicals",
+        "subcategory": "Guar Gum & Hydrocolloids",
+        "city": "Ahmedabad",
+        "address": "Sari Tal Sanand, Ahmedabad, Gujarat",
+        "pin_code": "382220",
+        "email": "exports@adgums.example",
+        "phone": "26581234 / 9820012345",
+        "total_shipments": 14,
+        "total_value_usd": 420000.0,
+        "total_weight_kg": 640.0,
+        "linked_partners": "DENGE KIMYA VE TEKSTIL SAN TIC",
+        "trade_lanes": "India-Turkey",
+        "top_hs_codes": "130232",
+        "directors": "",
+        "country": "India",
+        "source": "datamyne_turkey",
+    }
+
+    subtitle = _synthesize_subtitle(indian_via_turkey)
+    assert "India–Turkey Corridor Verified Account" not in subtitle
+    assert subtitle == "API & advanced-intermediate manufacturer–exporter"
+
+    bg = _synthesize_company_background(indian_via_turkey)
+    assert "Ahmedabad, Turkey" not in bg.hq_facilities
+    assert "Mumbai (BOM) air; Nhava Sheva (JNPT) sea" in bg.hq_facilities
+    assert "IEC: 0804001234" in bg.scale_credibility
+
+    lane = _synthesize_trade_lane(indian_via_turkey)
+    assert "INBOM4 (Mumbai Air) / INNSA1 (Nhava Sheva Sea)" == lane.lading_port
+    assert "TRIST" not in lane.lading_port
+
+    fit = _synthesize_jfll_fit(indian_via_turkey)
+    assert "Mumbai-local" in fit.pitch_angle
+
+    contacts = _synthesize_contacts(indian_via_turkey)
+    assert any("IEC: 0804001234" in c.notes for c in contacts)
+    assert not any("Tax / Trade ID" in c.notes for c in contacts)
+    phones = [c.phone for c in contacts if c.phone]
+    assert "079-26581234" in phones
+    assert "+91 98200 12345" in phones
+
+    # Verify Turkish phones do not get India +91 or Mumbai 022- prefixes
+    tur_phones = _parse_and_format_phones("0 212 329 6000 | +90 212 613 68 93", city="Istanbul", country="Turkey")
+    assert len(tur_phones) == 2
+    assert all(label == "Turkey Line" for _, label, _ in tur_phones)
+    assert not any(disp.startswith(("022-", "+91")) for disp, _, _ in tur_phones)
+
+    # End-to-end check via temp Turkey parquet containing an Indian exporter
+    turkey_parquet = tmp_path / "datamyne_turkey_leads_zstd.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-tur-exp-00001' AS id,
+                'ADGUMS PVT LTD' AS company_name,
+                'India' AS country,
+                'Exporter' AS role,
+                'Sea' AS transport_mode,
+                'Chemicals' AS category,
+                'Guar Gum & Hydrocolloids' AS subcategory,
+                'Both Phone & Email' AS contact_type,
+                '26581234' AS phone,
+                'exports@adgums.example' AS email,
+                '0804001234' AS tax_id,
+                'Ahmedabad' AS city,
+                'Sari Tal Sanand, Ahmedabad' AS address,
+                '382220' AS pin_code,
+                '' AS directors,
+                'India-Turkey' AS trade_lanes,
+                '130232' AS top_hs_codes,
+                CAST(14 AS BIGINT) AS total_shipments,
+                CAST(420000.0 AS DOUBLE) AS total_value_usd,
+                'https://adgums.example' AS website,
+                CAST(640.0 AS DOUBLE) AS total_weight_kg,
+                'DENGE KIMYA VE TEKSTIL SAN TIC' AS linked_partners
+        ) TO '{turkey_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr("src.services.report_service._get_datamyne_turkey_source", lambda: str(turkey_parquet))
+    report = generate_client_report_data(
+        company_query="ADGUMS PVT LTD",
+        lead_id="dm-tur-exp-00001",
+        source="datamyne_turkey",
+    )
+    assert "Turkey" not in report.section_1_background.hq_facilities
+    assert "Mumbai (BOM) air; Nhava Sheva (JNPT) sea" in report.section_1_background.hq_facilities
+    assert "INBOM4 (Mumbai Air) / INNSA1 (Nhava Sheva Sea)" == report.section_2_trade_lane.lading_port
+    assert any("IEC: 0804001234" in c.notes for c in report.section_4_contacts)
+
+
+def test_find_lead_datamyne_by_id_preserves_enriched_columns():
+    """Verify DataMyne ID lookup uses _datamyne_select_clause and preserves website, total_weight_kg, linked_partners."""
+    from src.services.report_service import _find_lead
+
+    adgums = _find_lead(query="ADGUMS PVT LTD", lead_id="dm-val-10710", source="datamyne")
+    assert adgums is not None
+    assert adgums["total_weight_kg"] == pytest.approx(640.0)
+    assert "DENGE KIMYA" in adgums["linked_partners"]
+
+    meron = _find_lead(query="MARINE HYDROCOLLOIDS", lead_id="dm-val-01111", source="datamyne")
+    assert meron is not None
+    assert meron["website"] == "https://www.meron.com"
+
+
+
 
 
 

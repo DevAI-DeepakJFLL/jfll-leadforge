@@ -595,6 +595,10 @@ export const ReportView: React.FC<ReportViewProps> = ({
                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300">
                               Brazil Customs
                             </span>
+                          ) : item.source === 'datamyne_turkey' ? (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-300">
+                              Turkey Corridor
+                            </span>
                           ) : item.source === 'apollo' ? (
                             <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300">
                               Apollo Verified
@@ -631,6 +635,15 @@ export const ReportView: React.FC<ReportViewProps> = ({
                                 ${item.total_value_usd.toLocaleString('en-US', { maximumFractionDigits: 0 })} USD
                               </div>
                             )}
+                          </>
+                        ) : item.source === 'datamyne_turkey' && item.total_shipments === 0 && item.total_value_usd === 0 ? (
+                          <>
+                            <div className="text-xs font-semibold text-teal-800">
+                              India ↔ Turkey
+                            </div>
+                            <div className="text-[10px] text-slate-500 font-medium">
+                              Corridor Lead
+                            </div>
                           </>
                         ) : (
                           <>

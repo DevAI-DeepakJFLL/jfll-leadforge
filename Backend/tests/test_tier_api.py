@@ -26,7 +26,7 @@ def test_get_tier_counts():
     assert "unscored" in data
     assert "all" in data
     assert data["tier_a"] > 0
-    assert data["all"] == 36575
+    assert data["all"] == 39412
 
 
 def test_get_tier_leads_pagination():
@@ -107,7 +107,7 @@ def test_tier_leads_faceted_filtering_perishables_and_mumbai():
     res_perishables = client.get("/api/v1/tiers/leads?status=Tier A&categories=Perishables&page_size=10", headers=headers)
     assert res_perishables.status_code == 200
     data_p = res_perishables.json()
-    assert data_p["total"] == 239
+    assert data_p["total"] == 250
     assert all(item["category"] == "Perishables" for item in data_p["items"])
     assert all(item["segment_status"] == "Tier A" for item in data_p["items"])
 
@@ -115,8 +115,8 @@ def test_tier_leads_faceted_filtering_perishables_and_mumbai():
     res_mumbai = client.get("/api/v1/tiers/leads?status=Tier A&categories=Perishables&cities=MUMBAI&page_size=100", headers=headers)
     assert res_mumbai.status_code == 200
     data_m = res_mumbai.json()
-    assert data_m["total"] == 56
-    assert len(data_m["items"]) == 56
+    assert data_m["total"] == 60
+    assert len(data_m["items"]) == 60
     assert all("mumbai" in item["city"].lower() for item in data_m["items"])
     assert all(item["category"] == "Perishables" for item in data_m["items"])
 
@@ -124,19 +124,19 @@ def test_tier_leads_faceted_filtering_perishables_and_mumbai():
     res_air = client.get("/api/v1/tiers/leads?status=Tier A&categories=Perishables&cities=MUMBAI&transport_modes=Air", headers=headers)
     assert res_air.status_code == 200
     data_air = res_air.json()
-    assert data_air["total"] == 52
+    assert data_air["total"] == 56
     assert all(item["transport_mode"] == "Air" for item in data_air["items"])
 
     # 4. Tier A + Pharma & Healthcare + Hyderabad (with URL encoded &)
     res_pharma = client.get("/api/v1/tiers/leads?status=Tier A&categories=Pharma%20%26%20Healthcare&cities=HYDERABAD", headers=headers)
     assert res_pharma.status_code == 200
-    assert res_pharma.json()["total"] == 92
+    assert res_pharma.json()["total"] == 95
 
     # 5. Filtered Tier Counts
     res_counts = client.get("/api/v1/tiers/counts?categories=Perishables&cities=MUMBAI", headers=headers)
     assert res_counts.status_code == 200
     counts = res_counts.json()
-    assert counts["tier_a"] == 56
+    assert counts["tier_a"] == 60
 
 
 def test_tier_leads_hs_code_filtering():
@@ -170,5 +170,140 @@ def test_tier_leads_hs_code_filtering():
     counts = res_counts.json()
     assert counts["all"] == data_2709["total"]
     assert counts["tier_a"] == data_tier_a["total"]
+
+
+def test_tier_lead_breakdown_includes_enriched_fields():
+    """Verify single lead breakdown includes country, website, total_weight_kg, and linked_partners."""
+    headers = _get_auth_headers()
+    response = client.get("/api/v1/tiers/dm-val-01111/breakdown", headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["id"] == "dm-val-01111"
+    assert data["country"] == "India"
+    assert data["website"] == "https://www.meron.com"
+    assert data["total_weight_kg"] == 3360.0
+    assert "BEE BIOTECH" in data["linked_partners"]
+
+
+def test_tier_leads_case_insensitive_country_diacritics_and_enriched_search():
+    """Verify case-insensitive country filter, Turkish diacritic city matching, and website/linked_partners search."""
+    headers = _get_auth_headers()
+
+    # 1. Case-insensitive country filter
+    res_tur = client.get("/api/v1/tiers/leads?countries=turkey&page_size=100", headers=headers)
+    assert res_tur.status_code == 200
+    tur_data = res_tur.json()
+    assert tur_data["total"] == 55
+    assert all(item["country"] == "Turkey" for item in tur_data["items"])
+
+    # 2. Turkish diacritics in city filter (İstanbul / Tekirdağ / İzmir)
+    res_ist = client.get("/api/v1/tiers/leads?cities=İstanbul&page_size=50", headers=headers)
+    assert res_ist.status_code == 200
+    assert res_ist.json()["total"] == 25
+
+    res_tek = client.get("/api/v1/tiers/leads?cities=Tekirdağ&page_size=10", headers=headers)
+    assert res_tek.status_code == 200
+    assert res_tek.json()["total"] == 1
+    assert "Tekirdag" in res_tek.json()["items"][0]["city"]
+
+    # 3. Search matches website and linked_partners
+    res_web = client.get("/api/v1/tiers/leads?search=meron.com&page_size=10", headers=headers)
+    assert res_web.status_code == 200
+    assert any(item["id"] == "dm-val-01111" for item in res_web.json()["items"])
+
+    res_partner = client.get("/api/v1/tiers/leads?search=TAIYO%20KAGAKU&page_size=10", headers=headers)
+    assert res_partner.status_code == 200
+    assert any(item["id"] == "dm-tur-00001" for item in res_partner.json()["items"])
+
+
+def test_tier_leads_column_safe_legacy_parquet_fallback(tmp_path, monkeypatch):
+    """Verify tier endpoints safely fallback to NULL when run against older Parquets lacking optional columns."""
+    import duckdb
+
+    legacy_dm = tmp_path / "legacy_dm.parquet"
+    legacy_tiers = tmp_path / "legacy_tiers.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-leg-00001' AS id,
+                'LEGACY PHARMA PVT LTD' AS company_name,
+                'Exporter' AS role,
+                'Air' AS transport_mode,
+                'Pharma & Healthcare' AS category,
+                'APIs' AS subcategory,
+                'Both Phone & Email' AS contact_type,
+                '022-12345678' AS phone,
+                'info@legacy.example' AS email,
+                '0123456789' AS tax_id,
+                'MUMBAI' AS city,
+                'Andheri East, Mumbai' AS address,
+                '400069' AS pin_code,
+                '' AS directors,
+                'Mumbai -> EU' AS trade_lanes,
+                '300490' AS top_hs_codes,
+                CAST(50 AS BIGINT) AS total_shipments,
+                CAST(500000.0 AS DOUBLE) AS total_value_usd,
+                '2026-01-01' AS latest_activity_date,
+                'valid' AS dataset_type
+        ) TO '{legacy_dm}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-leg-00001' AS id,
+                'LEGACY PHARMA PVT LTD' AS company_name,
+                'Tier A' AS segment_status,
+                'High score' AS tier_reason,
+                80 AS total_score,
+                65 AS base_score,
+                15 AS bonus_points,
+                20 AS frequency_score,
+                15 AS freight_control_score,
+                10 AS lane_score,
+                10 AS commodity_score,
+                10 AS mode_score,
+                0 AS volume_trend_score,
+                0 AS recency_score,
+                10 AS regulated_plant_bonus,
+                5 AS cluster_bonus,
+                '' AS missing_fields,
+                '2026-01-01T00:00:00Z' AS scored_at,
+                'v1' AS rules_version
+        ) TO '{legacy_tiers}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    def _fake_parquet_path(dataset: str = "active"):
+        if dataset == "datamyne_tiers":
+            return legacy_tiers
+        return legacy_dm
+
+    monkeypatch.setattr("src.api.tier_routes.get_cached_parquet_path", _fake_parquet_path)
+
+    headers = _get_auth_headers()
+    res_leads = client.get("/api/v1/tiers/leads?search=LEGACY&countries=india", headers=headers)
+    assert res_leads.status_code == 200
+    items = res_leads.json()["items"]
+    assert len(items) == 1
+    assert items[0]["id"] == "dm-leg-00001"
+    assert items[0]["website"] is None
+    assert items[0]["total_weight_kg"] is None
+    assert items[0]["linked_partners"] is None
+
+    res_counts = client.get("/api/v1/tiers/counts?search=LEGACY", headers=headers)
+    assert res_counts.status_code == 200
+    assert res_counts.json()["tier_a"] == 1
+
+    res_breakdown = client.get("/api/v1/tiers/dm-leg-00001/breakdown", headers=headers)
+    assert res_breakdown.status_code == 200
+    bd = res_breakdown.json()
+    assert bd["website"] is None
+    assert bd["total_weight_kg"] is None
+    assert bd["linked_partners"] is None
 
 

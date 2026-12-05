@@ -228,15 +228,15 @@ describe('Tier Service Suite', () => {
       });
       expect(allPerishables.total).toBeGreaterThanOrEqual(243);
 
-      // 2. Add Mumbai filter: must strictly narrow down to 57 leads
+      // 2. Add Mumbai filter: must strictly narrow down to 60 leads
       const mumbaiPerishables = queryTierLeadsLocal({
         status: 'Tier A',
         categories: ['Perishables'],
         cities: ['MUMBAI'],
         pageSize: 1000,
       });
-      expect(mumbaiPerishables.total).toBe(57);
-      expect(mumbaiPerishables.items.length).toBe(57);
+      expect(mumbaiPerishables.total).toBe(60);
+      expect(mumbaiPerishables.items.length).toBe(60);
       expect(mumbaiPerishables.total).toBeLessThan(allPerishables.total);
 
       // Every returned lead must be in Mumbai, Tier A, and Perishables
@@ -256,7 +256,7 @@ describe('Tier Service Suite', () => {
         pageSize: 100,
       });
 
-      expect(airPerishables.total).toBe(53);
+      expect(airPerishables.total).toBe(56);
       expect(airPerishables.items.every((l) => l.transport_mode === 'Air')).toBe(true);
     });
 
@@ -279,8 +279,8 @@ describe('Tier Service Suite', () => {
         cities: ['MUMBAI'],
       });
 
-      expect(counts.tier_a).toBe(57);
-      expect(counts.all).toBeGreaterThanOrEqual(57);
+      expect(counts.tier_a).toBe(60);
+      expect(counts.all).toBeGreaterThanOrEqual(60);
     });
 
     it('fetchTierLeads serializes categories and cities query params properly', async () => {

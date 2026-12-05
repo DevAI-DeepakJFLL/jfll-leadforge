@@ -190,6 +190,21 @@ export const FREE_WEBMAIL_DOMAINS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Safely extracts a clean corporate hostname from a website URL (stripping protocol,
+ * leading `www.`, path, query, and port), returning `''` when empty or invalid.
+ */
+export function extractDomainFromWebsite(website?: string | null): string {
+  const safeUrl = toSafeExternalUrl(website);
+  if (!safeUrl) return '';
+  try {
+    const host = new URL(safeUrl).hostname.toLowerCase().replace(/^www\./, '');
+    return host && host.includes('.') ? host : '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Extracts authentic corporate domain from an email address or manifest email dump,
  * filtering out common free webmail providers (Gmail, Yahoo, Outlook, Rediffmail, etc.).
  */

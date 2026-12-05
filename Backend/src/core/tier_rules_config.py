@@ -64,7 +64,8 @@ class TierRulesConfig:
     served_lanes_keywords: set[str] = field(default_factory=lambda: {
         "europe", "uk", "germany", "france", "italy", "netherlands",
         "singapore", "malaysia", "thailand", "vietnam", "japan",
-        "africa", "south africa", "kenya", "nigeria", "middle east", "saudi", "qatar", "oman"
+        "africa", "south africa", "kenya", "nigeria", "middle east", "saudi", "qatar", "oman",
+        "turkey", "india-turkey",
     })
 
     # 5.4 Commodity fit mapping

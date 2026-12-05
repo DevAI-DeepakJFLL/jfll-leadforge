@@ -20,6 +20,9 @@ export const DatamyneLeadSchema = z.object({
   top_hs_codes: z.string().default(''),
   total_shipments: z.number().default(0),
   total_value_usd: z.number().default(0),
+  total_weight_kg: z.number().optional(),
+  website: z.string().optional(),
+  linked_partners: z.string().optional(),
   latest_activity_date: z.string().default(''),
   dataset_type: z.enum(['valid', 'missing']).default('valid'),
 });
@@ -140,6 +143,15 @@ export const BRAZIL_CITIES = [
   'SANTOS',
 ] as const;
 
+export const TURKEY_CITIES = [
+  'ISTANBUL',
+  'ANTALYA',
+  'IZMIR',
+  'ANKARA',
+  'TEKIRDAG',
+  'MERSIN',
+] as const;
+
 export const INDIA_CORRIDORS = [
   { id: 'PER/AIR', label: 'PER/AIR (Perishables Air)' },
   { id: 'GCR/Air', label: 'GCR/Air (General Cargo Air)' },
@@ -151,4 +163,25 @@ export const BRAZIL_CORRIDORS = [
   { id: 'Brazil-India/Air', label: 'Brazil-India (Air Import)' },
   { id: 'Brazil-India/Ocean', label: 'Brazil-India (Ocean Import)' },
 ] as const;
+
+export const TURKEY_CORRIDORS = [
+  { id: 'India-Turkey', label: 'India-Turkey (Trade Lane)' },
+] as const;
+
+export interface DatamyneCorridorOption {
+  readonly id: string;
+  readonly label: string;
+}
+
+export const COUNTRY_CITIES_MAP: Record<string, readonly string[]> = {
+  India: INDIA_CITIES,
+  Brazil: BRAZIL_CITIES,
+  Turkey: TURKEY_CITIES,
+};
+
+export const COUNTRY_CORRIDORS_MAP: Record<string, readonly DatamyneCorridorOption[]> = {
+  India: INDIA_CORRIDORS,
+  Brazil: BRAZIL_CORRIDORS,
+  Turkey: TURKEY_CORRIDORS,
+};
 
