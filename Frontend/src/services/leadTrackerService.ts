@@ -11,6 +11,8 @@ export { getAuthHeaders };
 import { logger } from '@/utils/logger';
 import {
   CLOSED_TRACKER_STATUSES,
+  DuplicateCheckResponse,
+  DuplicateLeadMatch,
   LeadTrackerCreatePayload,
   LeadTrackerFilterParams,
   LeadTrackerItem,
@@ -660,12 +662,83 @@ export async function fetchTrackedLeadById(id: string): Promise<LeadTrackerItem>
   throw new Error(`Tracked lead with ID '${id}' not found`);
 }
 
+export interface CreateTrackedLeadOptions {
+  /** When true, fail loudly if backend/AWS DSQL cannot be reached rather than saving locally. */
+  requireRemoteSync?: boolean;
+}
+
+export async function checkDuplicateTrackerLead(
+  companyName: string
+): Promise<DuplicateCheckResponse> {
+  const clean = companyName.trim();
+  if (clean.length < 2) {
+    return { has_duplicates: false, matches: [] };
+  }
+
+  try {
+    const res = await fetch(
+      `${TRACKER_API_BASE_URL}/check-duplicate?company_name=${encodeURIComponent(clean)}`,
+      {
+        method: 'GET',
+        headers: getAuthHeaders(),
+      }
+    );
+    if (res.ok) {
+      return (await res.json()) as DuplicateCheckResponse;
+    }
+  } catch (err) {
+    if (!isOfflineNetworkError(err)) {
+      throw err;
+    }
+  }
+
+  // Offline fallback check against loaded tracker cache
+  ensureCacheInitialized();
+  const term = clean.toLowerCase();
+  const matches: DuplicateLeadMatch[] = [];
+  for (const item of leadTrackerCache.values()) {
+    if (item.company_name.toLowerCase().includes(term)) {
+      matches.push({
+        id: item.id,
+        company_name: item.company_name,
+        assigned_to: item.assigned_to,
+        branch: item.branch,
+        status: item.status,
+      });
+      if (matches.length >= 5) break;
+    }
+  }
+  return { has_duplicates: matches.length > 0, matches };
+}
+
+export async function fetchAssignableReps(): Promise<
+  Array<{ name: string; email: string; role: string }>
+> {
+  try {
+    const res = await fetch(`${TRACKER_API_BASE_URL}/reps`, {
+      method: 'GET',
+      headers: getAuthHeaders(),
+    });
+    if (res.ok) {
+      return (await res.json()) as Array<{ name: string; email: string; role: string }>;
+    }
+  } catch {
+    // Fall back to standard sales rep directory
+  }
+  return STANDARD_SALES_REPS.map((r) => ({
+    name: r.name,
+    email: r.email,
+    role: 'Sales Representative',
+  }));
+}
+
 /**
  * Creates and assigns a new tracked lead.
- * Persists optimistically to local cache on genuine network error.
+ * Persists optimistically to local cache on genuine network error unless requireRemoteSync=true.
  */
 export async function createTrackedLead(
-  payload: LeadTrackerCreatePayload
+  payload: LeadTrackerCreatePayload,
+  options?: CreateTrackedLeadOptions
 ): Promise<LeadTrackerItem> {
   ensureCacheInitialized();
 
@@ -694,6 +767,11 @@ export async function createTrackedLead(
     if (!isOfflineNetworkError(err)) {
       throw err;
     }
+    if (options?.requireRemoteSync) {
+      throw new Error(
+        'Unable to reach the AWS database to save this lead. Please check your connection and try again.'
+      );
+    }
     logger.warn('LEAD_TRACKER_SERVICE', 'Backend unavailable, creating tracked lead locally', {
       error: String(err),
     });
@@ -702,17 +780,20 @@ export async function createTrackedLead(
   // Offline / fallback item creation
   const nowIso = new Date().toISOString();
   const id = `trk_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const repClean = payload.assigned_to.trim().toLowerCase();
-  const repEmail = payload.assigned_to_email || SALES_REP_EMAILS[repClean] || null;
+  const session = getStoredSession();
+  const resolvedOwner = payload.assigned_to || session?.name || 'Sales Coordinator';
+  const repClean = resolvedOwner.trim().toLowerCase();
+  const repEmail =
+    payload.assigned_to_email || SALES_REP_EMAILS[repClean] || session?.email || null;
 
   const initialHistory: LeadTrackerLogEntry[] = [
     {
       id: `log_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       timestamp: nowIso,
-      author_name: payload.assigned_by || 'Tyra Theknath',
-      author_email: 'tyra@jfll.com',
+      author_name: payload.assigned_by || session?.name || 'Tyra Theknath',
+      author_email: session?.email || 'tyra@jfll.com',
       action: 'Lead Created / Assigned',
-      notes: payload.feedback_notes || `Assigned to ${payload.assigned_to} (${payload.branch || 'Mumbai'} branch)`,
+      notes: payload.feedback_notes || `Assigned to ${resolvedOwner} (${payload.branch || 'Mumbai'} branch)`,
     },
   ];
 
@@ -723,13 +804,13 @@ export async function createTrackedLead(
     contact_phone: payload.contact_phone ?? null,
     contact_email: payload.contact_email ?? null,
     branch: payload.branch || 'Mumbai',
-    assigned_to: payload.assigned_to,
+    assigned_to: resolvedOwner,
     assigned_to_email: repEmail,
-    assigned_by: payload.assigned_by || 'Tyra Theknath',
+    assigned_by: payload.assigned_by || session?.name || 'Tyra Theknath',
     assigned_date: payload.assigned_date || nowIso.slice(0, 10),
     status: payload.status || 'Assigned',
     transport_mode: payload.transport_mode || 'Air Freight',
-    routing_type: payload.routing_type || 'Freehand',
+    routing_type: payload.routing_type || 'Not Specified',
     feedback_notes: payload.feedback_notes ?? null,
     next_followup_date: payload.next_followup_date ?? null,
     next_action: payload.next_action ?? null,
@@ -739,6 +820,9 @@ export async function createTrackedLead(
     target_shipment_date: payload.target_shipment_date ?? null,
     linked_entity_type: payload.linked_entity_type || 'custom',
     linked_entity_id: payload.linked_entity_id ?? null,
+    lead_source: payload.lead_source ?? null,
+    created_by: session?.name || resolvedOwner,
+    created_by_email: session?.email || repEmail,
     history: initialHistory,
     created_at: nowIso,
     updated_at: nowIso,

@@ -28,10 +28,14 @@ import { LeadTrackerTable } from './LeadTrackerTable';
 import { LeadTrackerKanban } from './LeadTrackerKanban';
 import { LeadTrackerDrawer } from './LeadTrackerDrawer';
 import { LeadTrackerFilterSidebar } from './LeadTrackerFilterSidebar';
+import { QuickAddLeadModal } from './QuickAddLeadModal';
+
+export type TrackerLeadScope = 'all' | 'direct' | 'mine';
 
 export interface LeadStatusTrackerViewProps {
   initialBranch?: string;
   initialRep?: string;
+  initialScope?: TrackerLeadScope;
   todayStr?: string;
   currentUser?: UserSession | null;
   onLeadClick?: (lead: LeadTrackerItem) => void;
@@ -45,6 +49,7 @@ export interface LeadStatusTrackerViewProps {
 export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   initialBranch = 'All',
   initialRep = 'All',
+  initialScope = 'all',
   todayStr,
   currentUser,
   onLeadClick,
@@ -55,7 +60,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   className = '',
 }) => {
   // Leads & KPIs state
-  const [leads, setLeads] = useState<LeadTrackerItem[]>([]);
+  const [rawLeads, setRawLeads] = useState<LeadTrackerItem[]>([]);
   const [kpis, setKpis] = useState<TrackerKPIs>({
     total_leads: 0,
     active_leads: 0,
@@ -66,12 +71,14 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // Filters state
+  // Filters & Scope Tabs state
+  const [leadScope, setLeadScope] = useState<TrackerLeadScope>(initialScope);
   const [selectedBranch, setSelectedBranch] = useState<string>(initialBranch);
   const [selectedRep, setSelectedRep] = useState<string>(initialRep);
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [selectedTransportMode, setSelectedTransportMode] = useState<string>('All');
   const [selectedRoutingType, setSelectedRoutingType] = useState<string>('All');
+  const [selectedSourceType, setSelectedSourceType] = useState<string>('All');
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -82,10 +89,11 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const [sortBy, setSortBy] = useState<string>('updated_at');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
-  // Drawer state
+  // Drawer & Quick Add Modal state
   const [selectedLead, setSelectedLead] = useState<LeadTrackerItem | null>(null);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [drawerMode, setDrawerMode] = useState<'edit' | 'create'>('edit');
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
 
   /**
    * Loads both tracked leads and KPI telemetry.
@@ -117,8 +125,11 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
       if (selectedRoutingType && selectedRoutingType !== 'All') {
         resultLeads = resultLeads.filter((l) => l.routing_type === selectedRoutingType);
       }
+      if (selectedSourceType && selectedSourceType !== 'All') {
+        resultLeads = resultLeads.filter((l) => l.linked_entity_type === selectedSourceType);
+      }
 
-      setLeads(resultLeads);
+      setRawLeads(resultLeads);
       setKpis(loadedKpis);
     } catch {
       // Error logging handled by leadTrackerService
@@ -132,11 +143,54 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     selectedStatus,
     selectedTransportMode,
     selectedRoutingType,
+    selectedSourceType,
     isOverdueOnly,
     searchQuery,
     sortBy,
     sortOrder,
   ]);
+
+  const isLeadCreatedByCurrentUser = useCallback(
+    (lead: LeadTrackerItem): boolean => {
+      if (!currentUser) return false;
+      const userEmail = currentUser.email?.trim().toLowerCase();
+      const userName = currentUser.name?.trim().toLowerCase();
+      if (userEmail) {
+        if (lead.created_by_email?.trim().toLowerCase() === userEmail) return true;
+        if (lead.assigned_to_email?.trim().toLowerCase() === userEmail && lead.linked_entity_type === 'custom') {
+          return true;
+        }
+      }
+      if (userName) {
+        if (lead.created_by?.trim().toLowerCase() === userName) return true;
+        if (lead.assigned_to?.trim().toLowerCase() === userName && lead.linked_entity_type === 'custom') {
+          return true;
+        }
+      }
+      return false;
+    },
+    [currentUser]
+  );
+
+  const directEntriesCount = React.useMemo(
+    () => rawLeads.filter((l) => l.linked_entity_type === 'custom').length,
+    [rawLeads]
+  );
+
+  const myAddedCount = React.useMemo(
+    () => rawLeads.filter(isLeadCreatedByCurrentUser).length,
+    [rawLeads, isLeadCreatedByCurrentUser]
+  );
+
+  const leads = React.useMemo(() => {
+    if (leadScope === 'direct') {
+      return rawLeads.filter((l) => l.linked_entity_type === 'custom');
+    }
+    if (leadScope === 'mine') {
+      return rawLeads.filter(isLeadCreatedByCurrentUser);
+    }
+    return rawLeads;
+  }, [rawLeads, leadScope, isLeadCreatedByCurrentUser]);
 
   // Initial fetch and reload on filter changes
   useEffect(() => {
@@ -181,11 +235,9 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     };
   }, [loadTrackerData]);
 
-  // Handlers for drawer actions
+  // Handlers for drawer / modal actions
   const handleOpenAddLead = () => {
-    setSelectedLead(null);
-    setDrawerMode('create');
-    setIsDrawerOpen(true);
+    setIsQuickAddOpen(true);
   };
 
   const handleSelectLead = (lead: LeadTrackerItem) => {
@@ -237,11 +289,13 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 
   // Quick KPI filter handlers
   const handleKpiTotalClick = () => {
+    setLeadScope('all');
     setSelectedBranch('All');
     setSelectedRep('All');
     setSelectedStatus('All');
     setSelectedTransportMode('All');
     setSelectedRoutingType('All');
+    setSelectedSourceType('All');
     setIsOverdueOnly(false);
     setSearchQuery('');
   };
@@ -264,21 +318,25 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   };
 
   const handleResetFilters = () => {
+    setLeadScope('all');
     setSelectedBranch('All');
     setSelectedRep('All');
     setSelectedStatus('All');
     setSelectedTransportMode('All');
     setSelectedRoutingType('All');
+    setSelectedSourceType('All');
     setIsOverdueOnly(false);
     setSearchQuery('');
   };
 
   const activeFilterCount =
+    (leadScope !== 'all' ? 1 : 0) +
     (selectedBranch !== 'All' ? 1 : 0) +
     (selectedRep !== 'All' ? 1 : 0) +
     (selectedStatus !== 'All' ? 1 : 0) +
     (selectedTransportMode !== 'All' ? 1 : 0) +
     (selectedRoutingType !== 'All' ? 1 : 0) +
+    (selectedSourceType !== 'All' ? 1 : 0) +
     (isOverdueOnly ? 1 : 0) +
     (searchQuery.trim() ? 1 : 0);
 
@@ -298,6 +356,8 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         onSelectTransportMode={setSelectedTransportMode}
         selectedRoutingType={selectedRoutingType}
         onSelectRoutingType={setSelectedRoutingType}
+        selectedSourceType={selectedSourceType}
+        onSelectSourceType={setSelectedSourceType}
         searchQuery={searchQuery}
         onSearchChange={setSearchQuery}
         onResetFilters={handleResetFilters}
@@ -325,6 +385,75 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 <TrendingUp className="w-3 h-3 text-blue-600" />
                 <span>Executive Sales Command</span>
               </span>
+            </div>
+
+            {/* Dedicated Scope Sub-Tabs: All Leads | Direct Entries | Added by Me */}
+            <div
+              role="tablist"
+              aria-label="Lead Record Scope"
+              className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="scope-tab-all"
+                aria-selected={leadScope === 'all'}
+                onClick={() => setLeadScope('all')}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                  leadScope === 'all'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>All Leads</span>
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-700 font-semibold">
+                  {rawLeads.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="scope-tab-direct"
+                aria-selected={leadScope === 'direct'}
+                onClick={() => setLeadScope('direct')}
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                  leadScope === 'direct'
+                    ? 'bg-white text-blue-700 font-semibold shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Direct Entries</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                    leadScope === 'direct' ? 'bg-blue-100 text-blue-800' : 'bg-slate-200/80 text-slate-700'
+                  }`}
+                >
+                  {directEntriesCount}
+                </span>
+              </button>
+              {currentUser && (
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="scope-tab-mine"
+                  aria-selected={leadScope === 'mine'}
+                  onClick={() => setLeadScope('mine')}
+                  className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                    leadScope === 'mine'
+                      ? 'bg-white text-emerald-700 font-semibold shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span>Added by Me</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                      leadScope === 'mine' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200/80 text-slate-700'
+                    }`}
+                  >
+                    {myAddedCount}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Segmented View Mode Switcher */}
@@ -520,6 +649,13 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
             ? { name: currentUser.name || currentUser.email, email: currentUser.email }
             : undefined
         }
+      />
+      {/* 5. Streamlined Salesperson Quick Add Lead Modal */}
+      <QuickAddLeadModal
+        isOpen={isQuickAddOpen}
+        onClose={() => setIsQuickAddOpen(false)}
+        onCreated={handleLeadCreated}
+        currentUser={currentUser}
       />
     </div>
   );

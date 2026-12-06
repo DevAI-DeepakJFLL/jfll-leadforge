@@ -130,7 +130,7 @@ export function getTransportModeIcon(mode: TransportMode | string) {
 /**
  * Entity type badge (Datamyne vs Apollo vs JFLL vs Custom).
  */
-export function renderEntityBadge(type: string) {
+export function renderEntityBadge(type: string, leadSource?: string | null) {
   switch (type) {
     case 'datamyne':
       return (
@@ -159,7 +159,7 @@ export function renderEntityBadge(type: string) {
     default:
       return (
         <span className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-          Custom
+          {leadSource || 'Custom'}
         </span>
       );
   }
@@ -283,7 +283,7 @@ export const LeadTrackerKanbanCardBase: React.FC<LeadTrackerKanbanCardProps> = (
             {lead.company_name}
           </span>
         </div>
-        <div className="shrink-0">{renderEntityBadge(lead.linked_entity_type)}</div>
+        <div className="shrink-0">{renderEntityBadge(lead.linked_entity_type, lead.lead_source)}</div>
       </div>
 
       {/* 2. Mode & Routing */}

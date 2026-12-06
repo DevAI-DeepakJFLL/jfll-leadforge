@@ -75,7 +75,7 @@ import {
   syncPendingApproachOutbox,
   APPROACH_STATUS_CHANGED_EVENT,
 } from '@/services/approachLogService';
-import { LeadStatusTrackerView } from '@/components/tracker';
+import { LeadStatusTrackerView, QuickAddLeadModal } from '@/components/tracker';
 import { createTrackedLead } from '@/services/leadTrackerService';
 import { LeadTrackerCreatePayload } from '@/types/leadTracker';
 import { GatewayHubId } from '@/types/freightCommodities';
@@ -655,7 +655,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   const [selectedDatamyneLead, setSelectedDatamyneLead] = useState<DatamyneLead | null>(null);
   const [isExportingDatamyne, setIsExportingDatamyne] = useState(false);
 
-  // Sales Approach & Active Conversion Modal States
+  // Sales Approach & Quick Add Lead Modal States
+  const [isQuickAddLeadOpen, setIsQuickAddLeadOpen] = useState(false);
   const [approachModalTarget, setApproachModalTarget] = useState<{
     entityType: ApproachEntityType;
     entityId: string;
@@ -1196,6 +1197,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       onToggleSidebar={toggleSidebarCollapse}
       isSidebarCollapsed={isSidebarCollapsed}
       activeFilterCount={currentActiveFilterCount}
+      onQuickAddLead={() => setIsQuickAddLeadOpen(true)}
     >
       {isTrackerCategory ? (
         <LeadStatusTrackerView
@@ -1582,6 +1584,16 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         isOpen={isAdminPortalOpen}
         onClose={() => setIsAdminPortalOpen(false)}
         currentUserEmail={currentUser?.email}
+      />
+
+      {/* Global Streamlined Salesperson Quick Add Lead Modal */}
+      <QuickAddLeadModal
+        isOpen={isQuickAddLeadOpen}
+        onClose={() => setIsQuickAddLeadOpen(false)}
+        currentUser={currentUser}
+        onCreated={(lead) => {
+          showToast(`Saved "${lead.company_name}" to AWS Lead Database`);
+        }}
       />
 
       {/* Sales Coordinator Approach Logging Modal */}

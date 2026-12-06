@@ -559,3 +559,73 @@ def test_standard_sales_rep_cannot_reassign_or_delete_lead():
     res_del = client.delete(f"/api/v1/lead-tracker/{lead_id}", headers=h_rep)
     assert res_del.status_code == 403
     assert "coordinators and administrators" in res_del.json()["detail"]
+
+
+def test_standard_sales_rep_can_create_lead_with_jwt_self_assignment():
+    """Salespeople can add new leads directly; ownership & audit email lock to JWT caller while Viewer is denied."""
+    h_rep = _auth_header(
+        email="snehal.birje@jfll.com",
+        name="Snehal Birje",
+        role="Commercial",
+    )
+
+    res_create = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "Bosphorus Freight Importers",
+            "contact_person": "Mehmet Kaya",
+            "contact_phone": "+90 532 111 2233",
+            "contact_email": "mehmet@bosphorus.tr",
+            "branch": "Delhi NCR",
+            "lead_source": "Cold Call",
+            "transport_mode": "Ocean FCL",
+            "routing_type": "Not Specified",
+            "status": "Contacted",
+            "feedback_notes": "2x40HC monthly Hazira -> Ambarli",
+            "next_followup_date": "2026-12-20",
+            # Attempted assignment override to peer should be ignored for standard salesperson:
+            "assigned_to": "Edward",
+        },
+        headers=h_rep,
+    )
+    assert res_create.status_code == 201
+    created = res_create.json()
+    assert created["company_name"] == "Bosphorus Freight Importers"
+    assert created["assigned_to"] == "Snehal Birje"
+    assert created["assigned_to_email"] == "snehal.birje@jfll.com"
+    assert created["created_by"] == "Snehal Birje"
+    assert created["created_by_email"] == "snehal.birje@jfll.com"
+    assert created["lead_source"] == "Cold Call"
+    assert created["linked_entity_type"] == "custom"
+    assert created["history"][0]["author_email"] == "snehal.birje@jfll.com"
+
+    # Viewer cannot create or access check-duplicate
+    try:
+        add_to_allowlist(email="test.viewer@jfll.com", name="Test Viewer", role="Viewer", added_by="system_test")
+    except ValueError:
+        pass
+    h_viewer = _auth_header(email="test.viewer@jfll.com", name="Test Viewer", role="Viewer")
+    res_viewer = client.post("/api/v1/lead-tracker", json={"company_name": "Viewer Fail Co"}, headers=h_viewer)
+    assert res_viewer.status_code == 403
+
+
+def test_duplicate_check_and_assignable_reps_endpoints():
+    """Duplicate pre-check surfaces existing company owners and /reps lists active team members."""
+    headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+
+    res_dup = client.get("/api/v1/lead-tracker/check-duplicate?company_name=Royal%20Arc", headers=headers)
+    assert res_dup.status_code == 200
+    dup_body = res_dup.json()
+    assert dup_body["has_duplicates"] is True
+    assert any("Royal Arc" in m["company_name"] for m in dup_body["matches"])
+
+    res_none = client.get("/api/v1/lead-tracker/check-duplicate?company_name=NonExistentZZZCorp", headers=headers)
+    assert res_none.status_code == 200
+    assert res_none.json()["has_duplicates"] is False
+
+    res_reps = client.get("/api/v1/lead-tracker/reps", headers=headers)
+    assert res_reps.status_code == 200
+    reps = res_reps.json()
+    assert len(reps) >= 5
+    assert all(r.get("role", "").lower() != "viewer" for r in reps)
+

@@ -52,9 +52,11 @@ CREATE TABLE IF NOT EXISTS lead_tracker_items (
     target_shipment_date DATE,
     linked_entity_type VARCHAR(64) DEFAULT 'custom',
     linked_entity_id VARCHAR(128),
+    lead_source VARCHAR(100),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(150) DEFAULT 'Tyra Theknath',
+    created_by_email VARCHAR(255),
     is_archived BOOLEAN NOT NULL DEFAULT FALSE
 );
 """.strip()
@@ -182,30 +184,70 @@ ALL_DDL_STATEMENTS: list[str] = [
 ]
 
 
+def _ensure_sqlite_tracker_columns(conn: Any) -> None:
+    """Safely adds newer lead_tracker_items columns when upgrading existing SQLite DBs."""
+    try:
+        import sqlite3
+        if not isinstance(conn, sqlite3.Connection):
+            return
+        cur = conn.execute("PRAGMA table_info(lead_tracker_items)")
+        existing = {row[1] for row in cur.fetchall()}
+        if "lead_source" not in existing:
+            conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN lead_source TEXT;")
+        if "created_by_email" not in existing:
+            conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN created_by_email TEXT;")
+    except Exception as err:
+        logger.debug("Non-critical SQLite column upgrade skipped: %s", err)
+
+
+def _ensure_pg_tracker_columns(execute_fn: Any) -> None:
+    """Adds newer lead_tracker_items columns idempotently on PostgreSQL / Aurora DSQL."""
+    alter_statements = (
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS lead_source VARCHAR(100);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS created_by_email VARCHAR(255);",
+    )
+    for stmt in alter_statements:
+        try:
+            execute_fn(stmt)
+        except Exception as err:
+            logger.debug("Non-critical DSQL column upgrade skipped (%s): %s", stmt, err)
+
+
 def init_dsql_tables(conn: Any) -> None:
     """Initializes tables and indexes on Aurora DSQL (PostgreSQL) or SQLite.
 
     Accepts connection objects (sqlite3.Connection, psycopg/psycopg2 Connection)
     or cursor objects, executing all table and index DDLs.
     """
+    import sqlite3
+    is_sqlite = isinstance(conn, sqlite3.Connection)
     if hasattr(conn, "cursor") and callable(conn.cursor):
         cursor_obj = conn.cursor()
         if hasattr(cursor_obj, "__enter__") and hasattr(cursor_obj, "__exit__"):
             with cursor_obj as cur:
                 for stmt in ALL_DDL_STATEMENTS:
                     cur.execute(stmt)
+                if not is_sqlite:
+                    _ensure_pg_tracker_columns(cur.execute)
         else:
             try:
                 for stmt in ALL_DDL_STATEMENTS:
                     cursor_obj.execute(stmt)
+                if not is_sqlite:
+                    _ensure_pg_tracker_columns(cursor_obj.execute)
             finally:
                 if hasattr(cursor_obj, "close") and callable(cursor_obj.close):
                     cursor_obj.close()
     elif hasattr(conn, "execute") and callable(conn.execute):
         for stmt in ALL_DDL_STATEMENTS:
             conn.execute(stmt)
+        if not is_sqlite:
+            _ensure_pg_tracker_columns(conn.execute)
     else:
         raise TypeError(f"Unsupported connection/cursor object: {type(conn)}")
+
+    if is_sqlite:
+        _ensure_sqlite_tracker_columns(conn)
 
     if hasattr(conn, "commit") and callable(conn.commit):
         try:

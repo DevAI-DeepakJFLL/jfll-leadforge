@@ -308,3 +308,58 @@ def test_seed_from_excel_if_empty_manual_invocation(tmp_path: Path):
     # Second invocation is a no-op since table is no longer empty
     assert seed_from_excel_if_empty(db_path=db_file) == 0
 
+
+def test_dsql_authoritative_read_write_roundtrip(tmp_path: Path, monkeypatch):
+    """When DSQL is enabled in runtime (db_path=None), reads, writes, KPIs, and duplicate checks hit DSQL directly."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.dsql_schema import init_dsql_tables
+    from src.api.lead_tracker_db import find_potential_duplicates
+
+    dsql_file = tmp_path / "dsql_runtime_lead_tracker.db"
+    conn = sqlite3.connect(str(dsql_file), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+
+    monkeypatch.delenv("LEAD_TRACKER_PATH", raising=False)
+    monkeypatch.delenv("LEAD_TRACKER_DB_PATH", raising=False)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    created = create_lead(
+        {
+            "company_name": "DSQL Sales Prospect Ltd",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "created_by": "Snehal Birje",
+            "created_by_email": "snehal.birje@jfll.com",
+            "branch": "Mumbai",
+            "lead_source": "Referral",
+            "status": "Contacted",
+            "transport_mode": "Air Freight",
+            "routing_type": "Not Specified",
+        },
+        db_path=None,
+    )
+    assert created["company_name"] == "DSQL Sales Prospect Ltd"
+    assert created["lead_source"] == "Referral"
+    assert created["created_by_email"] == "snehal.birje@jfll.com"
+
+    fetched = get_lead_by_id(created["id"], db_path=None)
+    assert fetched is not None
+    assert fetched["assigned_to_email"] == "snehal.birje@jfll.com"
+
+    all_dsql = get_all_leads(db_path=None)
+    assert len(all_dsql) == 1
+    assert all_dsql[0]["id"] == created["id"]
+
+    dups = find_potential_duplicates("DSQL Sales", db_path=None)
+    assert len(dups) == 1
+
+    kpis = get_kpis(db_path=None)
+    assert kpis["total_leads"] == 1
+    assert kpis["active_leads"] == 1
+    conn.close()
+
+

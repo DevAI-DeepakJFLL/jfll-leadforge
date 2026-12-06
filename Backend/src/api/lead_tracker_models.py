@@ -101,8 +101,15 @@ class LeadTrackerItem(BaseModel):
     feedback_notes: str | None = Field(default=None, max_length=4000, description="Latest feedback from shipper")
     next_followup_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD for next touchpoint")
     next_action: str | None = Field(default=None, max_length=2000, description="Concrete next step")
-    linked_entity_type: str = Field(default="custom", description="Source entity type: datamyne, apollo, jfll_customer, custom")
+    linked_entity_type: str = Field(default="custom", description="Source entity type: datamyne, apollo, jfll_customer, hot_leads, custom")
     linked_entity_id: str | None = Field(default=None, description="Source entity ID in Datamyne or Apollo")
+    lead_source: str | None = Field(default=None, max_length=100, description="Salesperson origination channel (e.g. Cold Call, Referral)")
+    quote_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when rate was quoted")
+    rate_validity_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when quoted rate expires")
+    rate_validity_days: int | None = Field(default=14, description="Number of days quote remains valid")
+    target_shipment_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD for expected shipment")
+    created_by: str = Field(default="Tyra Theknath", description="User who created the tracked lead")
+    created_by_email: str | None = Field(default=None, description="Email of user who created the tracked lead")
     history: list[LeadTrackerLogEntry] = Field(default_factory=list, description="Chronological log history")
     created_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(),
@@ -134,6 +141,21 @@ class LeadTrackerItem(BaseModel):
     def validate_next_followup_date(cls, v: str | None) -> str | None:
         return _validate_iso_date_str(v, "next_followup_date")
 
+    @field_validator("quote_date")
+    @classmethod
+    def validate_quote_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "quote_date")
+
+    @field_validator("rate_validity_date")
+    @classmethod
+    def validate_rate_validity_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "rate_validity_date")
+
+    @field_validator("target_shipment_date")
+    @classmethod
+    def validate_target_shipment_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "target_shipment_date")
+
     @field_validator("linked_entity_type")
     @classmethod
     def validate_linked_entity_type(cls, v: str) -> str:
@@ -142,26 +164,39 @@ class LeadTrackerItem(BaseModel):
 
 class LeadTrackerCreate(BaseModel):
     """Payload to create a new tracked lead."""
-    company_name: str = Field(..., min_length=1, description="Company name")
-    assigned_to: str = Field(..., min_length=1, description="Sales rep name")
-    contact_person: str | None = None
-    contact_phone: str | None = None
-    contact_email: str | None = None
+    company_name: str = Field(..., min_length=1, max_length=255, description="Company name")
+    assigned_to: str | None = Field(default=None, description="Sales rep name (auto-bound to caller for reps)")
+    contact_person: str | None = Field(default=None, max_length=255)
+    contact_phone: str | None = Field(default=None, max_length=64)
+    contact_email: str | None = Field(default=None, max_length=255)
     branch: str = "Mumbai"
     assigned_to_email: str | None = None
-    assigned_by: str = "Tyra Theknath"
+    assigned_by: str | None = None
     assigned_date: str = Field(
         default_factory=lambda: date.today().isoformat(),
         description="ISO 8601 date string YYYY-MM-DD",
     )
     status: str = TrackerStatus.ASSIGNED.value
     transport_mode: str = TransportMode.AIR_FREIGHT.value
-    routing_type: str = RoutingType.FREEHAND.value
-    feedback_notes: str | None = None
+    routing_type: str = RoutingType.NOT_SPECIFIED.value
+    feedback_notes: str | None = Field(default=None, max_length=4000)
     next_followup_date: str | None = None
-    next_action: str | None = None
+    next_action: str | None = Field(default=None, max_length=255)
+    quote_date: str | None = None
+    rate_validity_date: str | None = None
+    rate_validity_days: int | None = 14
+    target_shipment_date: str | None = None
     linked_entity_type: str = "custom"
     linked_entity_id: str | None = None
+    lead_source: str | None = Field(default=None, max_length=100)
+
+    @field_validator("company_name")
+    @classmethod
+    def clean_company_name(cls, v: str) -> str:
+        clean = v.strip()
+        if not clean:
+            raise ValueError("company_name cannot be blank")
+        return clean
 
     @field_validator("assigned_date", mode="before")
     @classmethod
@@ -177,6 +212,21 @@ class LeadTrackerCreate(BaseModel):
     @classmethod
     def validate_next_followup_date(cls, v: str | None) -> str | None:
         return _validate_iso_date_str(v, "next_followup_date")
+
+    @field_validator("quote_date")
+    @classmethod
+    def validate_quote_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "quote_date")
+
+    @field_validator("rate_validity_date")
+    @classmethod
+    def validate_rate_validity_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "rate_validity_date")
+
+    @field_validator("target_shipment_date")
+    @classmethod
+    def validate_target_shipment_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "target_shipment_date")
 
     @field_validator("linked_entity_type")
     @classmethod
@@ -201,8 +251,13 @@ class LeadTrackerUpdate(BaseModel):
     feedback_notes: str | None = None
     next_followup_date: str | None = None
     next_action: str | None = None
+    quote_date: str | None = None
+    rate_validity_date: str | None = None
+    rate_validity_days: int | None = None
+    target_shipment_date: str | None = None
     linked_entity_type: str | None = None
     linked_entity_id: str | None = None
+    lead_source: str | None = None
 
     @field_validator("assigned_date")
     @classmethod
@@ -213,6 +268,21 @@ class LeadTrackerUpdate(BaseModel):
     @classmethod
     def validate_next_followup_date(cls, v: str | None) -> str | None:
         return _validate_iso_date_str(v, "next_followup_date")
+
+    @field_validator("quote_date")
+    @classmethod
+    def validate_quote_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "quote_date")
+
+    @field_validator("rate_validity_date")
+    @classmethod
+    def validate_rate_validity_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "rate_validity_date")
+
+    @field_validator("target_shipment_date")
+    @classmethod
+    def validate_target_shipment_date(cls, v: str | None) -> str | None:
+        return _validate_iso_date_str(v, "target_shipment_date")
 
     @field_validator("linked_entity_type")
     @classmethod
@@ -244,3 +314,18 @@ class TrackerKPIs(BaseModel):
     quoted_leads: int = 0
     won_leads: int = 0
     overdue_leads: int = 0
+
+
+class DuplicateLeadMatch(BaseModel):
+    """Summary of an existing tracked lead matching a candidate company name."""
+    id: str
+    company_name: str
+    assigned_to: str
+    branch: str
+    status: str
+
+
+class DuplicateCheckResponse(BaseModel):
+    """Response payload for salesperson duplicate lead pre-check."""
+    has_duplicates: bool = False
+    matches: list[DuplicateLeadMatch] = Field(default_factory=list)

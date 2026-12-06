@@ -19,6 +19,7 @@ export interface AppLayoutProps {
   onOpenSettings?: () => void;
   onOpenAdminPortal?: () => void;
   pendingRequestsCount?: number;
+  onQuickAddLead?: () => void;
   onLogout?: () => void;
   currentUser?: UserSession | null;
   className?: string;
@@ -40,6 +41,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   onOpenSettings,
   onOpenAdminPortal,
   pendingRequestsCount = 0,
+  onQuickAddLead,
   onLogout,
   currentUser,
   className = '',
@@ -73,6 +75,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
             onToggleSidebar={onToggleSidebar}
             isSidebarCollapsed={isSidebarCollapsed}
             activeFilterCount={activeFilterCount}
+            onQuickAddLead={onQuickAddLead}
             currentUser={currentUser}
           />
         </div>

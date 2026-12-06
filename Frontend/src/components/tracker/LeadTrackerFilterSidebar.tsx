@@ -41,6 +41,8 @@ export interface LeadTrackerFilterSidebarProps {
   onSelectTransportMode: (mode: string) => void;
   selectedRoutingType?: string;
   onSelectRoutingType: (routing: string) => void;
+  selectedSourceType?: string;
+  onSelectSourceType?: (source: string) => void;
   searchQuery: string;
   onSearchChange: (query: string) => void;
   onResetFilters: () => void;
@@ -67,6 +69,8 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   onSelectTransportMode,
   selectedRoutingType = 'All',
   onSelectRoutingType,
+  selectedSourceType = 'All',
+  onSelectSourceType,
   searchQuery,
   onSearchChange,
   onResetFilters,
@@ -429,6 +433,44 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
             })}
           </div>
         </FilterAccordion>
+
+        {/* Section 6: Source / Origin Type */}
+        {onSelectSourceType && (
+          <FilterAccordion
+            icon={<Layers className="w-4 h-4 text-sky-600" />}
+            label="Source Type"
+            defaultOpen={selectedSourceType !== 'All'}
+            activeCount={selectedSourceType !== 'All' ? 1 : 0}
+          >
+            <div className="space-y-1 pt-1">
+              {[
+                { id: 'All', label: 'All Sources' },
+                { id: 'custom', label: 'Direct / Field Entries' },
+                { id: 'datamyne', label: 'DataMyne' },
+                { id: 'apollo', label: 'Apollo' },
+                { id: 'jfll_customer', label: 'JFLL Customers' },
+                { id: 'hot_leads', label: 'Hot Leads' },
+              ].map((src) => {
+                const active = selectedSourceType === src.id;
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    onClick={() => onSelectSourceType(src.id)}
+                    className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-blue-50 text-blue-700 font-semibold'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{src.label}</span>
+                    {active && <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </FilterAccordion>
+        )}
       </div>
     </div>
   );

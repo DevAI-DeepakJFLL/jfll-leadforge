@@ -4,6 +4,7 @@ import {
   LeadStatusTrackerView,
   LeadTrackerTable,
   LeadTrackerDrawer,
+  QuickAddLeadModal,
   getStatusStyle,
 } from '@/components/tracker';
 import {
@@ -396,15 +397,38 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('Jaya (South India)');
     });
 
-    it('renders Pipeline Stage dropdown, Urgency filter, and Search input', () => {
+    it('renders Pipeline Stage dropdown, Urgency filter, Source Type filter, and Search input', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
       expect(html).toContain('Pipeline Stage');
       expect(html).toContain('All Stages');
       expect(html).toContain('Urgency Filter');
       expect(html).toContain('Overdue Only');
+      expect(html).toContain('Source Type');
       expect(html).toContain('Search Lead / Shipper');
       expect(html).toContain('Add Lead');
+    });
+
+    it('renders dedicated scope tabs (All Leads, Direct Entries, Added by Me when user is present)', () => {
+      const anonHtml = renderToString(<LeadStatusTrackerView />);
+      expect(anonHtml).toContain('data-testid="scope-tab-all"');
+      expect(anonHtml).toContain('All Leads');
+      expect(anonHtml).toContain('data-testid="scope-tab-direct"');
+      expect(anonHtml).toContain('Direct Entries');
+      expect(anonHtml).not.toContain('data-testid="scope-tab-mine"');
+
+      const userHtml = renderToString(
+        <LeadStatusTrackerView
+          currentUser={{
+            email: 'snehal.birje@jfll.com',
+            name: 'Snehal Birje',
+            role: 'Commercial',
+            token: 'jwt-snehal',
+          }}
+        />
+      );
+      expect(userHtml).toContain('data-testid="scope-tab-mine"');
+      expect(userHtml).toContain('Added by Me');
     });
 
     it('renders segmented switcher for Table View vs Pipeline Board', () => {
@@ -479,6 +503,55 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(getStatusStyle('Won').badge).toContain('bg-emerald-50');
       expect(getStatusStyle('On Hold').badge).toContain('bg-zinc-100');
       expect(getStatusStyle('Closed / Lost').badge).toContain('bg-rose-50');
+    });
+  });
+
+  describe('QuickAddLeadModal (Streamlined Salesperson Entry)', () => {
+    it('renders streamlined salesperson fields without operations/pricing bloat and scopes owner dropdown to coordinators/admins', () => {
+      const repHtml = renderToString(
+        <QuickAddLeadModal
+          isOpen={true}
+          onClose={() => {}}
+          currentUser={{
+            email: 'snehal.birje@jfll.com',
+            name: 'Snehal Birje',
+            role: 'Commercial',
+            token: 'jwt-snehal',
+          }}
+        />
+      );
+
+      expect(repHtml).toContain('Add New Lead');
+      expect(repHtml).toContain('Company Name');
+      expect(repHtml).toContain('Contact Person');
+      expect(repHtml).toContain('Phone');
+      expect(repHtml).toContain('Email');
+      expect(repHtml).toContain('Notes (Lane, Cargo, Call Context)');
+      expect(repHtml).toContain('Lead Source');
+      expect(repHtml).toContain('Already contacted this prospect');
+      expect(repHtml).toContain('Save Lead');
+
+      // Operations/pricing fields removed from quick salesperson entry:
+      expect(repHtml).not.toContain('Quote Date');
+      expect(repHtml).not.toContain('Rate Validity');
+      expect(repHtml).not.toContain('Target Shipment Date');
+      expect(repHtml).not.toContain('Routing Control');
+      // Owner assignment selector hidden for standard salesperson
+      expect(repHtml).not.toContain('Assign Owner (Coordinator / Admin)');
+
+      const adminHtml = renderToString(
+        <QuickAddLeadModal
+          isOpen={true}
+          onClose={() => {}}
+          currentUser={{
+            email: 'deepak@jfll.com',
+            name: 'Deepak Naidu',
+            role: 'Tech Lead',
+            token: 'jwt-deepak',
+          }}
+        />
+      );
+      expect(adminHtml).toContain('Assign Owner (Coordinator / Admin)');
     });
   });
 });

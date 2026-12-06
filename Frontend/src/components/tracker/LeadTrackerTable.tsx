@@ -65,42 +65,9 @@ function getTransportModeIcon(mode: TransportMode | string) {
 }
 
 /**
- * Entity type badge (Datamyne vs Apollo vs JFLL vs Custom).
+ * Table row helper delegates source badges cleanly to LeadTrackerKanban's shared renderer.
  */
-function renderEntityBadge(type: string) {
-  switch (type) {
-    case 'datamyne':
-      return (
-        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
-          Datamyne
-        </span>
-      );
-    case 'apollo':
-      return (
-        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
-          Apollo
-        </span>
-      );
-    case 'jfll_customer':
-      return (
-        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-          JFLL
-        </span>
-      );
-    case 'hot_leads':
-      return (
-        <span className="inline-flex items-center text-[10px] font-semibold px-1.5 py-0.5 rounded bg-orange-50 text-orange-700 border border-orange-200">
-          Hot Leads
-        </span>
-      );
-    default:
-      return (
-        <span className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">
-          Custom
-        </span>
-      );
-  }
-}
+import { renderEntityBadge } from './LeadTrackerKanban';
 
 /**
  * Routing type pill: Freehand (Shipper pays) vs Nominated (Consignee controls).
@@ -397,7 +364,7 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                           {lead.company_name}
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 flex-wrap">
-                          {renderEntityBadge(lead.linked_entity_type)}
+                          {renderEntityBadge(lead.linked_entity_type, lead.lead_source)}
                         </div>
                       </div>
                     </div>

@@ -60,6 +60,13 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
     token: 'jwt-edward-test',
   };
 
+  const viewerSession: UserSession = {
+    email: 'viewer@jfll.com',
+    name: 'Read Only Viewer',
+    role: 'Viewer',
+    token: 'jwt-viewer-test',
+  };
+
   // Mock test leads
   const mockDatamyneLead: DatamyneLead = {
     id: 'dm-nav-test-1',
@@ -118,10 +125,11 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
       expect(canAccessLeadTracker({ email: 'admin@jfll.com', role: 'Admin' })).toBe(true);
     });
 
-    it('denies non-admin roles: Akash (Operations), Snehal (Commercial), and general coordinators', () => {
-      expect(canAccessLeadTracker(akashSession)).toBe(false);
-      expect(canAccessLeadTracker(snehalSession)).toBe(false);
-      expect(canAccessLeadTracker(coordinatorSession)).toBe(false);
+    it('authorizes active sales, commercial, operations, and coordinator roles while denying Viewer and null', () => {
+      expect(canAccessLeadTracker(akashSession)).toBe(true);
+      expect(canAccessLeadTracker(snehalSession)).toBe(true);
+      expect(canAccessLeadTracker(coordinatorSession)).toBe(true);
+      expect(canAccessLeadTracker(viewerSession)).toBe(false);
       expect(canAccessLeadTracker(null)).toBe(false);
       expect(canAccessLeadTracker(undefined)).toBe(false);
     });
@@ -172,24 +180,39 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
       expect(html).toContain('aria-current="page"');
     });
 
-    it('strictly hides Lead Tracker tab for non-admin users (Akash & Snehal)', () => {
+    it('renders Lead Tracker tab and global Add Lead CTA for salespeople while strictly hiding from Viewer and anonymous users', () => {
       const htmlAkash = renderToString(
         <TopHeader
           activeTab="jfll-customers"
           currentUser={akashSession}
           onTabChange={() => {}}
+          onQuickAddLead={() => {}}
         />
       );
-      expect(htmlAkash).not.toContain('Lead Tracker');
+      expect(htmlAkash).toContain('Lead Tracker');
+      expect(htmlAkash).toContain('Add Lead');
 
       const htmlSnehal = renderToString(
         <TopHeader
           activeTab="jfll-customers"
           currentUser={snehalSession}
           onTabChange={() => {}}
+          onQuickAddLead={() => {}}
         />
       );
-      expect(htmlSnehal).not.toContain('Lead Tracker');
+      expect(htmlSnehal).toContain('Lead Tracker');
+      expect(htmlSnehal).toContain('Add Lead');
+
+      const htmlViewer = renderToString(
+        <TopHeader
+          activeTab="jfll-customers"
+          currentUser={viewerSession}
+          onTabChange={() => {}}
+          onQuickAddLead={() => {}}
+        />
+      );
+      expect(htmlViewer).not.toContain('Lead Tracker');
+      expect(htmlViewer).not.toContain('Add Lead');
     });
 
     it('hides Lead Tracker tab when currentUser is null or anonymous', () => {
@@ -231,7 +254,7 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
       expect(html).toContain('Tracker');
     });
 
-    it('strictly hides Lead Tracker dock item for Akash and unauthenticated users', () => {
+    it('renders Lead Tracker dock item for salespeople (Akash) and hides for unauthenticated users', () => {
       const htmlAkash = renderToString(
         <AppDock
           activeNav="search"
@@ -239,7 +262,7 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
           onNavChange={() => {}}
         />
       );
-      expect(htmlAkash).not.toContain('Lead Tracker');
+      expect(htmlAkash).toContain('Lead Tracker');
 
       const htmlAnonymous = renderToString(
         <AppDock

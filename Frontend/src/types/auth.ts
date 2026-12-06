@@ -105,21 +105,70 @@ export const LEAD_TRACKER_ALLOWED_EMAILS = [
 ];
 
 export const LEAD_TRACKER_ALLOWED_ROLES = [
+  'root admin',
+  'admin',
   'leadership',
   'tech lead',
+  'commercial lead',
+  'commercial',
+  'sales executive',
+  'sales representative',
+  'sales rep',
+  'sales',
+  'sales coordinator',
+  'coordinator',
+  'operations',
+];
+
+export const LEAD_TRACKER_COORDINATOR_ROLES = [
+  'root admin',
   'admin',
+  'leadership',
+  'tech lead',
+  'sales coordinator',
+  'coordinator',
 ];
 
 const ALLOWED_EMAILS_SET = new Set(LEAD_TRACKER_ALLOWED_EMAILS.map((e) => e.toLowerCase()));
 const ALLOWED_ROLES_SET = new Set(LEAD_TRACKER_ALLOWED_ROLES.map((r) => r.toLowerCase()));
+const COORDINATOR_ROLES_SET = new Set(LEAD_TRACKER_COORDINATOR_ROLES.map((r) => r.toLowerCase()));
 
 export function canAccessLeadTracker(
+  user?: UserSession | { email?: string; role?: string; permissions?: string[] } | null
+): boolean {
+  if (!user || !user.email) return false;
+  const email = user.email.trim().toLowerCase();
+  const role = (user.role || '').trim().toLowerCase();
+  if (role === 'viewer') return false;
+
+  return (
+    ALLOWED_EMAILS_SET.has(email) ||
+    ALLOWED_ROLES_SET.has(role) ||
+    Boolean(user.permissions?.includes('log_approach'))
+  );
+}
+
+export function canAssignTrackerLeadToOthers(
   user?: UserSession | { email?: string; role?: string } | null
 ): boolean {
   if (!user || !user.email) return false;
   const email = user.email.trim().toLowerCase();
   const role = (user.role || '').trim().toLowerCase();
+  return ALLOWED_EMAILS_SET.has(email) || COORDINATOR_ROLES_SET.has(role);
+}
 
-  return ALLOWED_EMAILS_SET.has(email) || ALLOWED_ROLES_SET.has(role);
+export const ADMIN_PORTAL_ROLES = new Set(['root admin', 'admin', 'leadership', 'tech lead']);
+
+export function canAccessAdminPortal(
+  user?: UserSession | { email?: string; role?: string; permissions?: string[] } | null
+): boolean {
+  if (!user || !user.email) return false;
+  const email = user.email.trim().toLowerCase();
+  const role = (user.role || '').trim().toLowerCase();
+  return (
+    ALLOWED_EMAILS_SET.has(email) ||
+    ADMIN_PORTAL_ROLES.has(role) ||
+    Boolean(user.permissions?.includes('admin_portal'))
+  );
 }
 

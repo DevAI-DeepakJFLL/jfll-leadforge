@@ -67,6 +67,26 @@ export const ALL_ROUTING_TYPES: RoutingType[] = [
   'Not Specified',
 ];
 
+export const ALL_LEAD_SOURCES: readonly string[] = [
+  'Cold Call',
+  'Referral',
+  'Inbound Inquiry',
+  'Field Visit',
+  'Exhibition / Event',
+  'LinkedIn / Web',
+  'Existing Customer Cross-Sell',
+  'Other',
+];
+
+export const ALL_TRACKER_BRANCHES: readonly string[] = [
+  'Mumbai',
+  'Delhi NCR',
+  'Gujarat',
+  'South India',
+  'East India',
+  'Other',
+];
+
 export type TrackerFollowupStatus = 'overdue' | 'due_today' | 'upcoming' | 'none';
 
 export type RateValidityStatus = 'valid' | 'expiring_soon' | 'expired' | 'none';
@@ -133,6 +153,9 @@ export interface LeadTrackerItem {
   target_shipment_date?: string | null;
   linked_entity_type: LinkedEntityType;
   linked_entity_id: string | null;
+  lead_source?: string | null;
+  created_by?: string;
+  created_by_email?: string | null;
   history: LeadTrackerLogEntry[];
   created_at: string;
   updated_at: string;
@@ -158,7 +181,7 @@ export interface TrackerKPIs {
 
 export interface LeadTrackerCreatePayload {
   company_name: string;
-  assigned_to: string;
+  assigned_to?: string;
   contact_person?: string | null;
   contact_phone?: string | null;
   contact_email?: string | null;
@@ -178,6 +201,7 @@ export interface LeadTrackerCreatePayload {
   target_shipment_date?: string | null;
   linked_entity_type?: LinkedEntityType;
   linked_entity_id?: string | null;
+  lead_source?: string | null;
 }
 
 export interface LeadTrackerUpdatePayload {
@@ -202,6 +226,20 @@ export interface LeadTrackerUpdatePayload {
   target_shipment_date?: string | null;
   linked_entity_type?: LinkedEntityType;
   linked_entity_id?: string | null;
+  lead_source?: string | null;
+}
+
+export interface DuplicateLeadMatch {
+  id: string;
+  company_name: string;
+  assigned_to: string;
+  branch: string;
+  status: string;
+}
+
+export interface DuplicateCheckResponse {
+  has_duplicates: boolean;
+  matches: DuplicateLeadMatch[];
 }
 
 export interface TrackerActivityCreatePayload {

@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   ClipboardList,
 } from 'lucide-react';
-import { UserSession, canAccessLeadTracker } from '@/types/auth';
+import { UserSession, canAccessAdminPortal, canAccessLeadTracker } from '@/types/auth';
 import { getStoredSession, DEFAULT_ANONYMOUS_SESSION } from '@/services/authService';
 
 export interface AppDockProps {
@@ -57,7 +57,8 @@ export const AppDock: React.FC<AppDockProps> = ({
 }) => {
   const resolvedUser: UserSession = currentUser || getStoredSession() || DEFAULT_ANONYMOUS_SESSION;
   const userFirstName = resolvedUser.name?.trim().split(/\s+/)[0] || 'User';
-  const isAdmin = canAccessLeadTracker(resolvedUser);
+  const isAdmin = canAccessAdminPortal(resolvedUser);
+  const hasTrackerAccess = canAccessLeadTracker(resolvedUser);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(defaultShowProfileMenu);
   const [notifications, setNotifications] = useState([
@@ -114,7 +115,7 @@ export const AppDock: React.FC<AppDockProps> = ({
     { id: 'search', label: 'Leads Explorer (Apollo)', icon: Search },
     { id: 'jfll-customers', label: 'JFLL Customers', icon: Building2 },
     { id: 'datamyne', label: 'DataMyne Leads', icon: Database },
-    ...(isAdmin ? [{ id: 'tracker', label: 'Lead Tracker', icon: ClipboardList }] : []),
+    ...(hasTrackerAccess ? [{ id: 'tracker', label: 'Lead Tracker', icon: ClipboardList }] : []),
     { id: 'report', label: 'Client Reports', icon: FileText },
   ];
 

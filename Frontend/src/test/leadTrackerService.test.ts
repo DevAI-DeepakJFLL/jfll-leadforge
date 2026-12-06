@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   DEFAULT_TRACKER_STARTER_LEADS,
+  checkDuplicateTrackerLead,
   computeTrackerKPIsInMemory,
   createTrackedLead,
   deleteTrackedLead,
+  fetchAssignableReps,
   fetchTrackedLeadById,
   fetchTrackedLeads,
   fetchTrackerKPIs,
@@ -557,6 +559,63 @@ describe('Lead Tracker Service Suite', () => {
 
       expect(result.assigned_to).toBe('Alexander');
       expect(result.assigned_to_email).toBe('alexander@jfll.com');
+    });
+
+    it('createTrackedLead with requireRemoteSync throws descriptive AWS error when offline instead of saving locally', async () => {
+      global.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+
+      await expect(
+        createTrackedLead(
+          {
+            company_name: 'Direct Field Lead Ltd',
+            lead_source: 'Cold Call',
+          },
+          { requireRemoteSync: true }
+        )
+      ).rejects.toThrow('Unable to reach the AWS database');
+      expect(
+        getAllTrackerCachedItems().find((i) => i.company_name === 'Direct Field Lead Ltd')
+      ).toBeUndefined();
+    });
+
+    it('checkDuplicateTrackerLead returns API matches online and falls back to local cache offline', async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          has_duplicates: true,
+          matches: [
+            {
+              id: 'trk_1',
+              company_name: 'Royal Arc',
+              assigned_to: 'Edward',
+              branch: 'Mumbai',
+              status: 'Quoted',
+            },
+          ],
+        }),
+      });
+
+      const online = await checkDuplicateTrackerLead('Royal');
+      expect(online.has_duplicates).toBe(true);
+      expect(online.matches[0].assigned_to).toBe('Edward');
+
+      global.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+      seedTrackerLocalCacheForTesting(MOCK_TRACKER_STARTER_LEADS);
+      const offline = await checkDuplicateTrackerLead('Royal Arc');
+      expect(offline.has_duplicates).toBe(true);
+    });
+
+    it('fetchAssignableReps returns API roster or falls back to STANDARD_SALES_REPS', async () => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => [{ name: 'Snehal Birje', email: 'snehal.birje@jfll.com', role: 'Commercial' }],
+      });
+      const repsOnline = await fetchAssignableReps();
+      expect(repsOnline[0].email).toBe('snehal.birje@jfll.com');
+
+      global.fetch = vi.fn().mockRejectedValue(new Error('Offline'));
+      const repsOffline = await fetchAssignableReps();
+      expect(repsOffline.length).toBeGreaterThan(5);
     });
 
     it('updateTrackedLead updates cache optimistically and appends history', async () => {

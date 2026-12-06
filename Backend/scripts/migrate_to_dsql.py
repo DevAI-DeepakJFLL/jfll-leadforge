@@ -40,15 +40,15 @@ INSERT INTO lead_tracker_items (
     branch, assigned_to, assigned_to_email, assigned_by, assigned_date,
     status, transport_mode, routing_type, feedback_notes, next_followup_date,
     next_action, quote_date, rate_validity_date, rate_validity_days,
-    target_shipment_date, linked_entity_type, linked_entity_id,
-    created_at, updated_at, created_by, is_archived
+    target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
+    created_at, updated_at, created_by, created_by_email, is_archived
 ) VALUES (
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?, ?,
     ?, ?, ?, ?,
-    ?, ?, ?,
-    ?, ?, ?, ?
+    ?, ?, ?, ?,
+    ?, ?, ?, ?, ?
 ) ON CONFLICT (id) DO UPDATE SET
     company_name = EXCLUDED.company_name,
     contact_person = EXCLUDED.contact_person,
@@ -71,8 +71,10 @@ INSERT INTO lead_tracker_items (
     target_shipment_date = EXCLUDED.target_shipment_date,
     linked_entity_type = EXCLUDED.linked_entity_type,
     linked_entity_id = EXCLUDED.linked_entity_id,
+    lead_source = EXCLUDED.lead_source,
     updated_at = EXCLUDED.updated_at,
     created_by = EXCLUDED.created_by,
+    created_by_email = EXCLUDED.created_by_email,
     is_archived = EXCLUDED.is_archived;
 """.strip()
 
@@ -273,9 +275,11 @@ def migrate_sqlite_and_json_to_dsql(
                         d.get("target_shipment_date"),
                         d.get("linked_entity_type") or "custom",
                         d.get("linked_entity_id"),
+                        d.get("lead_source"),
                         d.get("created_at") or now_iso,
                         d.get("updated_at") or now_iso,
                         d.get("created_by") or "Tyra Theknath",
+                        d.get("created_by_email"),
                         bool(d.get("is_archived", 0)),
                     ))
 

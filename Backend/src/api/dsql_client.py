@@ -135,6 +135,7 @@ class DSQLConnectionManager:
         self._conn: Any = None
         self._conn_created_at: float = 0.0
         self._lock = threading.Lock()
+        self._query_lock = threading.RLock()
 
     def get_connection(self) -> Any:
         """Returns an active DSQL connection or SQLite fallback connection."""
@@ -308,28 +309,38 @@ def execute_dsql_query(
         conn.commit()
         return []
     else:
-        # Postgres / psycopg connection
+        # Postgres / Aurora DSQL connection (serialize cursor execution and reset aborted transactions)
         pg_sql = sql.replace("?", "%s") if "?" in sql else sql
-        with conn.cursor() as cur:
-            cur.execute(pg_sql, params)
-            if cur.description is not None:
-                colnames = [desc[0] for desc in cur.description]
-                if fetch_all:
-                    rows = cur.fetchall()
-                else:
-                    one = cur.fetchone()
-                    rows = [one] if one is not None else []
-                result = []
-                for r in rows:
-                    if r is None:
-                        continue
-                    if isinstance(r, dict):
-                        result.append(r)
-                    else:
-                        result.append(dict(zip(colnames, r)))
-                return result
-            conn.commit()
-            return []
+        mgr = get_connection_manager()
+        with mgr._query_lock:
+            try:
+                with conn.cursor() as cur:
+                    cur.execute(pg_sql, params)
+                    if cur.description is not None:
+                        colnames = [desc[0] for desc in cur.description]
+                        if fetch_all:
+                            rows = cur.fetchall()
+                        else:
+                            one = cur.fetchone()
+                            rows = [one] if one is not None else []
+                        result = []
+                        for r in rows:
+                            if r is None:
+                                continue
+                            if isinstance(r, dict):
+                                result.append(r)
+                            else:
+                                result.append(dict(zip(colnames, r)))
+                        return result
+                    conn.commit()
+                    return []
+            except Exception:
+                try:
+                    if hasattr(conn, "rollback"):
+                        conn.rollback()
+                except Exception:
+                    mgr.close()
+                raise
 
 
 def init_dsql_schema() -> None:

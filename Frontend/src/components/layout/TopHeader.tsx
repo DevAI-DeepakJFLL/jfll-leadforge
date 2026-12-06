@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, X, SlidersHorizontal, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Search, X, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
 import { UserSession, canAccessLeadTracker } from '@/types/auth';
 
 interface TopNavTab {
@@ -20,6 +20,7 @@ export interface TopHeaderProps {
   isSidebarCollapsed?: boolean;
   activeFilterCount?: number;
   showSearch?: boolean;
+  onQuickAddLead?: () => void;
   currentUser?: UserSession | null;
   className?: string;
 }
@@ -45,6 +46,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isSidebarCollapsed = false,
   activeFilterCount = 0,
   showSearch = false,
+  onQuickAddLead,
   currentUser,
   className = '',
 }) => {
@@ -189,6 +191,20 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               title="Search prospects"
             >
               <Search className="w-4 h-4" />
+            </button>
+          )}
+
+          {/* Global Quick Add Lead CTA for salespeople & coordinators */}
+          {onQuickAddLead && isTrackerVisible && (
+            <button
+              type="button"
+              onClick={onQuickAddLead}
+              data-testid="header-quick-add-lead"
+              title="Add a new lead directly into AWS Lead Database"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold rounded-lg text-white bg-blue-600 hover:bg-blue-700 shadow-2xs transition-colors cursor-pointer shrink-0 min-h-[36px]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Add Lead</span>
             </button>
           )}
 

@@ -20,6 +20,7 @@ from fastapi import APIRouter, Header, HTTPException, Query, status
 from src.api.access_control import (
     ROOT_ADMIN_EMAILS,
     Permission,
+    get_allowlist,
     has_permission,
     is_email_active,
 )
@@ -30,6 +31,7 @@ from src.api.lead_tracker_db import (
     backup_db_to_s3,
     create_lead,
     delete_lead,
+    find_potential_duplicates,
     get_all_leads,
     get_db_connection,
     get_kpis,
@@ -40,6 +42,8 @@ from src.api.lead_tracker_db import (
     update_lead,
 )
 from src.api.lead_tracker_models import (
+    DuplicateCheckResponse,
+    DuplicateLeadMatch,
     LeadTrackerCreate,
     LeadTrackerItem,
     LeadTrackerUpdate,
@@ -47,6 +51,7 @@ from src.api.lead_tracker_models import (
     TrackerKPIs,
     TrackerStatus,
 )
+from src.api.lead_tracker_seeder import SALES_REP_EMAILS
 
 lead_tracker_router = APIRouter(prefix="/api/v1/lead-tracker", tags=["Lead Status Tracker"])
 
@@ -148,9 +153,19 @@ def get_db_path() -> Path:
     return base_dir / "data" / "lead_tracker.db"
 
 
-def _ensure_db_initialized() -> Path:
-    """Ensures SQLite schema exists and initial records are hydrated."""
+def _ensure_db_initialized() -> Path | None:
+    """Ensures DSQL schema (runtime) or SQLite schema (local/tests) is initialized."""
     global _DB_INITIALIZED
+    from src.api.dsql_client import init_dsql_schema, is_dsql_enabled
+
+    has_test_override = bool(os.getenv("LEAD_TRACKER_DB_PATH") or os.getenv("LEAD_TRACKER_PATH"))
+    if not has_test_override and is_dsql_enabled():
+        with _ROUTER_LOCK:
+            if not _DB_INITIALIZED:
+                init_dsql_schema()
+                _DB_INITIALIZED = True
+        return None
+
     db_path = get_db_path()
     with _ROUTER_LOCK:
         if not db_path.exists() and os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
@@ -167,6 +182,13 @@ def _ensure_db_initialized() -> Path:
             migrate_from_json_if_needed(json_path=get_storage_path(), db_path=db_path)
         _DB_INITIALIZED = True
     return db_path
+
+
+def _maybe_backup_sqlite_to_s3(db_path: Path | None) -> None:
+    if db_path is None:
+        return
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
+        backup_db_to_s3(db_path)
 
 
 def reset_tracker_cache() -> None:
@@ -291,6 +313,59 @@ def get_tracker_kpis(
 
 
 @lead_tracker_router.get(
+    "/reps",
+    summary="List active assignable sales representatives for Lead Tracker",
+)
+def get_assignable_reps(
+    authorization: str | None = Header(None),
+) -> list[dict[str, str]]:
+    """Returns deduplicated sales team roster merged from allowlist and standard reps."""
+    require_lead_tracker_auth(authorization)
+    by_email: dict[str, dict[str, str]] = {}
+
+    for name, email in SALES_REP_EMAILS.items():
+        clean_email = email.strip().lower()
+        if clean_email not in by_email or len(name) > len(by_email[clean_email]["name"]):
+            by_email[clean_email] = {
+                "name": name.title(),
+                "email": clean_email,
+                "role": "Sales Representative",
+            }
+
+    for entry in get_allowlist(status="active"):
+        role = str(entry.get("role") or "").strip()
+        if role.lower() == "viewer":
+            continue
+        email = str(entry.get("email") or "").strip().lower()
+        if not email:
+            continue
+        by_email[email] = {
+            "name": str(entry.get("name") or email.split("@")[0].replace(".", " ").title()),
+            "email": email,
+            "role": role,
+        }
+
+    return sorted(by_email.values(), key=lambda r: r["name"].lower())
+
+
+@lead_tracker_router.get(
+    "/check-duplicate",
+    response_model=DuplicateCheckResponse,
+    summary="Check whether a company already exists in Lead Tracker before adding",
+)
+def check_duplicate_lead(
+    company_name: str = Query(..., min_length=2, description="Candidate company name"),
+    authorization: str | None = Header(None),
+) -> DuplicateCheckResponse:
+    """Checks for active tracked leads matching candidate company_name."""
+    require_lead_tracker_auth(authorization)
+    db_path = _ensure_db_initialized()
+    raw_matches = find_potential_duplicates(company_name, db_path=db_path)
+    matches = [DuplicateLeadMatch(**m) for m in raw_matches]
+    return DuplicateCheckResponse(has_duplicates=bool(matches), matches=matches)
+
+
+@lead_tracker_router.get(
     "",
     response_model=list[LeadTrackerItem],
     summary="List tracked freight leads with branch/rep filtering and overdue alerts",
@@ -350,31 +425,44 @@ def get_tracked_lead(
     "",
     response_model=LeadTrackerItem,
     status_code=status.HTTP_201_CREATED,
-    summary="Create and assign a new tracked freight lead",
+    summary="Create a new tracked freight lead",
 )
 def create_tracked_lead(
     payload: LeadTrackerCreate,
     authorization: str | None = Header(None),
 ) -> LeadTrackerItem:
-    """Creates a new lead entry with automatic ID generation, rep email lookup, and initial log."""
+    """Creates a new lead entry with JWT-enforced ownership, attribution, and DSQL durability."""
     user = require_lead_tracker_auth(authorization)
-    if not is_tracker_coordinator_or_admin(user):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only coordinators and administrators can create leads",
-        )
     db_path = _ensure_db_initialized()
 
+    caller_email = (user.get("sub") or "sales@jfll.com").strip().lower()
+    caller_name = (user.get("name") or caller_email.split("@")[0].replace(".", " ").title()).strip()
+
     lead_dict = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
-    assigned_by = payload.assigned_by or user.get("name") or "Tyra Theknath"
-    lead_dict["assigned_by"] = assigned_by
-    lead_dict["created_by"] = assigned_by
+    lead_dict["created_by"] = caller_name
+    lead_dict["created_by_email"] = caller_email
 
-    created = create_lead(lead_dict, db_path=db_path)
+    if is_tracker_coordinator_or_admin(user):
+        assigned_by = (payload.assigned_by or caller_name).strip()
+        lead_dict["assigned_by"] = assigned_by
+        lead_dict["assigned_to"] = (payload.assigned_to or caller_name).strip()
+        if not lead_dict.get("assigned_to_email") and lead_dict["assigned_to"].lower() == caller_name.lower():
+            lead_dict["assigned_to_email"] = caller_email
+    else:
+        # Standard salespeople self-assign new leads rather than assigning onto peers
+        lead_dict["assigned_to"] = caller_name
+        lead_dict["assigned_to_email"] = caller_email
+        lead_dict["assigned_by"] = caller_name
 
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
-        backup_db_to_s3(db_path)
+    try:
+        created = create_lead(lead_dict, db_path=db_path)
+    except Exception as err:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to persist new lead to AWS database. Please retry.",
+        ) from err
 
+    _maybe_backup_sqlite_to_s3(db_path)
     return LeadTrackerItem(**created)
 
 
@@ -454,8 +542,7 @@ def update_tracked_lead(
 
     updated = update_lead(id, update_data, db_path=db_path)
 
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
-        backup_db_to_s3(db_path)
+    _maybe_backup_sqlite_to_s3(db_path)
 
     return LeadTrackerItem(**updated)
 
@@ -516,8 +603,7 @@ def append_tracker_activity(
 
     updated = get_lead_by_id(id, db_path=db_path)
 
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
-        backup_db_to_s3(db_path)
+    _maybe_backup_sqlite_to_s3(db_path)
 
     return LeadTrackerItem(**updated)
 
@@ -548,8 +634,7 @@ def delete_tracked_lead(
 
     delete_lead(id, hard_delete=False, db_path=db_path)
 
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
-        backup_db_to_s3(db_path)
+    _maybe_backup_sqlite_to_s3(db_path)
 
     return {
         "success": True,

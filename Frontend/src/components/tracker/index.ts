@@ -3,3 +3,4 @@ export * from './LeadTrackerTable';
 export * from './LeadTrackerDrawer';
 export * from './LeadTrackerKanban';
 export * from './LeadTrackerFilterSidebar';
+export * from './QuickAddLeadModal';

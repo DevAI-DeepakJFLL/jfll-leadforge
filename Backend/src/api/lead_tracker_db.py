@@ -35,6 +35,116 @@ S3_LEAD_TRACKER_DB_KEY = "data/lead_tracker.db"
 _DB_LOCK = threading.Lock()
 
 
+def _use_dsql_authoritative(db_path: Path | str | None = None) -> bool:
+    """Returns True when runtime should read/write Aurora DSQL directly."""
+    if db_path is not None:
+        return False
+    if os.getenv("LEAD_TRACKER_DB_PATH") or os.getenv("LEAD_TRACKER_PATH"):
+        return False
+    from src.api.dsql_client import is_dsql_enabled
+    return is_dsql_enabled()
+
+
+def _serialize_temporal(val: Any) -> Any:
+    if isinstance(val, datetime):
+        return val.isoformat()
+    if isinstance(val, date):
+        return val.isoformat()
+    return val
+
+
+def _normalize_activity_dict(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    d["timestamp"] = _serialize_temporal(d.get("timestamp"))
+    return d
+
+
+def _normalize_lead_dict(row: Any, activities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Serializes SQLite or Aurora DSQL rows into LeadTrackerItem dicts."""
+    d = dict(row)
+    for field in (
+        "assigned_date",
+        "next_followup_date",
+        "quote_date",
+        "rate_validity_date",
+        "target_shipment_date",
+        "created_at",
+        "updated_at",
+    ):
+        d[field] = _serialize_temporal(d.get(field))
+    d["is_archived"] = bool(d.get("is_archived", 0))
+    d["history"] = activities or []
+    return d
+
+
+def _build_lead_filter_query(
+    *,
+    branch: str | None = None,
+    assigned_to: str | None = None,
+    status_filter: str | None = None,
+    search: str | None = None,
+    is_archived: bool = False,
+    overdue_only: bool = False,
+    sort_by: str = "next_followup_date",
+    order: str = "asc",
+    use_postgres: bool = False,
+) -> tuple[str, list[Any]]:
+    clauses: list[str] = ["is_archived = ?"]
+    params: list[Any] = [bool(is_archived) if use_postgres else (1 if is_archived else 0)]
+
+    if branch and branch != "All":
+        clauses.append("LOWER(branch) = LOWER(?)")
+        params.append(branch.strip())
+
+    if assigned_to and assigned_to != "All":
+        term = f"%{assigned_to.strip().lower()}%"
+        clauses.append("(LOWER(assigned_to) LIKE ? OR LOWER(COALESCE(assigned_to_email, '')) LIKE ?)")
+        params.extend([term, term])
+
+    if status_filter and status_filter != "All":
+        clauses.append("LOWER(status) = LOWER(?)")
+        params.append(status_filter.strip())
+
+    if overdue_only:
+        today_str = date.today().isoformat()
+        clauses.append("status NOT IN ('Won', 'Closed / Lost')")
+        clauses.append("next_followup_date IS NOT NULL")
+        clauses.append("next_followup_date < ?")
+        params.append(today_str)
+
+    if search:
+        term = f"%{search.strip().lower()}%"
+        clauses.append(
+            """(
+                LOWER(company_name) LIKE ? OR
+                LOWER(COALESCE(contact_person, '')) LIKE ? OR
+                LOWER(COALESCE(assigned_to, '')) LIKE ? OR
+                LOWER(COALESCE(feedback_notes, '')) LIKE ? OR
+                LOWER(COALESCE(next_action, '')) LIKE ? OR
+                LOWER(COALESCE(lead_source, '')) LIKE ?
+            )"""
+        )
+        params.extend([term, term, term, term, term, term])
+
+    where_sql = " AND ".join(clauses)
+    is_desc = order.strip().lower() == "desc"
+
+    if sort_by == "company_name":
+        order_sql = f"LOWER(company_name) {'DESC' if is_desc else 'ASC'}"
+    elif sort_by == "updated_at":
+        order_sql = f"updated_at {'DESC' if is_desc else 'ASC'}"
+    else:
+        null_sort = "1" if not is_desc else "0"
+        val_sort = "0" if not is_desc else "1"
+        order_sql = f"""
+            CASE WHEN next_followup_date IS NULL THEN {null_sort} ELSE {val_sort} END,
+            next_followup_date {'DESC' if is_desc else 'ASC'},
+            updated_at DESC
+        """
+
+    return f"SELECT * FROM lead_tracker_items WHERE {where_sql} ORDER BY {order_sql}", params
+
+
 def get_storage_path() -> Path:
     """Resolves the persistence path for lead_tracker.db."""
     custom_path = os.getenv("LEAD_TRACKER_DB_PATH")
@@ -113,12 +223,17 @@ def init_db(db_path: Path | str | None = None) -> None:
                         target_shipment_date TEXT,
                         linked_entity_type TEXT DEFAULT 'custom',
                         linked_entity_id TEXT,
+                        lead_source TEXT,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         created_by TEXT DEFAULT 'Tyra Theknath',
+                        created_by_email TEXT,
                         is_archived INTEGER DEFAULT 0
                     );
                 """)
+
+                from src.api.dsql_schema import _ensure_sqlite_tracker_columns
+                _ensure_sqlite_tracker_columns(conn)
 
                 conn.execute("""
                     CREATE TABLE IF NOT EXISTS lead_tracker_activities (
@@ -147,10 +262,7 @@ def init_db(db_path: Path | str | None = None) -> None:
 
 def _row_to_lead_dict(row: sqlite3.Row, activities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Serializes a sqlite3.Row to a full LeadTrackerItem dict."""
-    d = dict(row)
-    d["is_archived"] = bool(d.get("is_archived", 0))
-    d["history"] = activities or []
-    return d
+    return _normalize_lead_dict(row, activities)
 
 
 def get_activities_for_lead(
@@ -191,71 +303,61 @@ def get_all_leads(
     order: str = "asc",
     db_path: Path | str | None = None,
 ) -> list[dict[str, Any]]:
-    """Retrieves all tracked leads with optional filters, sorted by sort_by and order."""
+    """Retrieves all tracked leads with optional filters, querying Aurora DSQL first in runtime."""
+    if _use_dsql_authoritative(db_path):
+        from src.api.dsql_client import execute_dsql_query
+
+        sql, params = _build_lead_filter_query(
+            branch=branch,
+            assigned_to=assigned_to,
+            status_filter=status_filter,
+            search=search,
+            is_archived=is_archived,
+            overdue_only=overdue_only,
+            sort_by=sort_by,
+            order=order,
+            use_postgres=True,
+        )
+        rows = execute_dsql_query(sql, tuple(params), fetch_all=True)
+        if not rows:
+            return []
+
+        lead_ids = [r["id"] for r in rows]
+        placeholders = ",".join("?" for _ in lead_ids)
+        act_rows = execute_dsql_query(
+            f"""
+            SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+            FROM lead_tracker_activities
+            WHERE lead_id IN ({placeholders})
+            ORDER BY timestamp ASC
+            """,
+            tuple(lead_ids),
+            fetch_all=True,
+        )
+        activities_by_lead: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
+        for act in act_rows:
+            activities_by_lead.setdefault(act["lead_id"], []).append(_normalize_activity_dict(act))
+        return [_normalize_lead_dict(r, activities_by_lead.get(r["id"], [])) for r in rows]
+
     conn = get_db_connection(db_path)
     try:
-        clauses = ["is_archived = ?"]
-        params: list[Any] = [1 if is_archived else 0]
-
-        if branch and branch != "All":
-            clauses.append("LOWER(branch) = LOWER(?)")
-            params.append(branch.strip())
-
-        if assigned_to and assigned_to != "All":
-            term = f"%{assigned_to.strip().lower()}%"
-            clauses.append("(LOWER(assigned_to) LIKE ? OR LOWER(COALESCE(assigned_to_email, '')) LIKE ?)")
-            params.extend([term, term])
-
-        if status_filter and status_filter != "All":
-            clauses.append("LOWER(status) = LOWER(?)")
-            params.append(status_filter.strip())
-
-        if overdue_only:
-            today_str = date.today().isoformat()
-            clauses.append("status NOT IN ('Won', 'Closed / Lost')")
-            clauses.append("next_followup_date IS NOT NULL")
-            clauses.append("next_followup_date < ?")
-            params.append(today_str)
-
-        if search:
-            term = f"%{search.strip().lower()}%"
-            clauses.append(
-                """(
-                    LOWER(company_name) LIKE ? OR 
-                    LOWER(COALESCE(contact_person, '')) LIKE ? OR 
-                    LOWER(COALESCE(assigned_to, '')) LIKE ? OR 
-                    LOWER(COALESCE(feedback_notes, '')) LIKE ? OR 
-                    LOWER(COALESCE(next_action, '')) LIKE ?
-                )"""
-            )
-            params.extend([term, term, term, term, term])
-
-        where_sql = " AND ".join(clauses)
-        is_desc = order.strip().lower() == "desc"
-
-        if sort_by == "company_name":
-            order_sql = f"LOWER(company_name) {'DESC' if is_desc else 'ASC'}"
-        elif sort_by == "updated_at":
-            order_sql = f"updated_at {'DESC' if is_desc else 'ASC'}"
-        else:
-            # Default: next_followup_date (nulls last)
-            null_sort = "1" if not is_desc else "0"
-            val_sort = "0" if not is_desc else "1"
-            order_sql = f"""
-                CASE WHEN next_followup_date IS NULL THEN {null_sort} ELSE {val_sort} END,
-                next_followup_date {'DESC' if is_desc else 'ASC'},
-                updated_at DESC
-            """
-
-        sql = f"SELECT * FROM lead_tracker_items WHERE {where_sql} ORDER BY {order_sql}"
-
+        sql, params = _build_lead_filter_query(
+            branch=branch,
+            assigned_to=assigned_to,
+            status_filter=status_filter,
+            search=search,
+            is_archived=is_archived,
+            overdue_only=overdue_only,
+            sort_by=sort_by,
+            order=order,
+            use_postgres=False,
+        )
         cur = conn.execute(sql, params)
         rows = cur.fetchall()
 
         if not rows:
             return []
 
-        # Batch fetch activities in single query to avoid N+1 queries
         lead_ids = [r["id"] for r in rows]
         placeholders = ",".join("?" for _ in lead_ids)
         act_cur = conn.execute(
@@ -267,17 +369,39 @@ def get_all_leads(
             """,
             lead_ids,
         )
-        activities_by_lead: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
+        activities_by_lead_sqlite: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
         for act in act_cur.fetchall():
-            activities_by_lead[act["lead_id"]].append(dict(act))
+            activities_by_lead_sqlite[act["lead_id"]].append(_normalize_activity_dict(act))
 
-        return [_row_to_lead_dict(r, activities_by_lead.get(r["id"], [])) for r in rows]
+        return [_row_to_lead_dict(r, activities_by_lead_sqlite.get(r["id"], [])) for r in rows]
     finally:
         conn.close()
 
 
 def get_lead_by_id(lead_id: str, db_path: Path | str | None = None) -> dict[str, Any] | None:
-    """Fetches a single lead with full activity history."""
+    """Fetches a single lead with full activity history (DSQL-first in runtime)."""
+    if _use_dsql_authoritative(db_path):
+        from src.api.dsql_client import execute_dsql_query
+
+        rows = execute_dsql_query(
+            "SELECT * FROM lead_tracker_items WHERE id = ?",
+            (lead_id,),
+            fetch_all=False,
+        )
+        if not rows:
+            return None
+        act_rows = execute_dsql_query(
+            """
+            SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+            FROM lead_tracker_activities
+            WHERE lead_id = ?
+            ORDER BY timestamp ASC
+            """,
+            (lead_id,),
+            fetch_all=True,
+        )
+        return _normalize_lead_dict(rows[0], [_normalize_activity_dict(a) for a in act_rows])
+
     conn = get_db_connection(db_path)
     try:
         cur = conn.execute("SELECT * FROM lead_tracker_items WHERE id = ?", (lead_id,))
@@ -290,7 +414,53 @@ def get_lead_by_id(lead_id: str, db_path: Path | str | None = None) -> dict[str,
         conn.close()
 
 
-def _write_lead_to_dsql(lead_data: dict[str, Any]) -> bool:
+def find_potential_duplicates(
+    company_name: str,
+    db_path: Path | str | None = None,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Finds active tracked leads matching candidate company_name to prevent duplicate outreach."""
+    clean = " ".join((company_name or "").strip().lower().split())
+    if len(clean) < 2:
+        return []
+    term = f"%{clean}%"
+
+    if _use_dsql_authoritative(db_path):
+        from src.api.dsql_client import execute_dsql_query
+
+        rows = execute_dsql_query(
+            """
+            SELECT id, company_name, assigned_to, branch, status
+            FROM lead_tracker_items
+            WHERE is_archived = FALSE
+              AND LOWER(TRIM(company_name)) LIKE ?
+            ORDER BY updated_at DESC
+            LIMIT ?
+            """,
+            (term, limit),
+            fetch_all=True,
+        )
+        return [dict(r) for r in rows]
+
+    conn = get_db_connection(db_path)
+    try:
+        cur = conn.execute(
+            """
+            SELECT id, company_name, assigned_to, branch, status
+            FROM lead_tracker_items
+            WHERE is_archived = 0
+              AND LOWER(TRIM(company_name)) LIKE ?
+            ORDER BY updated_at DESC
+            LIMIT ?
+            """,
+            (term, limit),
+        )
+        return [dict(r) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+
+def _write_lead_to_dsql(lead_data: dict[str, Any], *, strict: bool = False) -> bool:
     """Writes a lead entry to Aurora DSQL when enabled."""
     try:
         from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
@@ -304,15 +474,15 @@ def _write_lead_to_dsql(lead_data: dict[str, Any]) -> bool:
             branch, assigned_to, assigned_to_email, assigned_by, assigned_date,
             status, transport_mode, routing_type, feedback_notes, next_followup_date,
             next_action, quote_date, rate_validity_date, rate_validity_days,
-            target_shipment_date, linked_entity_type, linked_entity_id,
-            created_at, updated_at, created_by, is_archived
+            target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
+            created_at, updated_at, created_by, created_by_email, is_archived
         ) VALUES (
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
-            ?, ?, ?,
-            ?, ?, ?, ?
+            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?
         ) ON CONFLICT (id) DO UPDATE SET
             company_name = EXCLUDED.company_name,
             contact_person = EXCLUDED.contact_person,
@@ -335,8 +505,10 @@ def _write_lead_to_dsql(lead_data: dict[str, Any]) -> bool:
             target_shipment_date = EXCLUDED.target_shipment_date,
             linked_entity_type = EXCLUDED.linked_entity_type,
             linked_entity_id = EXCLUDED.linked_entity_id,
+            lead_source = EXCLUDED.lead_source,
             updated_at = EXCLUDED.updated_at,
             created_by = EXCLUDED.created_by,
+            created_by_email = EXCLUDED.created_by_email,
             is_archived = EXCLUDED.is_archived;
         """.strip()
 
@@ -353,7 +525,7 @@ def _write_lead_to_dsql(lead_data: dict[str, Any]) -> bool:
             lead_data.get("assigned_date") or date.today().isoformat(),
             lead_data.get("status", "Assigned"),
             lead_data.get("transport_mode", "Air Freight"),
-            lead_data.get("routing_type", "Freehand"),
+            lead_data.get("routing_type", "Not Specified"),
             lead_data.get("feedback_notes"),
             lead_data.get("next_followup_date"),
             lead_data.get("next_action"),
@@ -363,15 +535,19 @@ def _write_lead_to_dsql(lead_data: dict[str, Any]) -> bool:
             lead_data.get("target_shipment_date"),
             lead_data.get("linked_entity_type", "custom"),
             lead_data.get("linked_entity_id"),
+            lead_data.get("lead_source"),
             lead_data.get("created_at") or datetime.now(UTC).isoformat(),
             lead_data.get("updated_at") or datetime.now(UTC).isoformat(),
             lead_data.get("created_by", "Tyra Theknath"),
+            lead_data.get("created_by_email"),
             bool(lead_data.get("is_archived", False)),
         )
         execute_dsql_query(sql, params)
         return True
     except Exception as err:
         logger.warning("Lead Tracker: Failed to sync lead to Aurora DSQL: %s", err)
+        if strict:
+            raise
         return False
 
 
@@ -385,6 +561,8 @@ def _write_activity_to_dsql(
     old_status: str | None,
     new_status: str | None,
     notes: str | None,
+    *,
+    strict: bool = False,
 ) -> bool:
     """Writes an activity log entry to Aurora DSQL when enabled."""
     try:
@@ -424,10 +602,12 @@ def _write_activity_to_dsql(
         return True
     except Exception as err:
         logger.warning("Lead Tracker: Failed to sync activity to Aurora DSQL: %s", err)
+        if strict:
+            raise
         return False
 
 
-def _delete_lead_from_dsql(lead_id: str, hard_delete: bool = False) -> bool:
+def _delete_lead_from_dsql(lead_id: str, hard_delete: bool = False, *, strict: bool = False) -> bool:
     """Soft-archives or deletes a lead in Aurora DSQL when enabled."""
     try:
         from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
@@ -445,6 +625,8 @@ def _delete_lead_from_dsql(lead_id: str, hard_delete: bool = False) -> bool:
         return True
     except Exception as err:
         logger.warning("Lead Tracker: Failed to delete lead in Aurora DSQL: %s", err)
+        if strict:
+            raise
         return False
 
 
@@ -456,11 +638,75 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
     created_at = lead_data.get("created_at") or now_iso
     updated_at = lead_data.get("updated_at") or now_iso
 
-    # Auto-resolve assigned_to_email if missing
-    assigned_to = lead_data.get("assigned_to", "Unassigned")
+    assigned_to = lead_data.get("assigned_to") or "Unassigned"
     assigned_to_email = lead_data.get("assigned_to_email")
     if not assigned_to_email and assigned_to:
         assigned_to_email = SALES_REP_EMAILS.get(assigned_to.strip().lower())
+
+    created_by = lead_data.get("created_by") or lead_data.get("assigned_by") or "Tyra Theknath"
+    created_by_email = lead_data.get("created_by_email") or SALES_REP_EMAILS.get(created_by.strip().lower()) or "sales@jfll.com"
+    history_entries = lead_data.get("history") or []
+    lead_record: dict[str, Any] = {
+        "id": lead_id,
+        "company_name": lead_data["company_name"],
+        "contact_person": lead_data.get("contact_person"),
+        "contact_phone": lead_data.get("contact_phone"),
+        "contact_email": lead_data.get("contact_email"),
+        "branch": lead_data.get("branch", "Mumbai"),
+        "assigned_to": assigned_to,
+        "assigned_to_email": assigned_to_email,
+        "assigned_by": lead_data.get("assigned_by") or created_by,
+        "assigned_date": assigned_date,
+        "status": lead_data.get("status", TrackerStatus.ASSIGNED.value),
+        "transport_mode": lead_data.get("transport_mode", TransportMode.AIR_FREIGHT.value),
+        "routing_type": lead_data.get("routing_type", RoutingType.NOT_SPECIFIED.value),
+        "feedback_notes": lead_data.get("feedback_notes"),
+        "next_followup_date": lead_data.get("next_followup_date"),
+        "next_action": lead_data.get("next_action"),
+        "quote_date": lead_data.get("quote_date"),
+        "rate_validity_date": lead_data.get("rate_validity_date"),
+        "rate_validity_days": lead_data.get("rate_validity_days", 14),
+        "target_shipment_date": lead_data.get("target_shipment_date"),
+        "linked_entity_type": lead_data.get("linked_entity_type", "custom"),
+        "linked_entity_id": lead_data.get("linked_entity_id"),
+        "lead_source": lead_data.get("lead_source"),
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "created_by": created_by,
+        "created_by_email": created_by_email,
+        "is_archived": bool(lead_data.get("is_archived", False)),
+    }
+
+    if _use_dsql_authoritative(db_path):
+        _write_lead_to_dsql(lead_record, strict=True)
+        if not history_entries:
+            _write_activity_to_dsql(
+                act_id=f"act_{uuid.uuid4().hex[:10]}",
+                lead_id=lead_id,
+                timestamp=now_iso,
+                author_name=created_by,
+                author_email=created_by_email,
+                action="Lead Created / Assigned",
+                old_status=None,
+                new_status=lead_record["status"],
+                notes=lead_record.get("feedback_notes") or "Initial lead tracking started",
+                strict=True,
+            )
+        else:
+            for h in history_entries:
+                _write_activity_to_dsql(
+                    act_id=h.get("id") or f"act_{uuid.uuid4().hex[:10]}",
+                    lead_id=lead_id,
+                    timestamp=h.get("timestamp") or now_iso,
+                    author_name=h.get("author_name", created_by),
+                    author_email=h.get("author_email", created_by_email),
+                    action=h.get("action", "Imported lead"),
+                    old_status=h.get("old_status"),
+                    new_status=h.get("new_status"),
+                    notes=h.get("notes"),
+                    strict=True,
+                )
+        return get_lead_by_id(lead_id, db_path=db_path) or {}
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -473,49 +719,49 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         branch, assigned_to, assigned_to_email, assigned_by, assigned_date,
                         status, transport_mode, routing_type, feedback_notes, next_followup_date,
                         next_action, quote_date, rate_validity_date, rate_validity_days,
-                        target_shipment_date, linked_entity_type, linked_entity_id,
-                        created_at, updated_at, created_by, is_archived
+                        target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
+                        created_at, updated_at, created_by, created_by_email, is_archived
                     ) VALUES (
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
-                        ?, ?, ?,
-                        ?, ?, ?, ?
+                        ?, ?, ?, ?,
+                        ?, ?, ?, ?, ?
                     )
                     """,
                     (
                         lead_id,
-                        lead_data["company_name"],
-                        lead_data.get("contact_person"),
-                        lead_data.get("contact_phone"),
-                        lead_data.get("contact_email"),
-                        lead_data.get("branch", "Mumbai"),
-                        assigned_to,
-                        assigned_to_email,
-                        lead_data.get("assigned_by", "Tyra Theknath"),
-                        assigned_date,
-                        lead_data.get("status", TrackerStatus.ASSIGNED.value),
-                        lead_data.get("transport_mode", TransportMode.AIR_FREIGHT.value),
-                        lead_data.get("routing_type", RoutingType.FREEHAND.value),
-                        lead_data.get("feedback_notes"),
-                        lead_data.get("next_followup_date"),
-                        lead_data.get("next_action"),
-                        lead_data.get("quote_date"),
-                        lead_data.get("rate_validity_date"),
-                        lead_data.get("rate_validity_days", 14),
-                        lead_data.get("target_shipment_date"),
-                        lead_data.get("linked_entity_type", "custom"),
-                        lead_data.get("linked_entity_id"),
-                        created_at,
-                        updated_at,
-                        lead_data.get("created_by", "Tyra Theknath"),
-                        1 if lead_data.get("is_archived") else 0,
+                        lead_record["company_name"],
+                        lead_record["contact_person"],
+                        lead_record["contact_phone"],
+                        lead_record["contact_email"],
+                        lead_record["branch"],
+                        lead_record["assigned_to"],
+                        lead_record["assigned_to_email"],
+                        lead_record["assigned_by"],
+                        lead_record["assigned_date"],
+                        lead_record["status"],
+                        lead_record["transport_mode"],
+                        lead_record["routing_type"],
+                        lead_record["feedback_notes"],
+                        lead_record["next_followup_date"],
+                        lead_record["next_action"],
+                        lead_record["quote_date"],
+                        lead_record["rate_validity_date"],
+                        lead_record["rate_validity_days"],
+                        lead_record["target_shipment_date"],
+                        lead_record["linked_entity_type"],
+                        lead_record["linked_entity_id"],
+                        lead_record["lead_source"],
+                        lead_record["created_at"],
+                        lead_record["updated_at"],
+                        lead_record["created_by"],
+                        lead_record["created_by_email"],
+                        1 if lead_record["is_archived"] else 0,
                     ),
                 )
 
-                # Add initial creation entry in activities
-                history_entries = lead_data.get("history") or []
                 if not history_entries:
                     conn.execute(
                         """
@@ -527,12 +773,12 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                             f"act_{uuid.uuid4().hex[:10]}",
                             lead_id,
                             now_iso,
-                            lead_data.get("created_by", "Tyra Theknath"),
-                            "tyra@jfll.com",
+                            created_by,
+                            created_by_email,
                             "Lead Created / Assigned",
                             None,
-                            lead_data.get("status", TrackerStatus.ASSIGNED.value),
-                            lead_data.get("feedback_notes") or "Initial lead tracking started",
+                            lead_record["status"],
+                            lead_record.get("feedback_notes") or "Initial lead tracking started",
                         ),
                     )
                 else:
@@ -547,8 +793,8 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                                 h.get("id") or f"act_{uuid.uuid4().hex[:10]}",
                                 lead_id,
                                 h.get("timestamp") or now_iso,
-                                h.get("author_name", "Tyra Theknath"),
-                                h.get("author_email", "tyra@jfll.com"),
+                                h.get("author_name", created_by),
+                                h.get("author_email", created_by_email),
                                 h.get("action", "Imported lead"),
                                 h.get("old_status"),
                                 h.get("new_status"),
@@ -571,20 +817,21 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
         "branch", "assigned_to", "assigned_to_email", "assigned_by", "assigned_date",
         "status", "transport_mode", "routing_type", "feedback_notes", "next_followup_date",
         "next_action", "quote_date", "rate_validity_date", "rate_validity_days",
-        "target_shipment_date", "linked_entity_type", "linked_entity_id", "is_archived",
+        "target_shipment_date", "linked_entity_type", "linked_entity_id", "lead_source",
+        "is_archived",
     }
 
     set_clauses: list[str] = ["updated_at = ?"]
     params: list[Any] = [now_iso]
+    is_pg = _use_dsql_authoritative(db_path)
 
     for k, v in update_data.items():
         if k in allowed_columns:
             if k == "is_archived":
-                v = 1 if v else 0
+                v = bool(v) if is_pg else (1 if v else 0)
             set_clauses.append(f"{k} = ?")
             params.append(v)
 
-    # Auto-resolve assigned_to_email if assigned_to changed and email omitted
     if "assigned_to" in update_data and "assigned_to_email" not in update_data:
         rep_email = SALES_REP_EMAILS.get(str(update_data["assigned_to"]).strip().lower())
         if rep_email:
@@ -592,6 +839,17 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
             params.append(rep_email)
 
     params.append(lead_id)
+
+    if is_pg:
+        from src.api.dsql_client import execute_dsql_query
+        existing = get_lead_by_id(lead_id, db_path=None)
+        if not existing:
+            return None
+        execute_dsql_query(
+            f"UPDATE lead_tracker_items SET {', '.join(set_clauses)} WHERE id = ?",
+            tuple(params),
+        )
+        return get_lead_by_id(lead_id, db_path=None)
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -614,6 +872,12 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
 
 def delete_lead(lead_id: str, hard_delete: bool = False, db_path: Path | str | None = None) -> bool:
     """Soft-archives or permanently deletes a lead."""
+    if _use_dsql_authoritative(db_path):
+        existing = get_lead_by_id(lead_id, db_path=None)
+        if not existing:
+            return False
+        return _delete_lead_from_dsql(lead_id, hard_delete=hard_delete, strict=True)
+
     with _DB_LOCK:
         conn = get_db_connection(db_path)
         try:
@@ -642,6 +906,56 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
     action = activity_data.get("action") or "Note added"
     notes = activity_data.get("notes")
     next_followup = activity_data.get("next_followup_date")
+
+    if _use_dsql_authoritative(db_path):
+        from src.api.dsql_client import execute_dsql_query
+
+        existing = get_lead_by_id(lead_id, db_path=None)
+        if not existing:
+            return None
+        old_status = existing.get("status")
+        new_status = activity_data.get("status") or activity_data.get("new_status") or old_status
+
+        _write_activity_to_dsql(
+            act_id=act_id,
+            lead_id=lead_id,
+            timestamp=timestamp,
+            author_name=author_name,
+            author_email=author_email,
+            action=action,
+            old_status=old_status,
+            new_status=new_status,
+            notes=notes,
+            strict=True,
+        )
+
+        updates = ["updated_at = ?"]
+        params_pg: list[Any] = [now_iso]
+        if new_status and new_status != old_status:
+            updates.append("status = ?")
+            params_pg.append(new_status)
+        if next_followup is not None:
+            updates.append("next_followup_date = ?")
+            params_pg.append(next_followup)
+        if notes:
+            updates.append("feedback_notes = ?")
+            params_pg.append(notes)
+        params_pg.append(lead_id)
+        execute_dsql_query(
+            f"UPDATE lead_tracker_items SET {', '.join(updates)} WHERE id = ?",
+            tuple(params_pg),
+        )
+        return {
+            "id": act_id,
+            "lead_id": lead_id,
+            "timestamp": timestamp,
+            "author_name": author_name,
+            "author_email": author_email,
+            "action": action,
+            "old_status": old_status,
+            "new_status": new_status,
+            "notes": notes,
+        }
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -673,7 +987,6 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
                     ),
                 )
 
-                # Update parent lead
                 updates = ["updated_at = ?"]
                 params: list[Any] = [now_iso]
 
@@ -729,6 +1042,32 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
 def get_kpis(db_path: Path | str | None = None) -> dict[str, Any]:
     """Calculates executive KPI metrics in a single O(N) SQL aggregation pass."""
     today_str = date.today().isoformat()
+    if _use_dsql_authoritative(db_path):
+        from src.api.dsql_client import execute_dsql_query
+
+        rows = execute_dsql_query(
+            """
+            SELECT
+                COUNT(*) AS total_leads,
+                SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') THEN 1 ELSE 0 END) AS active_leads,
+                SUM(CASE WHEN status = 'Quoted' THEN 1 ELSE 0 END) AS quoted_leads,
+                SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) AS won_leads,
+                SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') AND next_followup_date IS NOT NULL AND next_followup_date < ? THEN 1 ELSE 0 END) AS overdue_leads
+            FROM lead_tracker_items
+            WHERE is_archived = FALSE
+            """,
+            (today_str,),
+            fetch_all=False,
+        )
+        row = rows[0] if rows else {}
+        return {
+            "total_leads": int(row.get("total_leads") or 0),
+            "active_leads": int(row.get("active_leads") or 0),
+            "quoted_leads": int(row.get("quoted_leads") or 0),
+            "won_leads": int(row.get("won_leads") or 0),
+            "overdue_leads": int(row.get("overdue_leads") or 0),
+        }
+
     conn = get_db_connection(db_path)
     try:
         cur = conn.execute(
