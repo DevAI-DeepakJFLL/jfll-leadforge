@@ -128,7 +128,7 @@ GENERIC_TERMS: set[str] = COMPANY_STOP_WORDS | GENERIC_LOGISTICS_WORDS | {
 }
 
 def _get_duckdb_cursor():
-    return get_db_connection().cursor()
+    return get_db_connection()
 
 def _get_parquet_source(dataset: str, fallback_path: str) -> str:
     try:
@@ -204,10 +204,22 @@ def _get_apollo_unprofiled_source() -> str:
 def _get_hot_leads_source() -> str:
     return _get_parquet_source("client_tax_cross_reference", CLIENT_TAX_PARQUET_PATH)
 
+
+def _close_quietly(conn: Any) -> None:
+    """Close a DuckDB cursor safely when present, ignoring cleanup errors."""
+    if conn is None:
+        return
+    try:
+        conn.close()
+    except Exception as exc:
+        logger.debug("Ignoring DuckDB cursor close error: %s", exc)
+
+
 @functools.lru_cache(maxsize=128)
 def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str, Any], ...]:
-    conn = _get_duckdb_cursor()
+    conn = None
     try:
+        conn = _get_duckdb_cursor()
         hot_src = _get_hot_leads_source()
         dm_src = _get_datamyne_source()
         brazil_src = _get_datamyne_brazil_source()
@@ -316,11 +328,8 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                 "employee_count": int(r[8]) if r[8] is not None else None,
             })
         return tuple(results)
-    except Exception as exc:
-        logger.warning("Error searching report companies for '%s': %s", clean_q, exc)
-        return ()
     finally:
-        conn.close()
+        _close_quietly(conn)
 
 def clear_search_report_companies_cache() -> None:
     """Clear the LRU cache for search_report_companies.
@@ -336,7 +345,11 @@ def search_report_companies(query: str, limit: int = 10) -> list[dict[str, Any]]
     if not query or not query.strip():
         return []
     clean_q = query.strip()
-    return [dict(item) for item in _cached_search_report_companies(clean_q.lower(), limit)]
+    try:
+        return [dict(item) for item in _cached_search_report_companies(clean_q.lower(), limit)]
+    except Exception as exc:
+        logger.warning("Error searching report companies for '%s': %s", clean_q, exc)
+        return []
 
 def _hot_lead_row_to_lead_dict(row: tuple, custom_override: dict[str, Any] | None = None) -> dict[str, Any]:
     (
@@ -426,8 +439,14 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
         if norm_q.isdigit():
             lookup_sr = int(norm_q)
 
+    _HOT_LEAD_COLS = (
+        "sr_no, gstin, customer_name, taxable_turnover_inr, jfll_crm_status, jfll_sales_rep, "
+        "jfll_contact_person, jfll_direct_phone, jfll_direct_email, datamyne_trade_activity, "
+        "apollo_matched_entity, apollo_corporate_domain, apollo_employees, apollo_decision_maker, "
+        "decision_maker_title, decision_maker_direct_email, email_status, linkedin_profile"
+    )
     if lookup_sr is not None:
-        sql = f"SELECT * FROM '{hot_src}' WHERE sr_no = ? LIMIT 1"
+        sql = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE sr_no = ? LIMIT 1"
         row = conn.execute(sql, [lookup_sr]).fetchone()
         if row:
             override = get_hot_lead_contact(row[0])
@@ -438,14 +457,14 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
 
     # 2. GSTIN check if query matches 15-character alphanumeric GSTIN format
     if len(clean_q) == 15 and re.match(r"^[0-9]{2}[A-Za-z0-9]{13}$", clean_q):
-        sql = f"SELECT * FROM '{hot_src}' WHERE lower(trim(gstin)) = lower(trim(?)) LIMIT 1"
+        sql = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE lower(trim(gstin)) = lower(trim(?)) LIMIT 1"
         row = conn.execute(sql, [clean_q]).fetchone()
         if row:
             override = get_hot_lead_contact(row[0])
             return _hot_lead_row_to_lead_dict(row, override)
 
     # 3. Exact customer name check
-    sql_exact = f"SELECT * FROM '{hot_src}' WHERE lower(trim(customer_name)) = lower(trim(?)) LIMIT 1"
+    sql_exact = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE lower(trim(customer_name)) = lower(trim(?)) LIMIT 1"
     row = conn.execute(sql_exact, [clean_q]).fetchone()
     if row:
         override = get_hot_lead_contact(row[0])
@@ -454,20 +473,20 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
     # 4. Normalized corporate term match
     clean_q_term = clean_corporate_term(clean_q)
     if clean_q_term and len(clean_q_term) >= 3:
-        sql_all = f"SELECT * FROM '{hot_src}'"
+        sql_all = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}'"
         rows = conn.execute(sql_all).fetchall()
         for r in rows:
-            if clean_corporate_term(r[2]) == clean_q_term:
+            if r[2] and clean_corporate_term(r[2]) == clean_q_term:
                 override = get_hot_lead_contact(r[0])
                 return _hot_lead_row_to_lead_dict(r, override)
 
     # 5. Compact alphanumeric name match
     clean_compact = re.sub(r"[^a-zA-Z0-9]", "", clean_q.lower())
     if len(clean_compact) >= 3:
-        sql_all = f"SELECT * FROM '{hot_src}'"
+        sql_all = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}'"
         rows = conn.execute(sql_all).fetchall()
         for r in rows:
-            cand_compact = re.sub(r"[^a-zA-Z0-9]", "", r[2].lower())
+            cand_compact = re.sub(r"[^a-zA-Z0-9]", "", (r[2] or "").lower())
             if cand_compact == clean_compact:
                 override = get_hot_lead_contact(r[0])
                 return _hot_lead_row_to_lead_dict(r, override)
@@ -536,7 +555,7 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
         cursor = conn.execute(sql_cand, [f"%{clean_q_term}%"])
         col_names = _cursor_col_names(cursor)
         for r in cursor.fetchall():
-            if clean_corporate_term(r[1]) == clean_q_term:
+            if r[1] and clean_corporate_term(r[1]) == clean_q_term:
                 return _row_to_lead_dict(r, col_names)
 
     # 4. Distinctive Token check with word-boundary enforcement
@@ -570,7 +589,7 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
             if not re.search(r"\b" + re.escape(dt) + r"\b", cand_lower):
                 all_matched = False
                 break
-        if all_matched:
+        if all_matched and r[1]:
             q_norm_words = set(re.findall(r"[a-zA-Z0-9]+", clean_q_term if clean_q_term else clean_target.lower()))
             c_norm_words = set(re.findall(r"[a-zA-Z0-9]+", clean_corporate_term(r[1]).lower()))
             if len(single_letters) >= 2:
@@ -596,6 +615,8 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
         cursor = conn.execute(sql_clean, [f"%{clean_alnum}%"])
         col_names = _cursor_col_names(cursor)
         for r in cursor.fetchall():
+            if not r[1]:
+                continue
             cand_alnum = re.sub(r"[^a-zA-Z0-9]", "", clean_corporate_term(r[1]).lower())
             if clean_alnum in cand_alnum:
                 return _row_to_lead_dict(r, col_names)
@@ -684,7 +705,7 @@ def _find_apollo_lead(conn: Any, search_target: str) -> dict[str, Any] | None:
         """
         rows = conn.execute(sql_cand, [f"%{clean_q_term}%"]).fetchall()
         for r in rows:
-            if clean_corporate_term(r[1]) == clean_q_term:
+            if r[1] and clean_corporate_term(r[1]) == clean_q_term:
                 return _apollo_row_to_lead_dict(r)
 
     # 4. Prefix match (e.g. organization name begins with the search target as a whole word)
@@ -752,9 +773,10 @@ def _find_lead(
     clean_id = (lead_id or "").strip()
     clean_q = (query or "").strip()
     norm_source = (source or "").strip().lower().replace("-", "_").replace(" ", "_")
-    conn = _get_duckdb_cursor()
+    conn = None
 
     try:
+        conn = _get_duckdb_cursor()
         # A. Targeted ID Lookup
         # 1. Hot Leads ID check
         if norm_source == "hot_leads" or (not norm_source and clean_id.startswith("hot-")):
@@ -865,7 +887,7 @@ def _find_lead(
         logger.warning("Error searching lead for query='%s', lead_id='%s', source='%s': %s", query, lead_id, source, exc)
         return None
     finally:
-        conn.close()
+        _close_quietly(conn)
 
 def _find_datamyne_lead(query: str) -> dict[str, Any] | None:
     """Look up a lead by ID or flexible company name matching (DataMyne India priority for backward compat)."""
@@ -980,9 +1002,21 @@ def _build_unlisted_sme_report(
     prepared_by: str = "Jet Freight Sales Team",
     date_str: str | None = None,
     today_str: str | None = None,
+    include_lookups: bool = True,
 ) -> ClientReportData:
     """Fallback draft briefing for SMEs without primary DataMyne customs records."""
     effective_date = date_str or today_str or datetime.now().strftime("%d-%m-%Y")
+    contacts: list[ContactItem] = []
+    feedback = SalesFeedback()
+    if include_lookups:
+        try:
+            contacts = _find_apollo_contacts(company_name, limit=10)
+        except Exception as exc:
+            logger.warning("Unlisted SME contact lookup skipped for '%s': %s", company_name, exc)
+        try:
+            feedback = _find_historical_approach_feedback(None, company_name)
+        except Exception as exc:
+            logger.warning("Unlisted SME feedback lookup skipped for '%s': %s", company_name, exc)
     return ClientReportData(
         lead_id=None,
         header=ReportHeader(
@@ -1012,8 +1046,8 @@ def _build_unlisted_sme_report(
             cargo_strength="Multimodal air + ocean network covers their global trade lanes; licensed CHA for fast customs clearance; 150+ country partner network.",
             pitch_angle="Multimodal sea + express air · Licensed CHA customs broker · ISO 9001:2015 · Listed since 1986 (NSE/BSE: JETFREIGHT) · Dedicated account team",
         ),
-        section_4_contacts=_find_apollo_contacts(company_name, limit=10),
-        section_5_feedback=_find_historical_approach_feedback(None, company_name),
+        section_4_contacts=contacts,
+        section_5_feedback=feedback,
     )
 
 
@@ -1482,8 +1516,9 @@ def _find_apollo_contacts(
     if not clean_name and not org_id:
         return contacts
 
-    conn = _get_duckdb_cursor()
+    conn = None
     try:
+        conn = _get_duckdb_cursor()
         seen_names: set[str] = set()
         cleaned_term = clean_corporate_term(clean_name) if clean_name else ""
         apollo_leads_src = _get_apollo_leads_source()
@@ -1493,18 +1528,17 @@ def _find_apollo_contacts(
         if org_id:
             try:
                 sql_direct = f"""
-                    SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role, l.phone
+                    SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role
                     FROM '{apollo_contacts_src}' c
-                    LEFT JOIN '{apollo_leads_src}' l ON c.organization_id = l.organization_id
                     WHERE c.organization_id = ?
                     ORDER BY c.is_logistics_role DESC, c.is_decision_maker DESC, c.has_email DESC
                     LIMIT ?
                 """
                 rows = conn.execute(sql_direct, [org_id, limit]).fetchall()
                 for r in rows:
-                    p_name, title, email, linkedin, sen, is_log, _org_phone = r
-                    norm_name = p_name.strip().lower()
-                    if norm_name in seen_names:
+                    p_name, title, email, linkedin, sen, is_log = r
+                    norm_name = (p_name or "").strip().lower()
+                    if not norm_name or norm_name in seen_names:
                         continue
                     seen_names.add(norm_name)
                     c_email = str(email or "").strip()
@@ -1537,9 +1571,8 @@ def _find_apollo_contacts(
                 if org_ids:
                     placeholders = ", ".join(["?"] * len(org_ids[:15]))
                     sql = f"""
-                        SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role, l.phone
+                        SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role
                         FROM '{apollo_contacts_src}' c
-                        JOIN '{apollo_leads_src}' l ON c.organization_id = l.organization_id
                         WHERE c.organization_id IN ({placeholders})
                           AND (c.is_logistics_role = TRUE OR c.is_decision_maker = TRUE)
                         ORDER BY c.is_logistics_role DESC, c.is_decision_maker DESC, c.has_email DESC
@@ -1547,9 +1580,9 @@ def _find_apollo_contacts(
                     """
                     rows = conn.execute(sql, list(org_ids[:15]) + [limit - len(contacts)]).fetchall()
                     for r in rows:
-                        p_name, title, email, linkedin, sen, is_log, _org_phone = r
-                        norm_name = p_name.strip().lower()
-                        if norm_name in seen_names:
+                        p_name, title, email, linkedin, sen, is_log = r
+                        norm_name = (p_name or "").strip().lower()
+                        if not norm_name or norm_name in seen_names:
                             continue
                         seen_names.add(norm_name)
                         c_email = str(email or "").strip()
@@ -1590,8 +1623,8 @@ def _find_apollo_contacts(
                     rows2 = conn.execute(sql2, [f"%{w}%" for w in kws] + [limit - len(contacts)]).fetchall()
                     for r in rows2:
                         p_name, title, email, linkedin, sen = r
-                        norm_name = p_name.strip().lower()
-                        if norm_name in seen_names:
+                        norm_name = (p_name or "").strip().lower()
+                        if not norm_name or norm_name in seen_names:
                             continue
                         seen_names.add(norm_name)
                         c_email = str(email or "").strip()
@@ -1612,8 +1645,10 @@ def _find_apollo_contacts(
                         )
             except Exception as exc:
                 logger.debug("Apollo unprofiled contact lookup encountered: %s", exc)
+    except Exception as exc:
+        logger.warning("Apollo contact lookup failed for '%s': %s", clean_name or org_id, exc)
     finally:
-        conn.close()
+        _close_quietly(conn)
 
     return contacts
 

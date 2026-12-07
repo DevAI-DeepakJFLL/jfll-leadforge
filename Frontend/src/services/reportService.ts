@@ -360,7 +360,9 @@ export async function downloadClientReportDocx(report: ClientReportData | Client
       document.body.appendChild(a);
       a.click();
       setTimeout(() => {
-        document.body.removeChild(a);
+        if (a.parentNode) {
+          a.parentNode.removeChild(a);
+        }
         window.URL.revokeObjectURL(url);
       }, 150);
     }

@@ -31,8 +31,11 @@ def run_datamyne_etl():
 
     print(f"Reading Valid Contacts from: {valid_file.name}...")
     wb_val = openpyxl.load_workbook(valid_file, read_only=True)
-    ws_val = wb_val["All Cleaned Contacts"]
-    val_rows = list(ws_val.iter_rows(values_only=True))
+    try:
+        ws_val = wb_val["All Cleaned Contacts"]
+        val_rows = list(ws_val.iter_rows(values_only=True))
+    finally:
+        wb_val.close()
     val_header = val_rows[0]
     val_data = val_rows[1:]
     df_val = pd.DataFrame(val_data, columns=val_header)
@@ -41,8 +44,11 @@ def run_datamyne_etl():
 
     print(f"Reading Missing Contacts from: {missing_file.name}...")
     wb_mis = openpyxl.load_workbook(missing_file, read_only=True)
-    ws_mis = wb_mis["All Cleaned Missing Contacts"]
-    mis_rows = list(ws_mis.iter_rows(values_only=True))
+    try:
+        ws_mis = wb_mis["All Cleaned Missing Contacts"]
+        mis_rows = list(ws_mis.iter_rows(values_only=True))
+    finally:
+        wb_mis.close()
     mis_header = mis_rows[0]
     mis_data = mis_rows[1:]
     df_mis = pd.DataFrame(mis_data, columns=mis_header)
@@ -91,16 +97,18 @@ def run_datamyne_etl():
         df["country"] = "India"
         df["total_shipments"] = pd.to_numeric(df["total_shipments"], errors="coerce").fillna(0).astype("int64")
         df["total_value_usd"] = pd.to_numeric(df["total_value_usd"], errors="coerce").fillna(0.0).astype("float64")
-        df["company_name"] = df["company_name"].astype(str).str.strip()
-        df["role"] = df["role"].astype(str).str.strip()
-        df["transport_mode"] = df["transport_mode"].astype(str).str.strip().replace(["None", "nan", ""], "Air")
-        df["category"] = df["category"].astype(str).str.strip()
-        df["subcategory"] = df["subcategory"].astype(str).str.strip()
-        df["contact_type"] = df["contact_type"].astype(str).str.strip()
-        
-        # String fields handle nulls
-        for str_col in ["phone", "email", "tax_id", "city", "address", "pin_code", "directors", "trade_lanes", "top_hs_codes", "latest_activity_date"]:
-            df[str_col] = df[str_col].apply(lambda x: str(x).strip() if pd.notna(x) and str(x).strip() not in ["None", "nan", ""] else "")
+        df["transport_mode"] = df["transport_mode"].apply(
+            lambda x: str(x).strip() if pd.notna(x) and str(x).strip() not in ["None", "nan", ""] else "Air"
+        )
+        # String fields handle nulls safely (never write literal "None"/"nan")
+        for str_col in [
+            "company_name", "role", "category", "subcategory", "contact_type",
+            "phone", "email", "tax_id", "city", "address", "pin_code",
+            "directors", "trade_lanes", "top_hs_codes", "latest_activity_date",
+        ]:
+            df[str_col] = df[str_col].apply(
+                lambda x: str(x).strip() if pd.notna(x) and str(x).strip() not in ["None", "nan", ""] else ""
+            )
 
     target_columns = [
         "id",

@@ -116,10 +116,21 @@ export function computeHotLeadsMetrics(
   };
 }
 
+const _contactOverrides = new Map<number, Partial<HotLead>>();
+
+function applyHotLeadOverrides(items: HotLead[]): HotLead[] {
+  if (_contactOverrides.size === 0) return items;
+  return items.map((item) => {
+    const ov = _contactOverrides.get(item.srNo);
+    return ov ? { ...item, ...ov } : item;
+  });
+}
+
 export function filterHotLeadsInMemory(
   items: HotLead[] = HOT_LEADS_DATA,
   params: HotLeadsFilterParams = {}
 ): HotLeadsResponse {
+  const effectiveItems = applyHotLeadOverrides(items);
   const {
     q,
     region = 'all',
@@ -129,9 +140,9 @@ export function filterHotLeadsInMemory(
     sortBy = 'turnover',
     sortOrder = 'desc',
   } = params;
-  const metrics = computeHotLeadsMetrics(items, region);
+  const metrics = computeHotLeadsMetrics(effectiveItems, region);
 
-  let filtered = items;
+  let filtered = effectiveItems;
 
   // 0. Region filter
   if (region && region !== 'all') {
@@ -279,14 +290,14 @@ export async function fetchHotLeads(
         totalTurnover: rawMetrics.total_turnover ?? 0,
         totalCount: rawMetrics.total_count ?? items.length,
         activeCount,
-        activeWithContactsCount: rawMetrics.active_with_contacts_count ?? 12,
-        activeWithoutContactsCount: rawMetrics.active_without_contacts_count ?? 2,
+        activeWithContactsCount: rawMetrics.active_with_contacts_count ?? 0,
+        activeWithoutContactsCount: rawMetrics.active_without_contacts_count ?? 0,
         inactiveCount,
-        inactiveWithContactsCount: rawMetrics.inactive_with_contacts_count ?? 6,
-        inactiveWithoutContactsCount: rawMetrics.inactive_without_contacts_count ?? 2,
+        inactiveWithContactsCount: rawMetrics.inactive_with_contacts_count ?? 0,
+        inactiveWithoutContactsCount: rawMetrics.inactive_without_contacts_count ?? 0,
         freshCount,
-        freshWithContactsCount: rawMetrics.fresh_with_contacts_count ?? 21,
-        freshWithoutContactsCount: rawMetrics.fresh_without_contacts_count ?? 17,
+        freshWithContactsCount: rawMetrics.fresh_with_contacts_count ?? 0,
+        freshWithoutContactsCount: rawMetrics.fresh_without_contacts_count ?? 0,
         withContactsCount,
         withoutContactsCount,
         prospectsCount: freshCount,
@@ -342,17 +353,18 @@ export async function updateHotLeadContact(
 
   const result: HotLeadContactUpdateResponse = await response.json();
 
-  // Update in-memory HOT_LEADS_DATA cache so instant fallback/client views reflect immediately
-  const memoryIndex = HOT_LEADS_DATA.findIndex((item) => item.srNo === srNo);
-  if (memoryIndex !== -1) {
-    const current = HOT_LEADS_DATA[memoryIndex];
-    if (payload.phone !== undefined && payload.phone !== null) current.phone = payload.phone;
-    if (payload.contactPerson !== undefined && payload.contactPerson !== null) current.contactPerson = payload.contactPerson;
-    if (payload.email !== undefined && payload.email !== null) current.email = payload.email;
-    current.isCustomContact = true;
-    current.contactUpdatedAt = result.updatedAt;
-    current.contactUpdatedBy = result.updatedBy || 'Sales Coordinator';
-  }
+  // Record update in immutable override map so offline fallback reflects changes without mutating static module constants
+  const existing = _contactOverrides.get(srNo) || {};
+  const nextOverride: Partial<HotLead> = {
+    ...existing,
+    isCustomContact: true,
+    contactUpdatedAt: result.updatedAt,
+    contactUpdatedBy: result.updatedBy || 'Sales Coordinator',
+  };
+  if (payload.phone !== undefined && payload.phone !== null) nextOverride.phone = payload.phone;
+  if (payload.contactPerson !== undefined && payload.contactPerson !== null) nextOverride.contactPerson = payload.contactPerson;
+  if (payload.email !== undefined && payload.email !== null) nextOverride.email = payload.email;
+  _contactOverrides.set(srNo, nextOverride);
 
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(HOT_LEADS_UPDATED_EVENT, { detail: { srNo, ...payload } }));

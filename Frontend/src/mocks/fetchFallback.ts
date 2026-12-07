@@ -44,6 +44,10 @@ export function setupFetchFallback(): void {
 
     try {
       const url = new URL(rawUrl, window.location.origin);
+      // Only intercept legacy offline mock /api/leads* & /api/filters/options endpoints; never hijack /api/v1/* calls
+      if (url.pathname.startsWith('/api/v1/') || !url.pathname.startsWith('/api/')) {
+        return originalFetch(input, init);
+      }
       const method = (init?.method || 'GET').toUpperCase();
 
       // Simulated network latency

@@ -8,6 +8,7 @@ import {
   ApolloTable,
 } from '@/components/apollo';
 import { ApolloLead, ApolloFilterParams, ApolloResponse, ApolloAudienceTab } from '@/types/apolloLead';
+import { UserSession } from '@/types/auth';
 
 export interface ApolloCompaniesViewProps {
   filters: ApolloFilterParams;
@@ -44,6 +45,7 @@ export interface ApolloCompaniesViewProps {
   onCloseMobile: () => void;
   isSidebarCollapsed?: boolean;
   onToggleSidebarCollapse?: () => void;
+  currentUser?: UserSession | null;
 }
 
 export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
@@ -81,6 +83,7 @@ export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
   onCloseMobile,
   isSidebarCollapsed = false,
   onToggleSidebarCollapse,
+  currentUser,
 }) => {
   const items = data?.items || [];
 
@@ -125,6 +128,7 @@ export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
           searchQuery={filters.q || ''}
           onSearchChange={onSearchChange}
           searchPlaceholder="Search 686.7k corporate shipper accounts by company, domain, specialties..."
+          currentUser={currentUser}
         />
 
         <ApolloActiveFilterChips

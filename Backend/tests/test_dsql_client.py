@@ -159,3 +159,28 @@ def test_execute_dsql_query_helper(monkeypatch):
     assert len(results) == 1
     assert results[0]["num"] == 42
     assert results[0]["text"] == "hello"
+
+
+def test_execute_dsql_query_psycopg_with_row_factory_not_misclassified(monkeypatch):
+    """Postgres connections exposing row_factory must use Postgres cursor path and commit SELECTs."""
+    monkeypatch.setenv("DSQL_ENDPOINT", "test.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setattr(settings, "dsql_endpoint", "test.dsql.ap-southeast-2.on.aws")
+
+    fake_cur = MagicMock()
+    fake_cur.description = [("id",), ("name",)]
+    fake_cur.fetchall.return_value = [(7, "Acme Corp")]
+
+    fake_cur_ctx = MagicMock()
+    fake_cur_ctx.__enter__.return_value = fake_cur
+    fake_cur_ctx.__exit__.return_value = False
+
+    fake_pg_conn = MagicMock()
+    fake_pg_conn.row_factory = None
+    fake_pg_conn.cursor.return_value = fake_cur_ctx
+
+    with patch("src.api.dsql_client.get_connection", return_value=fake_pg_conn):
+        rows = execute_dsql_query("SELECT id, name FROM leads WHERE id = ?", (7,))
+
+    assert rows == [{"id": 7, "name": "Acme Corp"}]
+    fake_cur.execute.assert_called_once_with("SELECT id, name FROM leads WHERE id = %s", (7,))
+    fake_pg_conn.commit.assert_called_once()

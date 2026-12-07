@@ -236,28 +236,28 @@ class LeadTrackerCreate(BaseModel):
 
 class LeadTrackerUpdate(BaseModel):
     """Payload to update an existing tracked lead."""
-    company_name: str | None = None
-    contact_person: str | None = None
-    contact_phone: str | None = None
-    contact_email: str | None = None
-    branch: str | None = None
-    assigned_to: str | None = None
-    assigned_to_email: str | None = None
-    assigned_by: str | None = None
-    assigned_date: str | None = None
-    status: str | None = None
-    transport_mode: str | None = None
-    routing_type: str | None = None
-    feedback_notes: str | None = None
-    next_followup_date: str | None = None
-    next_action: str | None = None
-    quote_date: str | None = None
-    rate_validity_date: str | None = None
+    company_name: str | None = Field(default=None, min_length=1, max_length=255)
+    contact_person: str | None = Field(default=None, max_length=255)
+    contact_phone: str | None = Field(default=None, max_length=100)
+    contact_email: str | None = Field(default=None, max_length=255)
+    branch: str | None = Field(default=None, max_length=100)
+    assigned_to: str | None = Field(default=None, max_length=150)
+    assigned_to_email: str | None = Field(default=None, max_length=255)
+    assigned_by: str | None = Field(default=None, max_length=150)
+    assigned_date: str | None = Field(default=None, max_length=50)
+    status: str | None = Field(default=None, max_length=100)
+    transport_mode: str | None = Field(default=None, max_length=100)
+    routing_type: str | None = Field(default=None, max_length=100)
+    feedback_notes: str | None = Field(default=None, max_length=4000)
+    next_followup_date: str | None = Field(default=None, max_length=50)
+    next_action: str | None = Field(default=None, max_length=255)
+    quote_date: str | None = Field(default=None, max_length=50)
+    rate_validity_date: str | None = Field(default=None, max_length=50)
     rate_validity_days: int | None = None
-    target_shipment_date: str | None = None
-    linked_entity_type: str | None = None
-    linked_entity_id: str | None = None
-    lead_source: str | None = None
+    target_shipment_date: str | None = Field(default=None, max_length=50)
+    linked_entity_type: str | None = Field(default=None, max_length=100)
+    linked_entity_id: str | None = Field(default=None, max_length=255)
+    lead_source: str | None = Field(default=None, max_length=100)
 
     @field_validator("assigned_date")
     @classmethod

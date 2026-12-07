@@ -14,8 +14,16 @@ import {
   getRevenueRangeFacetCounts,
   formatIndianCurrency,
   fetchJfllCustomersFromApi,
+  fetchJfllCustomerFacets,
+  registerJfllOfflineDatasets,
 } from '@/services/jfllCustomerService';
 import { formatPhoneNumber } from '@/components/jfll/JfllCustomerTable';
+
+registerJfllOfflineDatasets(
+  JFLL_CUSTOMERS_DATA,
+  JFLL_INACTIVE_CUSTOMERS_DATA,
+  JFLL_ALL_CUSTOMERS_DATA
+);
 
 describe('JFLL Customers Dataset & Query Service', () => {
   it('loads 574 active customer records with complete schemas and validated activity attributes', () => {
@@ -725,6 +733,61 @@ describe('JFLL Customers Dataset & Query Service', () => {
       expect(item4.coReps).toBe('Corrupt Rep');
       expect(item4.mergedCount).toBe(2);
       expect(item4.mergedAliases).toBeUndefined();
+
+      fetchSpy.mockRestore();
+    });
+
+    it('forwards Inactive/All status to API and normalizes server facets response', async () => {
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            data: [],
+            total_records: 0,
+            page: 1,
+            page_size: 25,
+            total_pages: 0,
+            audience_counts: {
+              all: 0,
+              shippers: 0,
+              subagents: 0,
+              overseas: 0,
+              with_contacts: 0,
+              active_total: 574,
+              inactive_total: 1611,
+              all_total: 2185,
+            },
+          }),
+        } as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          json: async () => ({
+            active_total: 574,
+            inactive_total: 1611,
+            all_total: 2185,
+            customer_groups: [{ label: 'Subagent', count: 314 }],
+            types: [{ label: 'Private Limited', count: 400 }],
+            credit_statuses: [{ label: 'moderate_risk', count: 10 }, { label: 'approved', count: 396 }],
+            sales_persons: [{ label: 'Narendra Gupta', count: 55 }],
+            revenue_ranges: [{ id: '1cr_plus', label: '₹1 Cr+', count: 25 }],
+            contact_readiness: { with_phone: 443, with_email: 483, with_contact_person: 490 },
+          }),
+        } as Response);
+
+      const res = await fetchJfllCustomersFromApi({ customerStatus: 'inactive', page: 1, limit: 25 });
+      expect(fetchSpy.mock.calls[0][0]).toContain('status=Not+Active');
+      expect(res.totalPages).toBe(0);
+      expect(res.audienceCounts.inactiveTotal).toBe(1611);
+
+      const facets = await fetchJfllCustomerFacets('inactive');
+      expect(fetchSpy.mock.calls[1][0]).toContain('/api/v1/leads/facets?status=Not%20Active');
+      expect(facets.creditStatuses[0]).toEqual({ label: 'Approved', value: 'approved', count: 396 });
+      expect(facets.contactReadiness).toEqual({ hasPhone: 443, hasEmail: 483, hasContactPerson: 490 });
 
       fetchSpy.mockRestore();
     });

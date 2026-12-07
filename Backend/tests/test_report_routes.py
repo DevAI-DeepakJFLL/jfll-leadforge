@@ -137,3 +137,77 @@ def test_post_generate_report_with_lead_id_and_source_disambiguation():
     assert "Baumer s.r.l." in data["header"]["company_name"]
     assert "Verified International Account" in data["header"]["subtitle"]
 
+
+def test_post_export_docx_turkish_filename_is_ascii_safe():
+    """Verify Turkish diacritics in company_name transliterate cleanly to ASCII Content-Disposition filename."""
+    gen_resp = client.post(
+        "/api/v1/reports/generate",
+        json={"company_name_or_id": "Titan Laboratories"},
+    )
+    assert gen_resp.status_code == 200
+    report_data = gen_resp.json()
+    report_data["header"]["company_name"] = "İstanbul Lojistik A.Ş."
+
+    doc_resp = client.post("/api/v1/reports/export-docx", json=report_data)
+    assert doc_resp.status_code == 200
+    cd_header = doc_resp.headers.get("content-disposition", "")
+    assert cd_header.isascii()
+    assert "Istanbul" in cd_header
+
+
+def test_post_generate_report_duckdb_down_falls_back_gracefully(monkeypatch):
+    """Verify report generation returns a valid fallback brief instead of HTTP 500 when DuckDB/S3 fails."""
+    def _boom():
+        raise RuntimeError("DuckDB unavailable")
+
+    monkeypatch.setattr("src.services.report_service._get_duckdb_cursor", _boom)
+
+    resp = client.post(
+        "/api/v1/reports/generate",
+        json={"company_name_or_id": "Acme Logistics Pvt Ltd"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["header"]["company_name"] == "Acme Logistics Pvt Ltd"
+    assert data["section_4_contacts"] == []
+
+
+def test_post_generate_report_fallback_lookup_failure_returns_200(monkeypatch):
+    """Verify emergency fallback succeeds even when both primary report generation and lookups fail."""
+    def _primary_boom(*_args, **_kwargs):
+        raise RuntimeError("Primary report generation failed")
+
+    def _lookup_boom(*_args, **_kwargs):
+        raise RuntimeError("Lookup store down")
+
+    monkeypatch.setattr("src.api.report_routes.generate_client_report_data", _primary_boom)
+    monkeypatch.setattr("src.services.report_service._find_apollo_contacts", _lookup_boom)
+    monkeypatch.setattr("src.services.report_service._find_historical_approach_feedback", _lookup_boom)
+
+    resp = client.post(
+        "/api/v1/reports/generate",
+        json={"company_name_or_id": "Resilient Exports"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["header"]["company_name"] == "Resilient Exports"
+    assert data["section_4_contacts"] == []
+
+
+def test_post_generate_report_dsql_failure_falls_back_cleanly(monkeypatch):
+    """Verify report generation succeeds cleanly when Aurora DSQL queries raise."""
+    monkeypatch.setattr("src.api.dsql_client.is_dsql_enabled", lambda: True)
+
+    def _dsql_boom(*_args, **_kwargs):
+        raise RuntimeError("DSQL unavailable")
+
+    monkeypatch.setattr("src.api.dsql_client.execute_dsql_query", _dsql_boom)
+
+    resp = client.post(
+        "/api/v1/reports/generate",
+        json={"company_name_or_id": "1", "lead_id": "1", "source": "hot_leads"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["lead_id"] == "hot-1"
+
+

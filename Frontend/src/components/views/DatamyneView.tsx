@@ -28,7 +28,7 @@ import { triggerCsvDownload } from '@/utils/csv';
 import { getLatestApproachNotesForEntities } from '@/services/approachLogService';
 import { logger } from '@/utils/logger';
 import { TierFilterParams } from '@/types/tierSegmentation';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
 import {
   DatamyneFilterParams,
   DatamyneResponse,
@@ -761,8 +761,8 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
             onRowSelectionChange={onRowSelectionChange}
             onLeadClick={onLeadClick}
             onFindDecisionMakers={onFindDecisionMakers}
-            onLogApproach={currentUser?.role === 'Viewer' ? undefined : onLogApproach}
-            onConvertToActive={currentUser?.role === 'Viewer' ? undefined : onConvertToActive}
+            onLogApproach={isViewerUser(currentUser) ? undefined : onLogApproach}
+            onConvertToActive={isViewerUser(currentUser) ? undefined : onConvertToActive}
             currentPage={displayPage}
             totalPages={displayTotalPages}
             pageSize={query.limit || 25}

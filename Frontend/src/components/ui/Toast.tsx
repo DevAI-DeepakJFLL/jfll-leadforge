@@ -18,6 +18,10 @@ export interface ToastContextType {
 
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
+export const useToastOptional = (): ToastContextType | undefined => {
+  return useContext(ToastContext);
+};
+
 export const useToast = (): ToastContextType => {
   const context = useContext(ToastContext);
   if (!context) {
@@ -112,11 +116,11 @@ const ToastMessage: React.FC<ToastMessageProps> = ({ toast, onDismiss }) => {
       className={`pointer-events-auto flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg shadow-xl border text-xs font-medium animate-in fade-in slide-in-from-top-2 duration-150 transition-all ${
         bgStyles[toast.type]
       }`}
-      role="status"
+      role={toast.type === 'error' ? 'alert' : 'status'}
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-start gap-2 min-w-0">
         {icons[toast.type]}
-        <span className="truncate">{toast.text}</span>
+        <span className="break-words leading-snug">{toast.text}</span>
       </div>
       <button
         type="button"

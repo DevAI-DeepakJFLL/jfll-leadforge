@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -14,13 +15,15 @@ from src.api.logger import logger
 from src.api.session_store import clear_active_session
 
 # Thread lock for thread-safe concurrent in-memory reads and atomic disk operations
-_ACCESS_LOCK = threading.Lock()
+_ACCESS_LOCK = threading.RLock()
 _CACHED_DATA: dict[str, Any] | None = None
 _CACHED_MTIME: float = 0.0
 _CACHED_STORAGE_KEY: str = ""
 _CACHED_ALLOWLIST_MAP: dict[str, dict[str, Any]] = {}
 _CACHED_BLOCKED_IPS: set[str] = set()
 _CACHED_BLOCKED_FINGERPRINTS: set[str] = set()
+_LAST_S3_SYNC_AT: float = 0.0
+_S3_SYNC_TTL_SECONDS: float = 15.0
 
 
 def _rebuild_cache(data: dict[str, Any], storage_path: Path, mtime: float) -> None:
@@ -341,7 +344,15 @@ def _seed_initial_data() -> dict[str, Any]:
 
 def load_access_data() -> dict[str, Any]:
     """Loads access control state from disk or memory cache, or initializes default seed."""
+    global _LAST_S3_SYNC_AT
     storage_path = get_storage_path()
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") and (
+        not storage_path.exists() or (time.monotonic() - _LAST_S3_SYNC_AT) >= _S3_SYNC_TTL_SECONDS
+    ):
+        storage_path.parent.mkdir(parents=True, exist_ok=True)
+        if _restore_from_s3(storage_path):
+            _LAST_S3_SYNC_AT = time.monotonic()
+
     if not storage_path.exists():
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         if not _restore_from_s3(storage_path):
@@ -415,7 +426,9 @@ def load_access_data() -> dict[str, Any]:
             "Access Control: Could not read JSON storage (%s), using initial bootstrap",
             err,
         )
-        return _seed_initial_data()
+        fallback = _seed_initial_data()
+        _rebuild_cache(fallback, storage_path, 0.0)
+        return fallback
 
 
 def save_access_data(data: dict[str, Any]) -> None:
@@ -466,6 +479,9 @@ def get_email_status(email: str) -> str | None:
             return entry.get("status")
 
     if clean_email in ROOT_ADMIN_EMAILS:
+        return "active"
+    env_allowed = {e.strip().lower() for e in getattr(settings, "allowed_emails", []) if e and e.strip()}
+    if clean_email in env_allowed:
         return "active"
     return None
 
@@ -555,6 +571,8 @@ def add_to_allowlist(
 
     if "@" not in clean_email or "." not in clean_email.split("@")[-1]:
         raise ValueError("Invalid email address format")
+    if clean_role not in ROLE_PERMISSIONS:
+        raise ValueError(f"Unsupported role '{clean_role}'. Must be one of: {', '.join(ROLE_PERMISSIONS.keys())}")
 
     with _ACCESS_LOCK:
         data = load_access_data()
@@ -730,11 +748,11 @@ def verify_user_credentials(email: str, password: str | None) -> tuple[bool, str
     # but stored hash in S3/disk was created under legacy JetFreight@2026!
     if password == DEFAULT_INITIAL_PASSWORD and verify_password(LEGACY_INITIAL_PASSWORD, stored_hash, stored_salt):
         new_h, new_s = hash_password(DEFAULT_INITIAL_PASSWORD)
-        entry["password_hash"] = new_h
-        entry["salt"] = new_s
-        entry["is_password_set"] = True
         try:
             with _ACCESS_LOCK:
+                entry["password_hash"] = new_h
+                entry["salt"] = new_s
+                entry["is_password_set"] = True
                 disk_data = load_access_data()
                 for e in disk_data.get("allowlist", []):
                     if e.get("email", "").strip().lower() == clean_email:
@@ -868,6 +886,10 @@ def approve_access_request(
     notes: str | None = None,
 ) -> dict[str, Any]:
     """Approves a pending access request and automatically enrolls the user in the allowlist."""
+    clean_role = role.strip() or "Commercial"
+    if clean_role not in ROLE_PERMISSIONS:
+        raise ValueError(f"Unsupported role '{clean_role}'. Must be one of: {', '.join(ROLE_PERMISSIONS.keys())}")
+
     with _ACCESS_LOCK:
         data = load_access_data()
         requests = data.get("access_requests", [])
@@ -880,31 +902,54 @@ def approve_access_request(
 
         if not target_request:
             raise KeyError(f"Access request '{request_id}' not found.")
+        if target_request.get("status", "pending") != "pending":
+            raise ValueError(f"Access request '{request_id}' is already '{target_request.get('status')}'.")
 
+        now_str = datetime.now(UTC).isoformat()
         target_request["status"] = "approved"
-        target_request["reviewed_at"] = datetime.now(UTC).isoformat()
+        target_request["reviewed_at"] = now_str
         target_request["reviewed_by"] = reviewed_by
         target_request["review_notes"] = notes or "Approved by administrator"
-        save_access_data(data)
 
-    # Auto-enroll in allowlist
-    add_to_allowlist(
-        email=target_request["email"],
-        name=target_request.get("name", ""),
-        role=role,
-        added_by=reviewed_by,
-    )
+        # Auto-enroll in allowlist atomically within the same lock and single save
+        clean_email = target_request["email"].strip().lower()
+        clean_name = (target_request.get("name") or "").strip() or clean_email.split("@")[0].replace(".", " ").title()
+        allowlist = data.setdefault("allowlist", [])
+        existing_entry = next(
+            (e for e in allowlist if e.get("email", "").strip().lower() == clean_email),
+            None,
+        )
+        if existing_entry:
+            existing_entry["name"] = clean_name
+            existing_entry["role"] = clean_role
+            existing_entry["status"] = "active"
+            existing_entry["updated_at"] = now_str
+            existing_entry["updated_by"] = reviewed_by
+        else:
+            allowlist.append({
+                "email": clean_email,
+                "name": clean_name,
+                "role": clean_role,
+                "status": "active",
+                "added_at": now_str,
+                "added_by": reviewed_by,
+                "password_hash": None,
+                "salt": None,
+                "is_password_set": False,
+            })
+
+        save_access_data(data)
 
     logger.info(
         "Access Control: Approved access request %s for %s as %s",
         request_id,
         target_request["email"],
-        role,
+        clean_role,
         extra={
             "event": "ACCESS_REQUEST_APPROVED",
             "request_id": request_id,
             "email": target_request["email"],
-            "role": role,
+            "role": clean_role,
             "reviewer": reviewed_by,
         },
     )
@@ -996,6 +1041,7 @@ def block_device(
         reason=reason,
         user_agent=user_agent,
         actor=actor,
+        device_name=device_name,
     )
 
 
@@ -1015,6 +1061,7 @@ def block_entity(
     reason: str = "Automated bot activity detected",
     user_agent: str | None = None,
     actor: str = "system_auto_bot_guard",
+    device_name: str | None = None,
 ) -> dict[str, Any]:
     """Permanently adds an IP address and/or hardware fingerprint to the blocked list."""
     clean_ip = ip.strip() if ip else ""
@@ -1051,6 +1098,7 @@ def block_entity(
             "id": ban_id,
             "ip": clean_ip,
             "fingerprint": clean_fp,
+            "device_name": (device_name or "").strip(),
             "reason": reason,
             "user_agent": user_agent or "",
             "status": "active",

@@ -32,7 +32,7 @@ from src.api.lead_tracker_seeder import SALES_REP_EMAILS, seed_leads_from_excel
 logger = logging.getLogger(__name__)
 
 S3_LEAD_TRACKER_DB_KEY = "data/lead_tracker.db"
-_DB_LOCK = threading.Lock()
+_DB_LOCK = threading.RLock()
 
 
 def _use_dsql_authoritative(db_path: Path | str | None = None) -> bool:
@@ -805,7 +805,20 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
             conn.close()
 
     res = get_lead_by_id(lead_id, db_path=db_path) or {}
-    _write_lead_to_dsql(res)
+    if db_path is None:
+        _write_lead_to_dsql(res)
+        for h in history_entries or []:
+            _write_activity_to_dsql(
+                act_id=h.get("id") or f"act_{uuid.uuid4().hex[:10]}",
+                lead_id=lead_id,
+                timestamp=h.get("timestamp") or now_iso,
+                author_name=h.get("author_name", created_by),
+                author_email=h.get("author_email", created_by_email),
+                action=h.get("action", "Imported lead"),
+                old_status=h.get("old_status"),
+                new_status=h.get("new_status"),
+                notes=h.get("notes"),
+            )
     return res
 
 
@@ -865,7 +878,7 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
             conn.close()
 
     res = get_lead_by_id(lead_id, db_path=db_path)
-    if res:
+    if res and db_path is None:
         _write_lead_to_dsql(res)
     return res
 
@@ -889,7 +902,7 @@ def delete_lead(lead_id: str, hard_delete: bool = False, db_path: Path | str | N
                         "UPDATE lead_tracker_items SET is_archived = 1, updated_at = ? WHERE id = ?",
                         (datetime.now(UTC).isoformat(), lead_id),
                     )
-                if cur.rowcount > 0:
+                if cur.rowcount > 0 and db_path is None:
                     _delete_lead_from_dsql(lead_id, hard_delete=hard_delete)
                 return cur.rowcount > 0
         finally:
@@ -906,6 +919,9 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
     action = activity_data.get("action") or "Note added"
     notes = activity_data.get("notes")
     next_followup = activity_data.get("next_followup_date")
+    update_lead_notes = activity_data.get("update_lead_notes")
+    if update_lead_notes is None:
+        update_lead_notes = action not in ("Reassignment", "Lead Created / Assigned")
 
     if _use_dsql_authoritative(db_path):
         from src.api.dsql_client import execute_dsql_query
@@ -937,7 +953,7 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
         if next_followup is not None:
             updates.append("next_followup_date = ?")
             params_pg.append(next_followup)
-        if notes:
+        if notes and update_lead_notes:
             updates.append("feedback_notes = ?")
             params_pg.append(notes)
         params_pg.append(lead_id)
@@ -998,7 +1014,7 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
                     updates.append("next_followup_date = ?")
                     params.append(next_followup)
 
-                if notes:
+                if notes and update_lead_notes:
                     updates.append("feedback_notes = ?")
                     params.append(notes)
 
@@ -1021,20 +1037,21 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
         "new_status": new_status,
         "notes": notes,
     }
-    _write_activity_to_dsql(
-        act_id=act_id,
-        lead_id=lead_id,
-        timestamp=timestamp,
-        author_name=author_name,
-        author_email=author_email,
-        action=action,
-        old_status=old_status,
-        new_status=new_status,
-        notes=notes,
-    )
-    parent_lead = get_lead_by_id(lead_id, db_path=db_path)
-    if parent_lead:
-        _write_lead_to_dsql(parent_lead)
+    if db_path is None:
+        _write_activity_to_dsql(
+            act_id=act_id,
+            lead_id=lead_id,
+            timestamp=timestamp,
+            author_name=author_name,
+            author_email=author_email,
+            action=action,
+            old_status=old_status,
+            new_status=new_status,
+            notes=notes,
+        )
+        parent_lead = get_lead_by_id(lead_id, db_path=db_path)
+        if parent_lead:
+            _write_lead_to_dsql(parent_lead)
 
     return act_dict
 
@@ -1161,7 +1178,7 @@ def backup_db_to_s3(db_path: Path | str | None = None) -> bool:
     if not target_path.exists():
         return False
 
-    temp_backup = target_path.with_suffix(".backup.db")
+    temp_backup = target_path.with_name(f".backup_{uuid.uuid4().hex[:10]}.db")
     if temp_backup.exists():
         temp_backup.unlink()
 

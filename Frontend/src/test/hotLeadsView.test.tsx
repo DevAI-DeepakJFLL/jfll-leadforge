@@ -518,5 +518,23 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(drawerHtml).toContain('Activity Timeline');
     expect(drawerHtml).toContain('Log Approach');
     expect(drawerHtml).toContain('Log Sales Activity');
+
+    const unsafeViewerDrawerHtml = renderToString(
+      <HotLeadDetailDrawer
+        isOpen={true}
+        lead={{ ...sampleLead, linkedinProfile: 'javascript:alert(1)' }}
+        onClose={() => {}}
+        onLogApproach={() => {}}
+        currentUser={{
+          email: 'viewer@jfll.com',
+          name: 'Viewer User',
+          role: 'viewer',
+          token: 'test-token',
+        }}
+      />
+    );
+    expect(unsafeViewerDrawerHtml).not.toContain('Edit Contacts');
+    expect(unsafeViewerDrawerHtml).not.toContain('javascript:alert(1)');
+    expect(unsafeViewerDrawerHtml).not.toContain('Log Sales Activity');
   });
 });

@@ -140,10 +140,13 @@ export function useJfllCustomersFilter(initialParams: JfllCustomerFilterParams =
   }, []);
 
   const clearAllFilters = useCallback(() => {
-    setFilters({
+    setFilters((prev) => ({
       tab: 'all',
+      customerStatus: prev.customerStatus,
+      sortBy: prev.sortBy,
+      sortOrder: prev.sortOrder,
       page: 1,
-      limit: 25,
+      limit: prev.limit ?? 25,
       customerGroups: [],
       types: [],
       creditStatuses: [],
@@ -154,7 +157,7 @@ export function useJfllCustomersFilter(initialParams: JfllCustomerFilterParams =
       hasEmail: false,
       hasContactPerson: false,
       q: undefined,
-    });
+    }));
   }, []);
 
   const activeFilterCount = useMemo(() => {

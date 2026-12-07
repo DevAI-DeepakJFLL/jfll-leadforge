@@ -28,6 +28,9 @@ class AudienceCounts(BaseModel):
     subagents: int = Field(default=0)
     overseas: int = Field(default=0)
     with_contacts: int = Field(default=0)
+    active_total: int | None = Field(default=None)
+    inactive_total: int | None = Field(default=None)
+    all_total: int | None = Field(default=None)
 
 
 class PaginatedResponse(BaseModel):

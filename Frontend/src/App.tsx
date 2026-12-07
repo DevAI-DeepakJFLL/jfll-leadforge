@@ -1,5 +1,5 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { RowSelectionState } from '@tanstack/react-table';
 import { AppLayout } from '@/components/layout/AppLayout';
 import { SettingsModal } from '@/components/layout/SettingsModal';
@@ -21,12 +21,13 @@ import {
 import { ToastProvider, useToast, ErrorBoundary } from '@/components/ui';
 import { LoginPage } from '@/components/auth/LoginPage';
 import { SessionSupersededModal } from '@/components/auth/SessionSupersededModal';
-import { UserSession } from '@/types/auth';
+import { UserSession, canAccessJfllCustomers } from '@/types/auth';
 import {
   getStoredSession,
   setStoredSession,
   clearStoredSession,
   checkSessionHeartbeat,
+  hasUserPermission,
   SESSION_SUPERSEDED_EVENT,
   SESSION_REVOKED_EVENT,
   isOfflineSession,
@@ -37,12 +38,10 @@ import { LeadsResponse, Lead, FilterParams } from '@/types/lead';
 import { JfllCustomerDetailDrawer } from '@/components/jfll';
 import { useJfllCustomersFilter } from '@/hooks/useJfllCustomersFilter';
 import {
-  queryJfllCustomers,
   fetchJfllCustomersFromApi,
   exportJfllCustomersCsv,
-  findJfllCustomerById,
 } from '@/services/jfllCustomerService';
-import { JfllCustomer } from '@/types/jfllCustomer';
+import { JfllCustomer, JfllCustomersResponse } from '@/types/jfllCustomer';
 import { DatamyneDetailDrawer } from '@/components/datamyne';
 import { useDatamyneFilter } from '@/hooks/useDatamyneFilter';
 import { useSidebarCollapse } from '@/hooks/useSidebarCollapse';
@@ -73,19 +72,24 @@ import {
   getCachedApproachStatus,
   fetchBulkStatuses,
   syncPendingApproachOutbox,
+  clearApproachLogCaches,
   APPROACH_STATUS_CHANGED_EVENT,
 } from '@/services/approachLogService';
 import { LeadStatusTrackerView, QuickAddLeadModal } from '@/components/tracker';
-import { createTrackedLead } from '@/services/leadTrackerService';
+import { createTrackedLead, clearLeadTrackerCache } from '@/services/leadTrackerService';
 import { LeadTrackerCreatePayload } from '@/types/leadTracker';
 import { GatewayHubId } from '@/types/freightCommodities';
 import { HotLead, HotLeadSegment, HotLeadRegionId } from '@/types/hotLeads';
 
 
-const DEFAULT_TOP_TAB = 'jfll-customers';
+const DEFAULT_ADMIN_TOP_TAB = 'jfll-customers';
+const DEFAULT_SALES_TOP_TAB = 'apollo';
 const STORAGE_TAB_KEY = 'leadforge_active_top_tab';
 
-function getInitialTopTab(): string {
+function getInitialTopTab(user?: UserSession | null): string {
+  const allowJfll = canAccessJfllCustomers(user ?? getStoredSession());
+  const fallbackTab = allowJfll ? DEFAULT_ADMIN_TOP_TAB : DEFAULT_SALES_TOP_TAB;
+
   try {
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
@@ -94,6 +98,7 @@ function getInitialTopTab(): string {
         tabParam &&
         ['jfll-customers', 'apollo', 'companies', 'people', 'datamyne', 'commodity-radar', 'hot-leads', 'report', 'tracker'].includes(tabParam)
       ) {
+        if (tabParam === 'jfll-customers' && !allowJfll) return fallbackTab;
         if (tabParam === 'companies' || tabParam === 'people') return 'apollo';
         return tabParam;
       }
@@ -103,6 +108,7 @@ function getInitialTopTab(): string {
           saved &&
           ['jfll-customers', 'apollo', 'companies', 'people', 'datamyne', 'commodity-radar', 'hot-leads', 'report', 'tracker'].includes(saved)
         ) {
+          if (saved === 'jfll-customers' && !allowJfll) return fallbackTab;
           if (saved === 'companies' || saved === 'people') return 'apollo';
           return saved;
         }
@@ -111,7 +117,7 @@ function getInitialTopTab(): string {
   } catch {
     // Ignore storage errors
   }
-  return DEFAULT_TOP_TAB;
+  return fallbackTab;
 }
 
 function getInitialReportTarget(): { name: string; id?: string; source?: string } | null {
@@ -195,7 +201,8 @@ interface AppContentProps {
 }
 
 const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
-  const [topTab, setTopTab] = useState<string>(getInitialTopTab);
+  const canViewJfllCustomers = canAccessJfllCustomers(currentUser);
+  const [topTab, setTopTab] = useState<string>(() => getInitialTopTab(currentUser));
   const [apolloSubTab, setApolloSubTab] = useState<'companies' | 'people'>(() => {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -207,7 +214,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     }
     return 'companies';
   });
-  const [activeNav, setActiveNav] = useState<string>(() => getInitialActiveNav(getInitialTopTab()));
+  const [activeNav, setActiveNav] = useState<string>(() => getInitialActiveNav(getInitialTopTab(currentUser)));
   const [selectedReportTarget, setSelectedReportTarget] = useState<{
     name: string;
     id?: string;
@@ -218,6 +225,14 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   const [hotLeadsSegment, setHotLeadsSegment] = useState<HotLeadSegment>(() => getInitialHotLeadsParams().segment);
   const [hotLeadsSearch, setHotLeadsSearch] = useState<string>(() => getInitialHotLeadsParams().q);
   const [hotLeadsRegion, setHotLeadsRegion] = useState<HotLeadRegionId>(() => getInitialHotLeadsParams().region);
+
+  const isJfllCategory = canViewJfllCustomers && (topTab === 'jfll-customers' || activeNav === 'jfll-customers');
+  const isDatamyneCategory = topTab === 'datamyne';
+  const isCommodityRadarCategory = topTab === 'commodity-radar' || activeNav === 'commodity-radar';
+  const isHotLeadsCategory = topTab === 'hot-leads' || activeNav === 'hot-leads';
+  const isReportCategory = topTab === 'report' || activeNav === 'report';
+  const isTrackerCategory = topTab === 'tracker' || activeNav === 'tracker';
+  const isApolloCategory = topTab === 'apollo' || topTab === 'companies' || topTab === 'people';
 
   const handleNavigateToReport = (companyName: string, id?: string, source?: string) => {
     setSelectedReportTarget({ name: companyName, id, source });
@@ -247,7 +262,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   const { data: adminStats } = useQuery({
     queryKey: ['admin-stats'],
     queryFn: fetchAdminStats,
-    enabled: !!currentUser,
+    enabled: !!currentUser && hasUserPermission(currentUser, 'admin_portal'),
     refetchInterval: 30000,
   });
 
@@ -300,6 +315,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery<LeadsResponse>({
     queryKey: leadsQueryKey,
     queryFn: fetchLeadsFn,
+    enabled: !!currentUser && isApolloCategory && apolloSubTab === 'people',
     gcTime: isEntityScoped ? 1000 * 60 * 3 : 1000 * 60 * 5, // Prunes inactive company batches from browser memory after 3 mins
     staleTime: 1000 * 60 * 2,
     placeholderData: (prev, prevQuery) => {
@@ -422,16 +438,22 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     setRowSelection({});
   };
 
+  const selectedPeopleMapRef = useRef<Map<string, Lead>>(new Map());
+  useEffect(() => {
+    (data?.items || []).forEach((l) => selectedPeopleMapRef.current.set(l.id, l));
+    items.forEach((l) => selectedPeopleMapRef.current.set(l.id, l));
+  }, [data?.items, items]);
+
   // Indexed unified map of leads in memory for O(1) lookups during batch operations
   const getUnifiedLeadMap = () => {
-    const map = new Map<string, Lead>();
+    const map = new Map<string, Lead>(selectedPeopleMapRef.current);
     (data?.items || []).forEach((l) => map.set(l.id, l));
     filteredLeads.forEach((l) => map.set(l.id, l));
     items.forEach((l) => map.set(l.id, l));
     return map;
   };
 
-  // Functional CSV Export download handler with direct client-side generation & server fallback
+  // Functional CSV Export download handler with direct client-side generation
   const handleExportCsv = async () => {
     try {
       setIsExporting(true);
@@ -456,25 +478,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         }
       }
 
-      // If no specific rows are selected, try server export or export all currently displayed items
-      const res = await fetch('/api/leads/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          leadIds: selectedLeadIds.length > 0 ? selectedLeadIds : undefined,
-          filters: selectedLeadIds.length === 0 ? filters : undefined,
-        }),
-      });
-
-      if (res.ok) {
-        const blob = await res.blob();
-        triggerCsvDownload(blob, 'apollo_leads_export.csv');
-        const exportedCount = effectiveData?.totalEstimate || items.length;
-        showToast(`Exported ${exportedCount} leads to apollo_leads_export.csv`);
-        return;
-      }
-
-      // Fallback: export currently loaded filtered/table leads
+      // Export loaded/filtered People directory leads directly via RFC-4180 CSV generator
       const fallbackLeads = isEntityScoped ? filteredLeads : (data?.items || items);
       if (fallbackLeads.length > 0) {
         const blob = createCsvBlob(
@@ -485,6 +489,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         );
         triggerCsvDownload(blob, 'apollo_leads_export.csv');
         showToast(`Exported ${fallbackLeads.length} leads to apollo_leads_export.csv`);
+      } else {
+        showToast('No leads available to export with current filters.', 'info');
       }
     } catch (err: unknown) {
       showToast(
@@ -519,6 +525,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     setTab: setJfllTab,
     setCustomerStatus: setJfllCustomerStatus,
     setPage: setJfllPage,
+    setLimit: setJfllLimit,
     toggleCustomerGroup: toggleJfllCustomerGroup,
     toggleType: toggleJfllType,
     toggleCreditStatus: toggleJfllCreditStatus,
@@ -541,16 +548,44 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   } = useQuery({
     queryKey: ['jfll-customers', jfllFilters],
     queryFn: () => fetchJfllCustomersFromApi(jfllFilters),
+    enabled: canViewJfllCustomers && isJfllCategory,
     placeholderData: (prev) => prev,
   });
 
-  const jfllQuery = useMemo(() => jfllData || queryJfllCustomers(jfllFilters), [jfllData, jfllFilters]);
+  const emptyJfllResponse = useMemo<JfllCustomersResponse>(
+    () => ({
+      items: [],
+      totalEstimate: 0,
+      totalFormatted: '0',
+      page: jfllFilters.page || 1,
+      limit: jfllFilters.limit || 25,
+      totalPages: 0,
+      audienceCounts: {
+        all: 0,
+        shippers: 0,
+        subagents: 0,
+        overseas: 0,
+        withContacts: 0,
+        activeTotal: 0,
+        inactiveTotal: 0,
+        allTotal: 0,
+      },
+    }),
+    [jfllFilters.page, jfllFilters.limit]
+  );
+
+  const jfllQuery = useMemo(() => jfllData ?? emptyJfllResponse, [jfllData, emptyJfllResponse]);
   const [jfllRowSelection, setJfllRowSelection] = useState<RowSelectionState>({});
   const [selectedJfllCustomer, setSelectedJfllCustomer] = useState<JfllCustomer | null>(null);
   const [isExportingJfll, setIsExportingJfll] = useState(false);
 
-  // JFLL Selection calculations
+  // JFLL Selection calculations + cross-page selection cache
   const jfllItems = jfllQuery.items;
+  const selectedJfllMapRef = useRef<Map<string, JfllCustomer>>(new Map());
+  useEffect(() => {
+    jfllItems.forEach((c) => selectedJfllMapRef.current.set(c.id, c));
+  }, [jfllItems]);
+
   const selectedJfllIds = useMemo(
     () => Object.keys(jfllRowSelection).filter((id) => jfllRowSelection[id]),
     [jfllRowSelection]
@@ -581,19 +616,12 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     try {
       setIsExportingJfll(true);
       const selected = selectedJfllIds
-        .map((id) => jfllItems.find((c) => c.id === id) || findJfllCustomerById(id))
+        .map((id) => jfllItems.find((c) => c.id === id) || selectedJfllMapRef.current.get(id))
         .filter(Boolean) as JfllCustomer[];
       const exportList = selected.length > 0 ? selected : jfllItems;
       const blob = exportJfllCustomersCsv(exportList);
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
       const statusSuffix = jfllFilters.customerStatus || 'all';
-      link.setAttribute('download', `jfll_${statusSuffix}_customers_export.csv`);
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
+      triggerCsvDownload(blob, `jfll_${statusSuffix}_customers_export.csv`);
       showToast(
         `Exported ${exportList.length} JFLL ${
           statusSuffix === 'all' ? 'total' : statusSuffix
@@ -614,7 +642,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     setSearch: setDatamyneSearch,
     setHsCode: setDatamyneHsCode,
     setPage: setDatamynePage,
-    setLimit: _setDatamyneLimit,
+    setLimit: setDatamyneLimit,
     toggleCountry: toggleDatamyneCountry,
     toggleTransportMode: toggleDatamyneTransportMode,
     toggleCategory: toggleDatamyneCategory,
@@ -675,40 +703,62 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     syncPendingApproachOutbox().catch(() => {});
   }, []);
 
+  // Redirect non-admin sessions away from admin-only JFLL Customers section
+  useEffect(() => {
+    if (!canViewJfllCustomers && (topTab === 'jfll-customers' || activeNav === 'jfll-customers')) {
+      setTopTab('apollo');
+      setActiveNav('companies');
+      setSelectedJfllCustomer(null);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage?.getItem(STORAGE_TAB_KEY) === 'jfll-customers') {
+          window.localStorage.setItem(STORAGE_TAB_KEY, 'apollo');
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [canViewJfllCustomers, topTab, activeNav]);
+
   // Trigger bulk statuses when currentUser becomes available or changes (e.g. user logs in)
   useEffect(() => {
     if (currentUser) {
       fetchBulkStatuses('datamyne').catch(() => {});
-      fetchBulkStatuses('jfll_customer').catch(() => {});
+      if (canViewJfllCustomers) {
+        fetchBulkStatuses('jfll_customer').catch(() => {});
+      }
       fetchBulkStatuses('hot_leads').catch(() => {});
     }
-  }, [currentUser]);
+  }, [currentUser, canViewJfllCustomers]);
 
   // Trigger bulk statuses when topTab switches to 'datamyne', 'hot-leads' or 'tracker'
   useEffect(() => {
     if (topTab === 'datamyne' || topTab === 'hot-leads' || topTab === 'tracker') {
       fetchBulkStatuses('datamyne').catch(() => {});
-      fetchBulkStatuses('jfll_customer').catch(() => {});
+      if (canViewJfllCustomers) {
+        fetchBulkStatuses('jfll_customer').catch(() => {});
+      }
       fetchBulkStatuses('hot_leads').catch(() => {});
     }
-  }, [topTab]);
+  }, [topTab, canViewJfllCustomers]);
 
   // Listen for approach status updates to ensure tables re-query with latest data
   useEffect(() => {
     const handleApproachUpdate = () => {
       setDatamyneDatasetVersion((v) => v + 1);
-      refetchJfll();
+      if (canViewJfllCustomers && isJfllCategory) {
+        refetchJfll();
+      }
     };
     window.addEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
     return () => window.removeEventListener(APPROACH_STATUS_CHANGED_EVENT, handleApproachUpdate);
-  }, [refetchJfll]);
+  }, [canViewJfllCustomers, isJfllCategory, refetchJfll]);
 
   const handleOpenDatamyneApproach = useCallback((lead: DatamyneLead) => {
     setApproachModalTarget({
       entityType: 'datamyne',
       entityId: lead.id,
       companyName: lead.company_name,
-      currentStatus: getCachedApproachStatus('datamyne', lead.id),
+      currentStatus: getCachedApproachStatus('datamyne', lead.id, lead.company_name),
     });
   }, []);
 
@@ -725,7 +775,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       entityType: 'jfll_customer',
       entityId: customer.id,
       companyName: customer.fullName,
-      currentStatus: getCachedApproachStatus('jfll_customer', customer.id),
+      currentStatus: getCachedApproachStatus('jfll_customer', customer.id, customer.fullName),
     });
   }, []);
 
@@ -870,7 +920,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     setTab: setApolloDbTab,
     setSearch: setApolloDbSearch,
     setPage: setApolloDbPage,
-    setLimit: _setApolloDbLimit,
+    setLimit: setApolloDbLimit,
     toggleIndustry: toggleApolloDbIndustry,
     toggleCountry: toggleApolloDbCountry,
     toggleEmployeeTier: toggleApolloDbEmployeeTier,
@@ -892,6 +942,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   } = useQuery({
     queryKey: ['apollo-db-leads', apolloDbFilters],
     queryFn: () => fetchApolloLeadsFromApi(apolloDbFilters),
+    enabled: !!currentUser && isApolloCategory && apolloSubTab === 'companies',
     staleTime: 60000,
   });
 
@@ -943,22 +994,20 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     }
   };
 
-  const isJfllCategory = topTab === 'jfll-customers';
-  const isDatamyneCategory = topTab === 'datamyne';
-  const isCommodityRadarCategory = topTab === 'commodity-radar' || activeNav === 'commodity-radar';
-  const isHotLeadsCategory = topTab === 'hot-leads' || activeNav === 'hot-leads';
-  const isReportCategory = topTab === 'report' || activeNav === 'report';
-  const isTrackerCategory = topTab === 'tracker' || activeNav === 'tracker';
-  const isApolloCategory = topTab === 'apollo' || topTab === 'companies' || topTab === 'people';
-
   const apolloActiveFilterCount = useMemo(() => {
     let count = 0;
     if (filters.jobTitles?.length) count += filters.jobTitles.length;
     if (filters.departments?.length) count += filters.departments.length;
+    if (filters.seniority?.length) count += filters.seniority.length;
     if (filters.locations?.length) count += filters.locations.length;
     if (filters.industries?.length) count += filters.industries.length;
     if (filters.companySize?.length) count += filters.companySize.length;
-    if (filters.status) count += 1;
+    if (filters.status?.length) count += filters.status.length;
+    if (filters.company || filters.organizationId) count += 1;
+    if (filters.decisionMakersOnly) count += 1;
+    if (filters.hasEmailOnly) count += 1;
+    if (filters.hasLinkedinOnly) count += 1;
+    if (filters.logisticsOnly === false) count += 1;
     return count;
   }, [filters]);
 
@@ -985,7 +1034,10 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   // Cleanly handles switching between top-level global directory tabs
   const handleAudienceTabChange = (tabId: string) => {
     let normalizedTab = tabId;
-    if (tabId === 'companies') {
+    if (normalizedTab === 'jfll-customers' && !canViewJfllCustomers) {
+      normalizedTab = 'apollo';
+      setApolloSubTab('companies');
+    } else if (tabId === 'companies') {
       normalizedTab = 'apollo';
       setApolloSubTab('companies');
     } else if (tabId === 'people') {
@@ -998,7 +1050,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     try {
       if (typeof window !== 'undefined') {
         if (window.localStorage) {
-          window.localStorage.setItem(STORAGE_TAB_KEY, normalizedTab);
+          const storageValue = normalizedTab === 'apollo' ? apolloSubTab : normalizedTab;
+          window.localStorage.setItem(STORAGE_TAB_KEY, storageValue);
         }
         if (window.history?.replaceState) {
           const url = new URL(window.location.href);
@@ -1057,7 +1110,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       setActiveNav('search');
     }
 
-    // Clean entity-scoped filters and browser query parameters when switching directories or resetting People
+    // Clean entity-scoped filters when switching directories or resetting People
     if (wasEntityScoped) {
       applyFilters(
         (prev) => ({
@@ -1069,8 +1122,6 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         }),
         true
       );
-    } else if (typeof window !== 'undefined' && window.location.search && normalizedTab !== 'people' && normalizedTab !== 'apollo' && normalizedTab !== 'hot-leads' && normalizedTab !== 'commodity-radar') {
-      window.history.replaceState(null, '', window.location.pathname);
     }
   };
 
@@ -1399,6 +1450,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           onDeselectAll={handleDeselectAllApolloDb}
           onExport={handleExportApolloDbCsv}
           isExporting={isExportingApolloDb}
+          currentUser={currentUser}
           onSearchChange={setApolloDbSearch}
           onToggleIndustry={toggleApolloDbIndustry}
           onToggleCountry={toggleApolloDbCountry}
@@ -1501,19 +1553,21 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         />
       </ErrorBoundary>
 
-      {/* Slide-over JFLL Customer Details Drawer */}
-      <ErrorBoundary
-        fallbackTitle="Unable to display JFLL customer profile"
-        onReset={() => setSelectedJfllCustomer(null)}
-      >
-        <JfllCustomerDetailDrawer
-          isOpen={!!selectedJfllCustomer}
-          customer={selectedJfllCustomer}
-          onClose={() => setSelectedJfllCustomer(null)}
-          onLogApproach={handleOpenJfllApproach}
-          onConvertToActive={handleOpenJfllConvert}
-        />
-      </ErrorBoundary>
+      {/* Slide-over JFLL Customer Details Drawer (Admin-only) */}
+      {canViewJfllCustomers && (
+        <ErrorBoundary
+          fallbackTitle="Unable to display JFLL customer profile"
+          onReset={() => setSelectedJfllCustomer(null)}
+        >
+          <JfllCustomerDetailDrawer
+            isOpen={!!selectedJfllCustomer}
+            customer={selectedJfllCustomer}
+            onClose={() => setSelectedJfllCustomer(null)}
+            onLogApproach={handleOpenJfllApproach}
+            onConvertToActive={handleOpenJfllConvert}
+          />
+        </ErrorBoundary>
+      )}
 
       {/* Slide-over DataMyne Lead Details Drawer */}
       <ErrorBoundary
@@ -1573,9 +1627,20 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       <SettingsModal
         isOpen={isSettingsOpen}
         onClose={() => setIsSettingsOpen(false)}
-        pageSize={filters.limit || 25}
+        pageSize={
+          isJfllCategory
+            ? jfllFilters.limit || 25
+            : isDatamyneCategory
+            ? datamyneFilters.limit || 25
+            : isApolloCategory && apolloSubTab === 'companies'
+            ? apolloDbFilters.limit || 25
+            : filters.limit || 25
+        }
         onPageSizeChange={(size) => {
-          applyFilters({ ...filters, limit: size, page: 1 });
+          applyFilters((prev) => ({ ...prev, limit: size, page: 1 }));
+          setJfllLimit(size);
+          setDatamyneLimit(size);
+          setApolloDbLimit(size);
         }}
       />
 
@@ -1606,7 +1671,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           companyName={approachModalTarget.companyName}
           currentStatus={approachModalTarget.currentStatus}
           onSuccess={() => {
-            if (approachModalTarget.entityType === 'jfll_customer') {
+            if (canViewJfllCustomers && approachModalTarget.entityType === 'jfll_customer') {
               refetchJfll();
             }
           }}
@@ -1622,7 +1687,9 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           entityId={convertModalTarget.entityId}
           companyName={convertModalTarget.companyName}
           onSuccess={() => {
-            refetchJfll();
+            if (canViewJfllCustomers) {
+              refetchJfll();
+            }
           }}
         />
       )}
@@ -1631,19 +1698,27 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 };
 
 export const App: React.FC = () => {
+  const queryClient = useQueryClient();
   const [session, setSession] = useState<UserSession | null>(getStoredSession);
   const [isSessionSuperseded, setIsSessionSuperseded] = useState(false);
+
+  const purgeClientCaches = useCallback(() => {
+    clearStoredSession();
+    clearApproachLogCaches(true);
+    clearLeadTrackerCache(true);
+    queryClient.clear();
+  }, [queryClient]);
 
   // Listen for session superseded/revoked events and cross-tab storage changes
   useEffect(() => {
     const handleSuperseded = () => {
-      clearStoredSession();
+      purgeClientCaches();
       setSession(null);
       setIsSessionSuperseded(true);
     };
 
     const handleRevoked = () => {
-      clearStoredSession();
+      purgeClientCaches();
       setSession(null);
     };
 
@@ -1670,34 +1745,47 @@ export const App: React.FC = () => {
       window.removeEventListener(SESSION_REVOKED_EVENT, handleRevoked);
       window.removeEventListener('storage', handleStorageChange);
     };
-  }, []);
+  }, [purgeClientCaches]);
 
-  // Periodic heartbeat every 60 seconds to ensure single-device session integrity
+  // Immediate mount check + periodic heartbeat every 60 seconds for single-device session integrity
   useEffect(() => {
     if (!session?.token || isOfflineSession(session)) return;
+    let cancelled = false;
 
-    const interval = setInterval(async () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return; // Skip background polling when tab is hidden
-      }
+    const runHeartbeat = async () => {
       const res = await checkSessionHeartbeat(session.token);
+      if (cancelled) return;
       if (res.superseded) {
-        clearStoredSession();
+        purgeClientCaches();
         setSession(null);
         setIsSessionSuperseded(true);
       } else if (res.revoked || !res.active) {
-        clearStoredSession();
+        purgeClientCaches();
         setSession(null);
       }
+    };
+
+    void runHeartbeat();
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return; // Skip background polling when tab is hidden
+      }
+      void runHeartbeat();
     }, 60000);
 
-    return () => clearInterval(interval);
-  }, [session]);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [session, purgeClientCaches]);
 
   const handleLoginSuccess = (newSession: UserSession) => {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(STORAGE_TAB_KEY, DEFAULT_TOP_TAB);
+        const defaultTab = canAccessJfllCustomers(newSession)
+          ? DEFAULT_ADMIN_TOP_TAB
+          : DEFAULT_SALES_TOP_TAB;
+        window.localStorage.setItem(STORAGE_TAB_KEY, defaultTab);
       }
     } catch {
       // Ignore
@@ -1708,7 +1796,7 @@ export const App: React.FC = () => {
   };
 
   const handleLogout = () => {
-    clearStoredSession();
+    purgeClientCaches();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.removeItem(STORAGE_TAB_KEY);

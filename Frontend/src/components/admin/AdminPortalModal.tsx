@@ -39,7 +39,7 @@ import {
   blockDevice,
   unblockEntity,
 } from '@/services/adminService';
-import { useToast } from '@/components/ui';
+import { useToast, ConfirmDialog } from '@/components/ui';
 
 export interface AdminPortalModalProps {
   isOpen: boolean;
@@ -90,6 +90,7 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newRole, setNewRole] = useState<FunctionalRole>('Commercial');
   const [addError, setAddError] = useState('');
+  const [pendingRevokeEntry, setPendingRevokeEntry] = useState<{ email: string; name?: string } | null>(null);
 
   // Queries
   const { data: stats } = useQuery({
@@ -99,19 +100,34 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
     refetchInterval: 15000,
   });
 
-  const { data: requests = [], isLoading: isLoadingRequests } = useQuery({
+  const {
+    data: requests = [],
+    isLoading: isLoadingRequests,
+    isError: isRequestsError,
+    refetch: refetchRequests,
+  } = useQuery({
     queryKey: ['admin-requests'],
     queryFn: () => fetchAccessRequests('all'),
     enabled: isOpen,
   });
 
-  const { data: allowlist = [], isLoading: isLoadingAllowlist } = useQuery({
+  const {
+    data: allowlist = [],
+    isLoading: isLoadingAllowlist,
+    isError: isAllowlistError,
+    refetch: refetchAllowlist,
+  } = useQuery({
     queryKey: ['admin-allowlist'],
     queryFn: () => fetchAllowlist('all'),
     enabled: isOpen,
   });
 
-  const { data: blockedDevices = [], isLoading: isLoadingDevices } = useQuery<BlockedEntity[]>({
+  const {
+    data: blockedDevices = [],
+    isLoading: isLoadingDevices,
+    isError: isDevicesError,
+    refetch: refetchDevices,
+  } = useQuery<BlockedEntity[]>({
     queryKey: ['admin-blocked-devices'],
     queryFn: () => fetchBlockedEntities('all'),
     enabled: isOpen,
@@ -432,6 +448,18 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   <Loader2 className="w-6 h-6 animate-spin text-apollo" />
                   <span className="text-xs">Loading access requests...</span>
                 </div>
+              ) : isRequestsError ? (
+                <div className="py-8 text-center bg-rose-50 rounded-xl border border-rose-200 p-6 text-rose-800 text-xs space-y-2">
+                  <AlertCircle className="w-5 h-5 mx-auto text-rose-600" />
+                  <p className="font-semibold">Unable to load access requests.</p>
+                  <button
+                    type="button"
+                    onClick={() => refetchRequests()}
+                    className="px-3 py-1 bg-white border border-rose-300 rounded-md text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
               ) : pendingRequests.length === 0 ? (
                 <div className="py-12 text-center bg-white rounded-xl border border-slate-200 p-6 space-y-2">
                   <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
@@ -564,6 +592,18 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                   <Loader2 className="w-6 h-6 animate-spin text-apollo" />
                   <span className="text-xs">Loading allowlist directory...</span>
                 </div>
+              ) : isAllowlistError ? (
+                <div className="py-8 text-center bg-rose-50 rounded-xl border border-rose-200 p-6 text-rose-800 text-xs space-y-2">
+                  <AlertCircle className="w-5 h-5 mx-auto text-rose-600" />
+                  <p className="font-semibold">Unable to load allowlist directory.</p>
+                  <button
+                    type="button"
+                    onClick={() => refetchAllowlist()}
+                    className="px-3 py-1 bg-white border border-rose-300 rounded-md text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer"
+                  >
+                    Retry
+                  </button>
+                </div>
               ) : filteredAllowlist.length === 0 ? (
                 <div className="py-12 text-center bg-white rounded-xl border border-slate-200 p-6 text-slate-500 text-xs">
                   {allowlistFilter === 'revoked'
@@ -630,7 +670,9 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                                   </span>
                                 ) : entry.status === 'active' ? (
                                   <button
-                                    onClick={() => revokeMutation.mutate(entry.email)}
+                                    onClick={() =>
+                                      setPendingRevokeEntry({ email: entry.email, name: entry.name })
+                                    }
                                     disabled={revokeMutation.isPending}
                                     className="py-1 px-2.5 text-red-600 hover:bg-red-50 rounded-md font-semibold text-[11px] border border-red-200 transition-colors cursor-pointer"
                                   >
@@ -728,6 +770,18 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
                 <div className="py-12 flex flex-col items-center justify-center text-slate-400 gap-2">
                   <Loader2 className="w-6 h-6 animate-spin text-apollo" />
                   <span className="text-xs">Loading blocked device directory...</span>
+                </div>
+              ) : isDevicesError ? (
+                <div className="py-8 text-center bg-rose-50 rounded-xl border border-rose-200 p-6 text-rose-800 text-xs space-y-2">
+                  <AlertCircle className="w-5 h-5 mx-auto text-rose-600" />
+                  <p className="font-semibold">Unable to load blocked devices list.</p>
+                  <button
+                    type="button"
+                    onClick={() => refetchDevices()}
+                    className="px-3 py-1 bg-white border border-rose-300 rounded-md text-rose-700 font-semibold hover:bg-rose-100 cursor-pointer"
+                  >
+                    Retry
+                  </button>
                 </div>
               ) : filteredDevices.length === 0 ? (
                 <div className="py-12 text-center bg-white rounded-xl border border-slate-200 p-6 text-slate-500 text-xs">
@@ -1209,6 +1263,27 @@ export const AdminPortalModal: React.FC<AdminPortalModalProps> = ({
             </div>
           </div>
         )}
+
+        <ConfirmDialog
+          isOpen={!!pendingRevokeEntry}
+          onClose={() => setPendingRevokeEntry(null)}
+          onConfirm={() => {
+            if (pendingRevokeEntry) {
+              revokeMutation.mutate(pendingRevokeEntry.email, {
+                onSettled: () => setPendingRevokeEntry(null),
+              });
+            }
+          }}
+          title="Revoke Enterprise Access"
+          description={
+            pendingRevokeEntry
+              ? `Revoking ${pendingRevokeEntry.name ? `${pendingRevokeEntry.name} (${pendingRevokeEntry.email})` : pendingRevokeEntry.email} will immediately invalidate any active session.`
+              : ''
+          }
+          confirmText="Revoke Access"
+          variant="rose"
+          isLoading={revokeMutation.isPending}
+        />
       </div>
     </div>
   );

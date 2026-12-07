@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Search, X, SlidersHorizontal, PanelLeftClose, PanelLeftOpen, Plus } from 'lucide-react';
-import { UserSession, canAccessLeadTracker } from '@/types/auth';
+import { UserSession, canAccessJfllCustomers, canAccessLeadTracker } from '@/types/auth';
 
 interface TopNavTab {
   id: string;
@@ -25,8 +25,7 @@ export interface TopHeaderProps {
   className?: string;
 }
 
-const TOP_NAV_TABS: TopNavTab[] = [
-  { id: 'jfll-customers', label: 'JFLL Customers', badge: '2.7k' },
+const BASE_TOP_NAV_TABS: TopNavTab[] = [
   { id: 'apollo', label: 'Apollo', badge: '15.5M' },
   { id: 'datamyne', label: 'DataMyne', badge: '37.3k' },
   { id: 'commodity-radar', label: 'Commodity Radar', badge: 'Nov Peak' },
@@ -34,9 +33,15 @@ const TOP_NAV_TABS: TopNavTab[] = [
   { id: 'report', label: 'Client Reports' },
 ];
 
+const JFLL_CUSTOMERS_TAB: TopNavTab = {
+  id: 'jfll-customers',
+  label: 'JFLL Customers',
+  badge: '2.7k',
+};
+
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
-  activeTab = 'jfll-customers',
+  activeTab = 'apollo',
   onTabChange,
   searchQuery = '',
   onSearchChange,
@@ -57,12 +62,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     return canAccessLeadTracker(currentUser);
   }, [currentUser]);
 
+  const isJfllCustomersVisible = useMemo(() => {
+    return canAccessJfllCustomers(currentUser);
+  }, [currentUser]);
+
   const navTabs = useMemo(() => {
+    const tabs: TopNavTab[] = isJfllCustomersVisible
+      ? [JFLL_CUSTOMERS_TAB, ...BASE_TOP_NAV_TABS]
+      : [...BASE_TOP_NAV_TABS];
+
     if (!isTrackerVisible) {
-      return TOP_NAV_TABS;
+      return tabs;
     }
-    const datamyneIdx = TOP_NAV_TABS.findIndex((t) => t.id === 'datamyne');
-    const tabs = [...TOP_NAV_TABS];
+    const datamyneIdx = tabs.findIndex((t) => t.id === 'datamyne');
     const trackerTab: TopNavTab = {
       id: 'tracker',
       label: 'Lead Tracker',
@@ -74,7 +86,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       tabs.push(trackerTab);
     }
     return tabs;
-  }, [isTrackerVisible]);
+  }, [isTrackerVisible, isJfllCustomersVisible]);
 
   const handleClearSearch = () => {
     onSearchChange?.('');

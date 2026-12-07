@@ -5,11 +5,14 @@ then fills background, facility, export market, and contact gaps using
 live Google Search grounding via Google's Gemini API.
 """
 
+import hashlib
 import json
 import logging
 import os
 import re
+import threading
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any
@@ -23,30 +26,46 @@ logger = logging.getLogger("gemini_enricher")
 
 # In-memory TTL cache for web search grounding: normalized_name -> (timestamp, ClientReportData)
 _ENRICHMENT_CACHE: dict[str, tuple[float, ClientReportData]] = {}
+_ENRICHMENT_CACHE_LOCK = threading.Lock()
 CACHE_DEFAULT_TTL_SECONDS = 3600  # 1 hour
 MAX_ENRICHMENT_CACHE_SIZE: int = 250
 GEMINI_TIMEOUT_SECONDS = 10.0
 
 
 def _normalize_company_key(company_name: str) -> str:
-    """Normalize company name to lowercase alphanumeric key for cache matching."""
-    return re.sub(r"[^a-zA-Z0-9]", "", company_name.lower())
+    """Normalize company name to lowercase alphanumeric key (with fallback hash for non-ASCII scripts)."""
+    raw = (company_name or "").strip()
+    translit = (
+        raw.replace("İ", "I")
+        .replace("ı", "i")
+        .replace("Ş", "S")
+        .replace("ş", "s")
+        .replace("Ğ", "G")
+        .replace("ğ", "g")
+    )
+    ascii_norm = unicodedata.normalize("NFKD", translit).encode("ascii", "ignore").decode("ascii")
+    alnum = re.sub(r"[^a-zA-Z0-9]", "", ascii_norm.lower())
+    if alnum:
+        return alnum
+    return hashlib.sha256(raw.lower().encode("utf-8")).hexdigest()[:16] if raw else ""
 
 
 def clear_enrichment_cache() -> None:
     """Clear in-memory enrichment cache."""
-    _ENRICHMENT_CACHE.clear()
+    with _ENRICHMENT_CACHE_LOCK:
+        _ENRICHMENT_CACHE.clear()
 
 
 def get_cached_enrichment(company_name: str) -> ClientReportData | None:
     """Retrieve cached enrichment if within TTL."""
     key = _normalize_company_key(company_name)
-    if key in _ENRICHMENT_CACHE:
-        timestamp, report = _ENRICHMENT_CACHE[key]
-        if time.time() - timestamp < CACHE_DEFAULT_TTL_SECONDS:
-            return report.model_copy(deep=True)
-        # Remove expired entry
-        _ENRICHMENT_CACHE.pop(key, None)
+    with _ENRICHMENT_CACHE_LOCK:
+        if key in _ENRICHMENT_CACHE:
+            timestamp, report = _ENRICHMENT_CACHE[key]
+            if time.time() - timestamp < CACHE_DEFAULT_TTL_SECONDS:
+                return report.model_copy(deep=True)
+            # Remove expired entry
+            _ENRICHMENT_CACHE.pop(key, None)
     return None
 
 
@@ -59,25 +78,26 @@ def set_cached_enrichment(
     key = _normalize_company_key(company_name)
     now = time.time()
 
-    if len(_ENRICHMENT_CACHE) >= MAX_ENRICHMENT_CACHE_SIZE:
-        # Prune any expired entries if cache is at capacity
-        expired_keys = [
-            k for k, (ts, _) in _ENRICHMENT_CACHE.items()
-            if now - ts >= CACHE_DEFAULT_TTL_SECONDS
-        ]
-        for k in expired_keys:
-            _ENRICHMENT_CACHE.pop(k, None)
+    with _ENRICHMENT_CACHE_LOCK:
+        if len(_ENRICHMENT_CACHE) >= MAX_ENRICHMENT_CACHE_SIZE:
+            # Prune any expired entries if cache is at capacity
+            expired_keys = [
+                k for k, (ts, _) in _ENRICHMENT_CACHE.items()
+                if now - ts >= CACHE_DEFAULT_TTL_SECONDS
+            ]
+            for k in expired_keys:
+                _ENRICHMENT_CACHE.pop(k, None)
 
-        # If still at capacity and adding a new key, evict the oldest entry (earliest timestamp)
-        while key not in _ENRICHMENT_CACHE and len(_ENRICHMENT_CACHE) >= MAX_ENRICHMENT_CACHE_SIZE:
-            if not _ENRICHMENT_CACHE:
-                break
-            oldest_key = min(_ENRICHMENT_CACHE, key=lambda k: _ENRICHMENT_CACHE[k][0])
-            _ENRICHMENT_CACHE.pop(oldest_key, None)
+            # If still at capacity and adding a new key, evict the oldest entry (earliest timestamp)
+            while key not in _ENRICHMENT_CACHE and len(_ENRICHMENT_CACHE) >= MAX_ENRICHMENT_CACHE_SIZE:
+                if not _ENRICHMENT_CACHE:
+                    break
+                oldest_key = min(_ENRICHMENT_CACHE, key=lambda k: _ENRICHMENT_CACHE[k][0])
+                _ENRICHMENT_CACHE.pop(oldest_key, None)
 
-    # Store timestamp adjusted for requested TTL
-    stored_timestamp = now - (CACHE_DEFAULT_TTL_SECONDS - ttl_seconds)
-    _ENRICHMENT_CACHE[key] = (stored_timestamp, report.model_copy(deep=True))
+        # Store timestamp adjusted for requested TTL
+        stored_timestamp = now - (CACHE_DEFAULT_TTL_SECONDS - ttl_seconds)
+        _ENRICHMENT_CACHE[key] = (stored_timestamp, report.model_copy(deep=True))
 
 
 def get_gemini_config() -> dict[str, Any]:
@@ -197,11 +217,18 @@ def enrich_report_with_gemini_search(
     # 1. Check TTL cache
     cached = get_cached_enrichment(company_query)
     if cached is not None:
-        merged = cached.model_copy(deep=True)
-        # Always preserve caller's in-progress sales feedback & custom header parameters
-        merged.section_5_feedback = draft.section_5_feedback.model_copy(deep=True)
-        merged.header.prepared_for = draft.header.prepared_for
-        merged.header.prepared_by = draft.header.prepared_by
+        merged = draft.model_copy(deep=True)
+        # Merge only enriched text sections and subtitle, preserving caller's lead_id, metrics, contacts, date, and feedback
+        merged.header.web_grounded = cached.header.web_grounded
+        if cached.header.subtitle:
+            merged.header.subtitle = cached.header.subtitle
+        if cached.section_1_background is not None:
+            merged.section_1_background = cached.section_1_background.model_copy(deep=True)
+        if cached.section_3_jfll_fit is not None:
+            merged.section_3_jfll_fit = cached.section_3_jfll_fit.model_copy(deep=True)
+        has_manual_contacts = any(getattr(c, "is_manually_edited", False) for c in (draft.section_4_contacts or []))
+        if not has_manual_contacts and cached.section_4_contacts:
+            merged.section_4_contacts = [c.model_copy(deep=True) for c in cached.section_4_contacts]
         return merged
 
     # 2. Check configuration
@@ -250,22 +277,24 @@ def enrich_report_with_gemini_search(
             enriched.header.subtitle = str(parsed_json["subtitle"])[:300]
 
         # Background section
-        if parsed_json.get("what_they_do"):
-            enriched.section_1_background.what_they_do = str(parsed_json["what_they_do"])[:2000]
-        if parsed_json.get("address"):
-            enriched.section_1_background.address = str(parsed_json["address"])[:1000]
-        if parsed_json.get("hq_facilities"):
-            enriched.section_1_background.hq_facilities = str(parsed_json["hq_facilities"])[:1000]
-        if parsed_json.get("export_markets"):
-            enriched.section_1_background.export_markets = str(parsed_json["export_markets"])[:1000]
-        if parsed_json.get("scale_credibility"):
-            enriched.section_1_background.scale_credibility = str(parsed_json["scale_credibility"])[:1000]
+        if enriched.section_1_background is not None:
+            if parsed_json.get("what_they_do"):
+                enriched.section_1_background.what_they_do = str(parsed_json["what_they_do"])[:2000]
+            if parsed_json.get("address"):
+                enriched.section_1_background.address = str(parsed_json["address"])[:1000]
+            if parsed_json.get("hq_facilities"):
+                enriched.section_1_background.hq_facilities = str(parsed_json["hq_facilities"])[:1000]
+            if parsed_json.get("export_markets"):
+                enriched.section_1_background.export_markets = str(parsed_json["export_markets"])[:1000]
+            if parsed_json.get("scale_credibility"):
+                enriched.section_1_background.scale_credibility = str(parsed_json["scale_credibility"])[:1000]
 
         # Pitch & JFLL fit
-        if parsed_json.get("cargo_strength"):
-            enriched.section_3_jfll_fit.cargo_strength = str(parsed_json["cargo_strength"])[:2000]
-        if parsed_json.get("pitch_angle"):
-            enriched.section_3_jfll_fit.pitch_angle = str(parsed_json["pitch_angle"])[:2000]
+        if enriched.section_3_jfll_fit is not None:
+            if parsed_json.get("cargo_strength"):
+                enriched.section_3_jfll_fit.cargo_strength = str(parsed_json["cargo_strength"])[:2000]
+            if parsed_json.get("pitch_angle"):
+                enriched.section_3_jfll_fit.pitch_angle = str(parsed_json["pitch_angle"])[:2000]
 
         # Contacts enrichment (replace generic fallback placeholders with discovered decision makers)
         raw_contacts = parsed_json.get("contacts", [])

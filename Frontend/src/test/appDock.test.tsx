@@ -69,4 +69,23 @@ describe('AppDock Navigation & User Logout Details Suite', () => {
     // Mobile label span should render "Reports"
     expect(mobileNavSection).toContain('>Reports</span>');
   });
+
+  it('hides JFLL Customers navigation item for non-admin commercial users and unauthenticated users', () => {
+    const commercialHtml = renderToString(
+      <AppDock
+        activeNav="search"
+        currentUser={{
+          name: 'Snehal Birje',
+          email: 'snehal.birje@jfll.com',
+          role: 'Commercial',
+          token: 'jwt-snehal',
+        }}
+      />
+    );
+    expect(commercialHtml).not.toContain('JFLL Customers');
+    expect(commercialHtml).toContain('Leads Explorer (Apollo)');
+
+    const anonHtml = renderToString(<AppDock activeNav="search" currentUser={null} />);
+    expect(anonHtml).not.toContain('JFLL Customers');
+  });
 });

@@ -221,6 +221,19 @@ export function resetTrackerLocalCache(): void {
   persistCache();
 }
 
+export function clearLeadTrackerCache(purgeStorage: boolean = true): void {
+  leadTrackerCache.clear();
+  _trackedByCompany.clear();
+  _trackedByEntityId.clear();
+  _cacheInitialized = false;
+  if (purgeStorage && typeof window !== 'undefined') {
+    try {
+      window.localStorage?.removeItem(TRACKER_CACHE_STORAGE_KEY);
+      window.localStorage?.removeItem(LEGACY_TRACKER_CACHE_STORAGE_KEY);
+    } catch {}
+  }
+}
+
 /**
  * Test helper to populate the local tracker cache for isolated testing.
  */
@@ -560,9 +573,9 @@ export async function fetchTrackedLeads(
     // Refresh in-memory cache with fresh items
     const noFilters =
       !filters ||
-      (!filters.branch &&
-        !filters.assigned_to &&
-        !filters.status &&
+      ((!filters.branch || filters.branch === 'all') &&
+        (!filters.assigned_to || filters.assigned_to === 'all') &&
+        (!filters.status || filters.status === 'all') &&
         !filters.search &&
         !filters.overdue_only);
 
@@ -854,6 +867,7 @@ export async function updateTrackedLead(
 
     if (response.ok) {
       const updated: LeadTrackerItem = await response.json();
+      _deindexItem(leadTrackerCache.get(updated.id));
       leadTrackerCache.set(updated.id, updated);
       _indexItem(updated);
       persistCache();
@@ -948,6 +962,7 @@ export async function updateTrackedLead(
     updated_at: nowIso,
   };
 
+  _deindexItem(existing);
   leadTrackerCache.set(id, mergedItem);
   _indexItem(mergedItem);
   persistCache();
@@ -973,6 +988,7 @@ export async function logTrackerActivity(
 
     if (response.ok) {
       const updated: LeadTrackerItem = await response.json();
+      _deindexItem(leadTrackerCache.get(updated.id));
       leadTrackerCache.set(updated.id, updated);
       _indexItem(updated);
       persistCache();

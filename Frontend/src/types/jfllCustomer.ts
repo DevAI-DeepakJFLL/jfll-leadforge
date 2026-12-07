@@ -101,3 +101,19 @@ export const JFLL_REVENUE_RANGES: JfllRevenueRange[] = [
   { id: '1l_5l', label: '₹1L - ₹5L', sublabel: 'Growth (₹100k - ₹500k)', min: 100000, max: 500000 },
   { id: 'under_1l', label: 'Under ₹1 Lakh', sublabel: 'Starter (< ₹100k)', max: 100000 },
 ];
+
+export interface JfllCustomerFacetsResponse {
+  activeTotal: number;
+  inactiveTotal: number;
+  allTotal: number;
+  customerGroups: { label: string; count: number }[];
+  types: { label: string; count: number }[];
+  creditStatuses: { label: string; value: string; count: number }[];
+  salesPersons: { label: string; count: number }[];
+  revenueRanges: { id: string; label: string; sublabel?: string; count: number }[];
+  contactReadiness: {
+    hasContactPerson: number;
+    hasPhone: number;
+    hasEmail: number;
+  };
+}

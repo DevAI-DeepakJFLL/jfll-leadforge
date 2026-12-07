@@ -53,7 +53,7 @@ def run_apollo_etl(source_tsv_path: str | Path | None = None, output_parquet_pat
 
     if source_tsv_path and Path(source_tsv_path).exists():
         print(f"Ingesting and processing raw Apollo export from: {source_tsv_path}")
-        industries_in_clause = ", ".join(f"'{ind}'" for ind in FREIGHT_ACTIVE_INDUSTRIES)
+        industries_in_clause = ", ".join(f"'{ind.lower()}'" for ind in FREIGHT_ACTIVE_INDUSTRIES)
         
         conversion_sql = f"""
         COPY (
@@ -61,7 +61,7 @@ def run_apollo_etl(source_tsv_path: str | Path | None = None, output_parquet_pat
                 SELECT 
                     trim(organization_id) AS organization_id,
                     trim(organization_name) AS organization_name,
-                    lower(regexp_replace(regexp_replace(trim(organization_domain), '^https?://(www\\.)?', ''), '/.*$', '')) AS domain,
+                    lower(regexp_replace(regexp_replace(trim(organization_domain), '^(https?://)?(www\\.)?', ''), '/.*$', '')) AS domain,
                     trim(organization_website_url) AS website_url,
                     trim(organization_phone) AS phone,
                     TRY_CAST(organization_num_current_employees AS INTEGER) AS employee_count,
@@ -103,7 +103,7 @@ def run_apollo_etl(source_tsv_path: str | Path | None = None, output_parquet_pat
                   AND organization_domain IS NOT NULL AND trim(organization_domain) != ''
                   AND organization_phone IS NOT NULL AND trim(organization_phone) != ''
                   AND trim(organization_phone) NOT IN ('0', 'None', 'null', 'n/a', 'unknown')
-                  AND trim(replace(replace(replace(organization_industries, chr(91)||chr(39), ''), chr(39)||chr(93), ''), chr(39), '')) IN ({industries_in_clause})
+                  AND lower(trim(replace(replace(replace(organization_industries, chr(91)||chr(39), ''), chr(39)||chr(93), ''), chr(39), ''))) IN ({industries_in_clause})
             ),
             deduplicated AS (
                 SELECT 
@@ -119,6 +119,7 @@ def run_apollo_etl(source_tsv_path: str | Path | None = None, output_parquet_pat
                                  organization_id
                     ) as rn
                 FROM raw_extracted
+                WHERE domain IS NOT NULL AND domain != ''
             )
             SELECT 
                 organization_id, organization_name, domain, website_url, phone,

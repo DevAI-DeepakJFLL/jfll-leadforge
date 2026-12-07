@@ -1,10 +1,8 @@
-import { JFLL_CUSTOMERS_DATA } from '@/data/jfllCustomersData';
-import { JFLL_INACTIVE_CUSTOMERS_DATA } from '@/data/jfllInactiveCustomersData';
-import { JFLL_ALL_CUSTOMERS_DATA } from '@/data/jfllAllCustomersData';
 import {
   JfllCustomer,
   JfllCustomerFilterParams,
   JfllCustomersResponse,
+  JfllCustomerFacetsResponse,
   JfllAudienceCounts,
   JFLL_REVENUE_RANGES,
 } from '@/types/jfllCustomer';
@@ -16,6 +14,33 @@ import { getAuthHeaders } from '@/services/authService';
 import { getCachedApproachStatus, getCachedApproachLatestNote } from '@/services/approachLogService';
 
 export { isValidPhoneNumber };
+
+const isProdEnv = (): boolean =>
+  typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
+
+class JfllApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+    this.name = 'JfllApiError';
+  }
+}
+
+let _activeData: JfllCustomer[] = [];
+let _inactiveData: JfllCustomer[] = [];
+let _allData: JfllCustomer[] = [];
+
+/**
+ * Registers local fallback datasets outside production bundles (used by offline dev/Vitest tests).
+ */
+export function registerJfllOfflineDatasets(
+  active: JfllCustomer[],
+  inactive: JfllCustomer[],
+  all: JfllCustomer[]
+): void {
+  _activeData = active;
+  _inactiveData = inactive;
+  _allData = all;
+}
 
 interface ApiLeadRecord {
   id?: string;
@@ -63,16 +88,18 @@ export async function fetchJfllCustomersFromApi(
     limit = 25,
   } = params;
 
-  // Inactive customers and combined all customers are loaded from the enriched datasets directly
-  if (customerStatus === 'inactive' || customerStatus === 'all') {
-    return queryJfllCustomers(params);
-  }
+  const apiStatus =
+    customerStatus === 'inactive'
+      ? 'Not Active'
+      : customerStatus === 'all'
+      ? 'All'
+      : 'Active';
 
   const startTime = performance.now();
   const urlParams = new URLSearchParams();
   urlParams.set('page', String(page));
   urlParams.set('page_size', String(limit));
-  urlParams.set('status', 'Active');
+  urlParams.set('status', apiStatus);
 
   if (q && q.trim()) urlParams.set('search', q.trim());
   if (tab && tab !== 'all') urlParams.set('tab', tab);
@@ -105,7 +132,7 @@ export async function fetchJfllCustomersFromApi(
     logger.apiCall('GET', '/api/v1/leads', durationMs, res.status, { page, limit, tab });
 
     if (!res.ok) {
-      throw new Error(`API returned HTTP ${res.status}: ${res.statusText}`);
+      throw new JfllApiError(`API returned HTTP ${res.status}: ${res.statusText}`, res.status);
     }
 
     const payload = await res.json();
@@ -143,21 +170,110 @@ export async function fetchJfllCustomersFromApi(
       totalFormatted: totalEstimate.toLocaleString('en-US'),
       page: payload.page ?? page,
       limit: payload.page_size ?? limit,
-      totalPages: payload.total_pages ?? Math.max(1, Math.ceil(totalEstimate / limit)),
+      totalPages: payload.total_pages ?? (totalEstimate > 0 ? Math.ceil(totalEstimate / limit) : 0),
       audienceCounts: {
-        all: audience.all ?? JFLL_CUSTOMERS_DATA.length,
-        shippers: audience.shippers ?? 232,
-        subagents: audience.subagents ?? 329,
-        overseas: audience.overseas ?? 25,
-        withContacts: audience.with_contacts ?? JFLL_CUSTOMERS_DATA.length,
-        activeTotal: JFLL_CUSTOMERS_DATA.length,
-        inactiveTotal: JFLL_INACTIVE_CUSTOMERS_DATA.length,
-        allTotal: JFLL_ALL_CUSTOMERS_DATA.length,
+        all: audience.all ?? totalEstimate,
+        shippers: audience.shippers ?? 0,
+        subagents: audience.subagents ?? 0,
+        overseas: audience.overseas ?? 0,
+        withContacts: audience.with_contacts ?? totalEstimate,
+        activeTotal: audience.active_total ?? _activeData.length,
+        inactiveTotal: audience.inactive_total ?? _inactiveData.length,
+        allTotal: audience.all_total ?? _allData.length,
       },
     };
   } catch (err) {
+    if (isProdEnv() || (err instanceof JfllApiError && (err.status === 401 || err.status === 403))) {
+      throw err;
+    }
     logger.warn('API', 'Backend query failed, activating offline dataset fallback', { error: String(err) });
     return queryJfllCustomers(params);
+  }
+}
+
+/**
+ * Fetches server-computed JFLL customer sidebar facet counts from DuckDB (admin only).
+ */
+export async function fetchJfllCustomerFacets(
+  status: 'active' | 'inactive' | 'all' = 'active'
+): Promise<JfllCustomerFacetsResponse> {
+  const apiStatus =
+    status === 'inactive' ? 'Not Active' : status === 'all' ? 'All' : 'Active';
+  const endpoint = `${API_BASE_URL}/api/v1/leads/facets?status=${encodeURIComponent(apiStatus)}`;
+  const authHeader = getAuthHeaders({ json: false });
+
+  try {
+    const res = await fetch(endpoint, {
+      headers: {
+        Accept: 'application/json',
+        ...authHeader,
+      },
+    });
+    if (!res.ok) {
+      throw new JfllApiError(`Failed to fetch JFLL facets: HTTP ${res.status}`, res.status);
+    }
+    const raw = await res.json();
+    const order = ['approved', 'moderate_risk', 'high_risk', 'blocked', 'no_credit'];
+    const creditStatuses = Array.isArray(raw.credit_statuses)
+      ? raw.credit_statuses
+          .map((item: { label: string; count: number }) => ({
+            label: String(item.label)
+              .split('_')
+              .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+              .join(' '),
+            value: String(item.label),
+            count: Number(item.count) || 0,
+          }))
+          .sort((a: { value: string; count: number }, b: { value: string; count: number }) => {
+            const idxA = order.indexOf(a.value);
+            const idxB = order.indexOf(b.value);
+            if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+            return b.count - a.count;
+          })
+      : [];
+
+    const revenueRanges = Array.isArray(raw.revenue_ranges)
+      ? raw.revenue_ranges.map((r: { id: string; label: string; count: number }) => {
+          const def = JFLL_REVENUE_RANGES.find((d) => d.id === r.id);
+          return {
+            id: r.id,
+            label: def?.label ?? r.label,
+            sublabel: def?.sublabel,
+            count: Number(r.count) || 0,
+          };
+        })
+      : [];
+
+    return {
+      activeTotal: Number(raw.active_total) || 0,
+      inactiveTotal: Number(raw.inactive_total) || 0,
+      allTotal: Number(raw.all_total) || 0,
+      customerGroups: raw.customer_groups || [],
+      types: raw.types || [],
+      creditStatuses,
+      salesPersons: raw.sales_persons || [],
+      revenueRanges,
+      contactReadiness: {
+        hasContactPerson: Number(raw.contact_readiness?.with_contact_person) || 0,
+        hasPhone: Number(raw.contact_readiness?.with_phone) || 0,
+        hasEmail: Number(raw.contact_readiness?.with_email) || 0,
+      },
+    };
+  } catch (err) {
+    if (isProdEnv() || (err instanceof JfllApiError && (err.status === 401 || err.status === 403))) {
+      throw err;
+    }
+    return {
+      activeTotal: _activeData.length,
+      inactiveTotal: _inactiveData.length,
+      allTotal: _allData.length,
+      customerGroups: getCustomerGroupFacetCounts(status),
+      types: getLegalTypeFacetCounts(status),
+      creditStatuses: getCreditStatusFacetCounts(status),
+      salesPersons: getSalesPersonFacetCounts(status),
+      revenueRanges: getRevenueRangeFacetCounts(status),
+      contactReadiness: getContactReadinessFacetCounts(status),
+    };
   }
 }
 
@@ -190,10 +306,10 @@ export function queryJfllCustomers(params: JfllCustomerFilterParams = {}): JfllC
   const isAll = customerStatus === 'all';
   const isInactive = customerStatus === 'inactive';
   const baseData = isAll
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : isInactive
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
 
   // Pre-compile filter lookup sets for single-pass O(N) evaluation without intermediate array allocations
   const searchTerm = q?.trim().toLowerCase() || null;
@@ -324,7 +440,7 @@ export function queryJfllCustomers(params: JfllCustomerFilterParams = {}): JfllC
     }
   }
 
-  const totalAllCount = JFLL_ALL_CUSTOMERS_DATA.length;
+  const totalAllCount = _allData.length;
   const audienceCounts: JfllAudienceCounts = isAll
     ? {
         all: baseFiltered.length,
@@ -334,8 +450,8 @@ export function queryJfllCustomers(params: JfllCustomerFilterParams = {}): JfllC
         withContacts: withContactsCount,
         datamyneLeads: datamyneLeadsCount,
         archive: archiveCount,
-        activeTotal: JFLL_CUSTOMERS_DATA.length,
-        inactiveTotal: JFLL_INACTIVE_CUSTOMERS_DATA.length,
+        activeTotal: _activeData.length,
+        inactiveTotal: _inactiveData.length,
         allTotal: totalAllCount,
       }
     : isInactive
@@ -347,7 +463,7 @@ export function queryJfllCustomers(params: JfllCustomerFilterParams = {}): JfllC
         withContacts: withContactsCount,
         datamyneLeads: datamyneLeadsCount,
         archive: archiveCount,
-        activeTotal: JFLL_CUSTOMERS_DATA.length,
+        activeTotal: _activeData.length,
         inactiveTotal: baseFiltered.length,
         allTotal: totalAllCount,
       }
@@ -360,7 +476,7 @@ export function queryJfllCustomers(params: JfllCustomerFilterParams = {}): JfllC
         datamyneLeads: 0,
         archive: 0,
         activeTotal: baseFiltered.length,
-        inactiveTotal: JFLL_INACTIVE_CUSTOMERS_DATA.length,
+        inactiveTotal: _inactiveData.length,
         allTotal: totalAllCount,
       };
 
@@ -520,10 +636,10 @@ export function exportJfllCustomerSummaryReportCsv(
  */
 export function getCustomerGroupFacetCounts(status: 'active' | 'inactive' | 'all' = 'active'): { label: string; count: number }[] {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
   const counts: Record<string, number> = {};
   for (const c of data) {
     if (c.customerGroup) {
@@ -540,10 +656,10 @@ export function getCustomerGroupFacetCounts(status: 'active' | 'inactive' | 'all
  */
 export function getLegalTypeFacetCounts(status: 'active' | 'inactive' | 'all' = 'active'): { label: string; count: number }[] {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
   const counts: Record<string, number> = {};
   for (const c of data) {
     if (c.type) {
@@ -564,10 +680,10 @@ export function getContactReadinessFacetCounts(status: 'active' | 'inactive' | '
   hasEmail: number;
 } {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
   let hasContactPerson = 0;
   let hasPhone = 0;
   let hasEmail = 0;
@@ -588,10 +704,10 @@ export function getCreditStatusFacetCounts(status: 'active' | 'inactive' | 'all'
   count: number;
 }[] {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
   const counts: Record<string, number> = {};
   for (const c of data) {
     if (c.creditStatus) {
@@ -621,10 +737,10 @@ export function getCreditStatusFacetCounts(status: 'active' | 'inactive' | 'all'
  */
 export function getSalesPersonFacetCounts(status: 'active' | 'inactive' | 'all' = 'active'): { label: string; count: number }[] {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
   const counts: Record<string, number> = {};
   for (const c of data) {
     if (c.salesPerson && c.salesPerson.trim().length > 0) {
@@ -646,10 +762,10 @@ export function getRevenueRangeFacetCounts(status: 'active' | 'inactive' | 'all'
   count: number;
 }[] {
   const data = status === 'all'
-    ? JFLL_ALL_CUSTOMERS_DATA
+    ? _allData
     : status === 'inactive'
-    ? JFLL_INACTIVE_CUSTOMERS_DATA
-    : JFLL_CUSTOMERS_DATA;
+    ? _inactiveData
+    : _activeData;
 
   return JFLL_REVENUE_RANGES.map((range) => {
     const count = data.filter((c) => {
@@ -699,9 +815,9 @@ export function formatIndianCurrency(num: number | null | undefined): string {
  */
 export function findJfllCustomerById(id: string): JfllCustomer | undefined {
   return (
-    JFLL_CUSTOMERS_DATA.find((c) => c.id === id) ||
-    JFLL_INACTIVE_CUSTOMERS_DATA.find((c) => c.id === id) ||
-    JFLL_ALL_CUSTOMERS_DATA.find((c) => c.id === id)
+    _activeData.find((c) => c.id === id) ||
+    _inactiveData.find((c) => c.id === id) ||
+    _allData.find((c) => c.id === id)
   );
 }
 

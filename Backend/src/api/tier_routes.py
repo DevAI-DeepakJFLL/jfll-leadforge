@@ -8,11 +8,31 @@ from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
+from src.api.access_control import ROOT_ADMIN_EMAILS, Permission, has_permission
 from src.api.config import settings
-from src.api.database import get_cached_parquet_path, get_db_connection
+from src.api.database import get_cached_parquet_path, get_data_source, get_db_connection
 from src.api.helpers import require_auth
 from src.api.logger import logger
 from src.services.tier_scoring_engine import evaluate_capacity_threshold
+
+
+def _authorize_tier_read(authorization: str | None, x_device_fingerprint: str | None) -> dict[str, Any]:
+    user = require_auth(authorization, "tiered leads", x_device_fingerprint=x_device_fingerprint)
+    user_email = (user.get("sub") or "").strip().lower()
+    user_role = (user.get("role") or "").strip()
+    if authorization and user_email not in ROOT_ADMIN_EMAILS and not has_permission(user_role, Permission.VIEW_LEADS):
+        raise HTTPException(
+            status_code=403,
+            detail="PERMISSION_DENIED: view_leads requires authorized role privileges.",
+        )
+    return user
+
+
+def _resolve_tier_parquet_source(con: Any, dataset: str) -> str:
+    try:
+        return str(get_cached_parquet_path(dataset))
+    except FileNotFoundError:
+        return get_data_source(con, dataset)
 
 tier_router = APIRouter(prefix="/api/v1/tiers", tags=["Tier Segmentation"])
 
@@ -70,25 +90,26 @@ def _fold_turkish_text(val: str) -> str:
     return val.translate(_TURKISH_FOLD_TRANS).replace("\u0307", "").lower()
 
 
-def _get_available_columns(con: Any, parquet_path: Any) -> set[str]:
-    """Return lowercase column names present in a Parquet file, or empty set on failure."""
+def _get_available_columns(con: Any, parquet_path: Any) -> set[str] | None:
+    """Return lowercase column names present in a Parquet file, or None on inspection failure."""
     try:
         rows = con.execute(f"DESCRIBE SELECT * FROM '{parquet_path}'").fetchall()
-        return {str(r[0]).lower() for r in rows if r and r[0]}
+        cols = {str(r[0]).lower() for r in rows if r and r[0]}
+        return cols if cols else None
     except Exception as exc:
         logger.debug("Failed to inspect parquet columns for '%s': %s", parquet_path, exc)
-        return set()
+        return None
 
 
 def _optional_col_expr(
-    available_cols: set[str],
+    available_cols: set[str] | None,
     col: str,
     expr: str | None = None,
     alias: str | None = None,
 ) -> str:
-    """Project an optional DataMyne column when present, or NULL alias on older schemas."""
+    """Project an optional DataMyne column when present, or NULL alias on older/unknown schemas."""
     target_alias = alias or col
-    if not available_cols or col.lower() in available_cols:
+    if available_cols is not None and col.lower() in available_cols:
         return f"{expr} as {target_alias}" if expr else f"d.{col}"
     return f"NULL as {target_alias}"
 
@@ -169,9 +190,9 @@ def _build_tier_filter_conditions(
             "lower(d.top_hs_codes) LIKE ?",
             "lower(d.address) LIKE ?",
         ]
-        if not available_cols or "website" in available_cols:
+        if available_cols is not None and "website" in available_cols:
             search_clauses.append("d.website ILIKE ?")
-        if not available_cols or "linked_partners" in available_cols:
+        if available_cols is not None and "linked_partners" in available_cols:
             search_clauses.append("d.linked_partners ILIKE ?")
         conditions.append(f"({' OR '.join(search_clauses)})")
         params.extend([pat] * len(search_clauses))
@@ -212,7 +233,7 @@ def _build_tier_filter_conditions(
         placeholders = ", ".join(["?"] * len(flat_countries))
         country_expr = (
             "lower(COALESCE(d.country, 'India'))"
-            if (not available_cols or "country" in available_cols)
+            if (available_cols is not None and "country" in available_cols)
             else "'india'"
         )
         conditions.append(f"{country_expr} IN ({placeholders})")
@@ -225,12 +246,12 @@ def _build_tier_filter_conditions(
         conditions.append(f"d.transport_mode IN ({placeholders})")
         params.extend(flat_modes)
 
-    # Roles
-    flat_roles = _flatten_csv_filters(roles, role)
+    # Roles (case-insensitive)
+    flat_roles = [r.lower() for r in _flatten_csv_filters(roles, role)]
     if flat_roles:
-        has_exp = "Exporter" in flat_roles
-        has_imp = "Importer" in flat_roles
-        has_both = any(x in flat_roles for x in ("Both", "Both (Exporter & Importer)"))
+        has_exp = "exporter" in flat_roles
+        has_imp = "importer" in flat_roles
+        has_both = any(x in flat_roles for x in ("both", "both (exporter & importer)"))
         role_clauses = []
         if has_both:
             role_clauses.append("d.role IN ('Both', 'Both (Exporter & Importer)')")
@@ -242,18 +263,20 @@ def _build_tier_filter_conditions(
             role_clauses.append("d.role = 'Importer'")
         if role_clauses:
             conditions.append(f"({' OR '.join(role_clauses)})")
+        else:
+            conditions.append("1 = 0")
 
-    # Trade Lanes
+    # Trade Lanes (case-insensitive)
     flat_lanes = _flatten_csv_filters(trade_lanes)
     if flat_lanes:
         lane_clauses = []
         for lane in flat_lanes:
-            lane_clauses.append("d.trade_lanes LIKE ?")
+            lane_clauses.append("d.trade_lanes ILIKE ?")
             params.append(f"%{lane}%")
         conditions.append(f"({' OR '.join(lane_clauses)})")
 
-    # Contact Status
-    flat_contacts = _flatten_csv_filters(contact_status)
+    # Contact Status (case-insensitive)
+    flat_contacts = [c.lower() for c in _flatten_csv_filters(contact_status)]
     if flat_contacts:
         contact_clauses = []
         if "both" in flat_contacts:
@@ -266,6 +289,8 @@ def _build_tier_filter_conditions(
             contact_clauses.append("((d.phone IS NULL OR d.phone = '') AND (d.email IS NULL OR d.email = ''))")
         if contact_clauses:
             conditions.append(f"({' OR '.join(contact_clauses)})")
+        else:
+            conditions.append("1 = 0")
 
     # Volume & Value Thresholds
     if min_shipments is not None and min_shipments > 0:
@@ -313,13 +338,14 @@ def get_tier_counts(
     has_directors: bool | None = Query(default=None),
     dataset: str | None = Query(default=None),
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ) -> dict[str, Any]:
     """Returns real-time distribution across Tier A, Tier B, Parked, Excluded, and Unscored."""
-    require_auth(authorization, "tiered leads")
+    _authorize_tier_read(authorization, x_device_fingerprint)
     try:
-        dm_path = get_cached_parquet_path("datamyne")
-        tier_path = get_cached_parquet_path("datamyne_tiers")
         con = get_db_connection()
+        dm_path = _resolve_tier_parquet_source(con, "datamyne")
+        tier_path = _resolve_tier_parquet_source(con, "datamyne_tiers")
         dm_cols = _get_available_columns(con, dm_path)
 
         conditions, params = _build_tier_filter_conditions(
@@ -423,13 +449,14 @@ def get_tier_leads(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=25, ge=1, le=100),
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """Returns paginated DataMyne leads joined with their Tier A / Tier B score breakdown."""
-    require_auth(authorization, "tiered leads")
+    _authorize_tier_read(authorization, x_device_fingerprint)
     try:
-        dm_path = get_cached_parquet_path("datamyne")
-        tier_path = get_cached_parquet_path("datamyne_tiers")
         con = get_db_connection()
+        dm_path = _resolve_tier_parquet_source(con, "datamyne")
+        tier_path = _resolve_tier_parquet_source(con, "datamyne_tiers")
         dm_cols = _get_available_columns(con, dm_path)
 
         conditions, params = _build_tier_filter_conditions(
@@ -552,13 +579,14 @@ def get_tier_leads(
 def get_lead_score_breakdown(
     lead_id: str,
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ) -> dict[str, Any]:
     """Returns the full criterion-by-criterion score audit for a single lead."""
-    require_auth(authorization, "tiered leads")
+    _authorize_tier_read(authorization, x_device_fingerprint)
     try:
-        tier_path = get_cached_parquet_path("datamyne_tiers")
-        dm_path = get_cached_parquet_path("datamyne")
         con = get_db_connection()
+        tier_path = _resolve_tier_parquet_source(con, "datamyne_tiers")
+        dm_path = _resolve_tier_parquet_source(con, "datamyne")
         dm_cols = _get_available_columns(con, dm_path)
 
         country_expr = _optional_col_expr(dm_cols, "country", "COALESCE(d.country, 'India')", "country")

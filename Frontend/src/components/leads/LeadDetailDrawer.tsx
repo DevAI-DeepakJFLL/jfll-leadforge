@@ -50,10 +50,10 @@ export const LeadDetailDrawer: React.FC<LeadDetailDrawerProps> = ({
   // Lock background scroll when drawer is open
   useEffect(() => {
     if (isOpen && typeof document !== 'undefined') {
-      const originalOverflow = document.body.style.overflow === 'hidden' ? 'auto' : (document.body.style.overflow || 'auto');
+      const prevOverflow = document.body.style.overflow;
       document.body.style.overflow = 'hidden';
       return () => {
-        document.body.style.overflow = originalOverflow === 'hidden' ? 'auto' : originalOverflow;
+        document.body.style.overflow = prevOverflow;
       };
     }
   }, [isOpen]);

@@ -330,7 +330,7 @@ export const JfllCustomerAudienceTabs: React.FC<JfllCustomerAudienceTabsProps> =
                       : 'bg-slate-100 text-slate-600 border border-slate-200'
                   }`}
                 >
-                  {(counts.allTotal || 2857).toLocaleString()}
+                  {(counts.allTotal ?? 0).toLocaleString()}
                 </span>
               </button>
               <CategoryInfoTooltip
@@ -370,7 +370,7 @@ export const JfllCustomerAudienceTabs: React.FC<JfllCustomerAudienceTabsProps> =
                       : 'bg-slate-100 text-slate-600 border border-slate-200'
                   }`}
                 >
-                  {(counts.activeTotal || 578).toLocaleString()}
+                  {(counts.activeTotal ?? 0).toLocaleString()}
                 </span>
               </button>
               <CategoryInfoTooltip
@@ -410,7 +410,7 @@ export const JfllCustomerAudienceTabs: React.FC<JfllCustomerAudienceTabsProps> =
                       : 'bg-slate-100 text-slate-600 border border-slate-200'
                   }`}
                 >
-                  {(counts.inactiveTotal || 2279).toLocaleString()}
+                  {(counts.inactiveTotal ?? 0).toLocaleString()}
                 </span>
               </button>
               <CategoryInfoTooltip

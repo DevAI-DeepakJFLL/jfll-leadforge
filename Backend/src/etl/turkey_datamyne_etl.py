@@ -9,6 +9,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import openpyxl
 import pandas as pd
@@ -114,7 +115,6 @@ _VERTICAL_KEYWORD_RULES: tuple[_VerticalRule, ...] = (
             "SEASONING",
             "FLAVOR",
             "FLAVOUR",
-            "TEA",
             "COFFEE",
             "NATURAL",
             "NATIVITAL",
@@ -129,11 +129,13 @@ _VERTICAL_KEYWORD_RULES: tuple[_VerticalRule, ...] = (
             "FRESH",
             "CONSUMER",
         ),
+        re.compile(r"\bTEA\b"),
     ),
     _VerticalRule(
         "Chemicals & Materials",
         "Specialty Chemicals & Extracts",
-        ("KIMYA", "KIMYEVI", "CHEM", "GUM", "GLYCOL", "HYDROCOLLOID", "SHELLAC", "EXTRACT", "OIL", "AROMATIC"),
+        ("KIMYA", "KIMYEVI", "CHEM", "GUM", "GLYCOL", "HYDROCOLLOID", "SHELLAC", "EXTRACT", "AROMATIC"),
+        re.compile(r"\bOIL\b"),
     ),
     _VerticalRule(
         "Textiles & Apparel",
@@ -373,8 +375,8 @@ def _build_consignee_records(
     buyers: dict[str, _BuyerAggregation],
     active_customers: set[str],
 ) -> list[dict]:
-    """Build standardized lead dicts for Sheet 2 Turkish Consignees."""
-    records: list[dict] = []
+    """Build standardized, deduplicated lead dicts for Sheet 2 Turkish Consignees."""
+    by_nn: dict[str, dict[str, Any]] = {}
     for _, row in df_con.iterrows():
         comp_name = clean_unicode(row.get("Company name"))
         comp_nn = norm_name(comp_name)
@@ -394,16 +396,43 @@ def _build_consignee_records(
         if not website_str and email_websites:
             website_str = email_websites[0]
 
-        email_str = " / ".join(sorted(set(emails)))
-        contact_type, dataset_type = compute_contact_and_dataset_type(phone_str, email_str)
-        category, subcategory = classify_company_vertical(comp_name)
         address_str = clean_unicode(row.get("Address"))
+        directors_str = _format_directors(row.get("Contact person"), row.get("Designation"))
+
+        agg_entry = by_nn.get(comp_nn)
+        if agg_entry is None:
+            by_nn[comp_nn] = {
+                "company_name": comp_name,
+                "phones": [phone_str] if phone_str else [],
+                "emails": set(emails),
+                "website": website_str,
+                "address": address_str,
+                "directors": directors_str,
+            }
+        else:
+            if phone_str and phone_str not in agg_entry["phones"]:
+                agg_entry["phones"].append(phone_str)
+            agg_entry["emails"].update(emails)
+            if not agg_entry["website"] and website_str:
+                agg_entry["website"] = website_str
+            if not agg_entry["address"] and address_str:
+                agg_entry["address"] = address_str
+            if not agg_entry["directors"] and directors_str:
+                agg_entry["directors"] = directors_str
+
+    records: list[dict] = []
+    for comp_nn, agg in by_nn.items():
+        phone_str = " / ".join(agg["phones"])
+        email_str = " / ".join(sorted(agg["emails"]))
+        contact_type, dataset_type = compute_contact_and_dataset_type(phone_str, email_str)
+        category, subcategory = classify_company_vertical(agg["company_name"])
+        address_str = agg["address"]
         buyer_agg = buyers.get(comp_nn)
         matched_exporters = sorted(buyer_agg.exporters) if buyer_agg else []
         weight_kg = round(buyer_agg.total_weight_kg, 2) if buyer_agg else 0.0
 
         records.append({
-            "company_name": comp_name,
+            "company_name": agg["company_name"],
             "country": "Turkey",
             "role": "Importer",
             "transport_mode": "Air",
@@ -416,7 +445,7 @@ def _build_consignee_records(
             "city": extract_turkish_city(address_str),
             "address": address_str,
             "pin_code": extract_turkish_postal_code(address_str),
-            "directors": _format_directors(row.get("Contact person"), row.get("Designation")),
+            "directors": agg["directors"],
             "trade_lanes": "India-Turkey",
             "top_hs_codes": "",
             # Phase2 Turkey workbook tracks weight (kg) without shipment counts or manifest dates
@@ -424,7 +453,7 @@ def _build_consignee_records(
             "total_value_usd": 0.0,
             "latest_activity_date": "",
             "dataset_type": dataset_type,
-            "website": website_str,
+            "website": agg["website"],
             "total_weight_kg": weight_kg,
             "linked_partners": ", ".join(matched_exporters),
         })

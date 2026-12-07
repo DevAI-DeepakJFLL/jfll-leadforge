@@ -5,7 +5,7 @@ import { AppDock } from '@/components/layout/AppDock';
 import { DatamyneDetailDrawer } from '@/components/datamyne/DatamyneDetailDrawer';
 import { ApolloDetailDrawer } from '@/components/apollo/ApolloDetailDrawer';
 import { ToastProvider } from '@/components/ui/Toast';
-import { UserSession, canAccessLeadTracker } from '@/types/auth';
+import { UserSession, canAccessJfllCustomers, canAccessLeadTracker } from '@/types/auth';
 import { DatamyneLead } from '@/types/datamyneLead';
 import { ApolloLead } from '@/types/apolloLead';
 
@@ -132,6 +132,18 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
       expect(canAccessLeadTracker(viewerSession)).toBe(false);
       expect(canAccessLeadTracker(null)).toBe(false);
       expect(canAccessLeadTracker(undefined)).toBe(false);
+    });
+
+    it('restricts JFLL Customers exclusively to Admins (Deepak, Tyra, Leadership, Admin)', () => {
+      expect(canAccessJfllCustomers(deepakSession)).toBe(true);
+      expect(canAccessJfllCustomers(tyraSession)).toBe(true);
+      expect(canAccessJfllCustomers(tyraAltSession)).toBe(true);
+      expect(canAccessJfllCustomers(adminSession)).toBe(true);
+      expect(canAccessJfllCustomers(snehalSession)).toBe(false);
+      expect(canAccessJfllCustomers(akashSession)).toBe(false);
+      expect(canAccessJfllCustomers(coordinatorSession)).toBe(false);
+      expect(canAccessJfllCustomers(viewerSession)).toBe(false);
+      expect(canAccessJfllCustomers(null)).toBe(false);
     });
   });
 

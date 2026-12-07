@@ -213,7 +213,8 @@ export function isAutomatedBrowser(): BotDetectionResult {
       if (rawSession) {
         const sess = JSON.parse(rawSession);
         const email = sess?.email?.toLowerCase();
-        if (email === 'deepak@jfll.com' || email === 'tyra.theknath@jfll.com') {
+        const hasOnlineToken = typeof sess?.token === 'string' && sess.token.length > 0 && !sess.token.startsWith('offline_session_');
+        if (hasOnlineToken && (email === 'deepak@jfll.com' || email === 'tyra.theknath@jfll.com')) {
           clearMachinePoisonPill();
           return { isBot: false };
         }
@@ -355,7 +356,7 @@ export function renderBotBlockScreen(reason?: string, fingerprint?: string): voi
   const copyBtn = document.createElement('button');
   copyBtn.setAttribute(
     'style',
-    'background:#0f172a;border:1px solid #475569;color:#e2e8f0;padding:6px 12px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;shrink:0;transition:all 0.2s;'
+    'background:#0f172a;border:1px solid #475569;color:#e2e8f0;padding:6px 12px;border-radius:6px;font-size:11px;font-weight:600;cursor:pointer;flex-shrink:0;transition:all 0.2s;'
   );
   copyBtn.textContent = 'Copy ID';
   copyBtn.onclick = () => {

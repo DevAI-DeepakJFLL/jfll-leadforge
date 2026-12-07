@@ -289,3 +289,13 @@ def test_case_13_capacity_warning_check():
     assert warning_info["exceeds_guideline"] is True
     assert warning_info["tier_a_percentage"] > 20.0
     assert "suggested_cutoff" in warning_info
+
+
+def test_word_boundary_matching_avoids_substrings():
+    """Word-boundary matching prevents 'Australia' -> 'us' and 'Startups' -> 'ups' false positives."""
+    from src.services.tier_scoring_engine import calculate_lane_score, check_exclusions
+
+    assert calculate_lane_score("Australia") == 0
+    assert calculate_lane_score("India to US") == 15
+    assert check_exclusions({"company_name": "Tech Startups India"}) == (False, None)
+    assert check_exclusions({"company_name": "DHL Global Forwarding"}) == (True, "competitor_forwarder")

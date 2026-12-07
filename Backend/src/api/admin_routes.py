@@ -104,8 +104,10 @@ def approve_request(
         }
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Access request '{request_id}' not found.")
-    except Exception as err:
+    except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to approve access request.")
 
 
 @admin_router.post(
@@ -135,8 +137,10 @@ def reject_request(
         }
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Access request '{request_id}' not found.")
-    except Exception as err:
+    except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to reject access request.")
 
 
 @admin_router.get(

@@ -160,8 +160,11 @@ class DSQLConnectionManager:
             return self._conn
 
     def _create_dsql_connection(self, endpoint: str | None, region: str) -> Any:
-        """Attempts connection to Aurora DSQL or falls back if driver is unavailable."""
+        """Attempts connection to Aurora DSQL or falls back to local SQLite outside production."""
+        fail_closed = getattr(settings, "env", "local") == "production"
         if not _has_postgres_driver():
+            if fail_closed:
+                raise RuntimeError("PostgreSQL driver unavailable for Aurora DSQL in production.")
             logger.warning(
                 "PostgreSQL driver (psycopg/psycopg2) not available; "
                 "falling back to local SQLite connection manager."
@@ -195,6 +198,8 @@ class DSQLConnectionManager:
         except ImportError:
             pass
         except Exception as exc:
+            if fail_closed:
+                raise RuntimeError(f"Aurora DSQL connection failed via psycopg: {exc}") from exc
             logger.warning("Failed connecting via psycopg: %s; falling back to SQLite.", exc)
             return get_sqlite_connection()
 
@@ -213,6 +218,8 @@ class DSQLConnectionManager:
         except ImportError:
             pass
         except Exception as exc:
+            if fail_closed:
+                raise RuntimeError(f"Aurora DSQL connection failed via psycopg2: {exc}") from exc
             logger.warning("Failed connecting via psycopg2: %s; falling back to SQLite.", exc)
             return get_sqlite_connection()
 
@@ -228,9 +235,13 @@ class DSQLConnectionManager:
         except ImportError:
             pass
         except Exception as exc:
+            if fail_closed:
+                raise RuntimeError(f"Aurora DSQL connection failed via aurora_dsql: {exc}") from exc
             logger.warning("Failed connecting via aurora_dsql: %s; falling back to SQLite.", exc)
             return get_sqlite_connection()
 
+        if fail_closed:
+            raise RuntimeError("No usable Aurora DSQL driver succeeded in production.")
         return get_sqlite_connection()
 
     def _close_conn_unsafe(self) -> None:
@@ -281,6 +292,9 @@ def get_connection() -> Any:
     return get_connection_manager().get_connection()
 
 
+_ORIGINAL_GET_CONNECTION = get_connection
+
+
 def get_db_connection() -> Any:
     """Drop-in compatible alias for get_connection()."""
     return get_connection()
@@ -292,22 +306,32 @@ def execute_dsql_query(
     fetch_all: bool = True,
 ) -> list[dict[str, Any]]:
     """Executes a SQL query on Aurora DSQL or fallback SQLite, returning row dicts."""
+    was_direct_sqlite = (not is_dsql_enabled()) and (get_connection is _ORIGINAL_GET_CONNECTION)
     conn = get_connection()
     params = params or ()
 
-    is_sqlite = isinstance(conn, sqlite3.Connection) or hasattr(conn, "row_factory")
+    is_sqlite = isinstance(conn, sqlite3.Connection)
 
     if is_sqlite:
-        cur = conn.execute(sql, params)
-        if cur.description is not None:
-            if fetch_all:
-                rows = cur.fetchall()
-            else:
-                one = cur.fetchone()
-                rows = [one] if one is not None else []
-            return [dict(r) for r in rows if r is not None]
-        conn.commit()
-        return []
+        mgr = get_connection_manager()
+        should_close_sqlite = was_direct_sqlite and (conn is not getattr(mgr, "_conn", None))
+        try:
+            cur = conn.execute(sql, params)
+            if cur.description is not None:
+                if fetch_all:
+                    rows = cur.fetchall()
+                else:
+                    one = cur.fetchone()
+                    rows = [one] if one is not None else []
+                return [dict(r) for r in rows if r is not None]
+            conn.commit()
+            return []
+        finally:
+            if should_close_sqlite:
+                try:
+                    conn.close()
+                except Exception as close_err:
+                    logger.debug("Non-critical error closing SQLite connection: %s", close_err)
     else:
         # Postgres / Aurora DSQL connection (serialize cursor execution and reset aborted transactions)
         pg_sql = sql.replace("?", "%s") if "?" in sql else sql
@@ -331,6 +355,8 @@ def execute_dsql_query(
                                 result.append(r)
                             else:
                                 result.append(dict(zip(colnames, r)))
+                        if hasattr(conn, "commit"):
+                            conn.commit()
                         return result
                     conn.commit()
                     return []
@@ -344,13 +370,18 @@ def execute_dsql_query(
 
 
 def init_dsql_schema() -> None:
-    """Initializes tables in DSQL if enabled, or SQLite if fallback."""
+    """Initializes tables and indexes in DSQL if enabled, or SQLite if fallback."""
     if is_dsql_enabled():
         try:
-            from src.api.dsql_schema import DSQL_TABLES_DDL
+            from src.api.dsql_schema import DSQL_INDEXES_DDL, DSQL_TABLES_DDL
 
             for ddl in DSQL_TABLES_DDL:
                 execute_dsql_query(ddl)
+            conn = get_connection()
+            use_async_index = not isinstance(conn, sqlite3.Connection)
+            for idx_ddl in DSQL_INDEXES_DDL:
+                stmt = idx_ddl.replace("CREATE INDEX IF NOT EXISTS ", "CREATE INDEX ASYNC IF NOT EXISTS ") if use_async_index else idx_ddl
+                execute_dsql_query(stmt)
             logger.info("Aurora DSQL schema initialized successfully.")
         except ImportError:
             logger.warning(

@@ -12,7 +12,7 @@ import {
   SESSION_SUPERSEDED_EVENT,
   AUTH_STORAGE_KEY,
 } from '@/services/authService';
-import { AUTHORIZED_USERS, UserSession } from '@/types/auth';
+import { AUTHORIZED_USERS, UserSession, isViewerUser } from '@/types/auth';
 import { getDeviceFingerprint } from '@/utils/antiBotGuard';
 
 describe('authService', () => {
@@ -33,7 +33,7 @@ describe('authService', () => {
       role: 'Tech Lead',
       token: 'mock.signed.jwt.token',
       token_type: 'Bearer',
-      expires_at: '2026-10-21T12:00:00Z',
+      expires_at: '2099-10-21T12:00:00Z',
     };
 
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -65,7 +65,7 @@ describe('authService', () => {
       role: 'Leadership',
       token: 'mock.tyra.jwt.token',
       token_type: 'Bearer',
-      expires_at: '2026-10-21T12:00:00Z',
+      expires_at: '2099-10-21T12:00:00Z',
     };
 
     globalThis.fetch = vi.fn().mockResolvedValue({
@@ -96,7 +96,7 @@ describe('authService', () => {
       role: 'Tech Lead',
       token: 'mock.signed.jwt.token',
       token_type: 'Bearer',
-      expires_at: '2026-10-21T12:00:00Z',
+      expires_at: '2099-10-21T12:00:00Z',
       requires_password_setup: false,
     };
 
@@ -127,7 +127,7 @@ describe('authService', () => {
       role: 'Commercial',
       token: 'mock.newuser.jwt.token',
       token_type: 'Bearer',
-      expires_at: '2026-10-21T12:00:00Z',
+      expires_at: '2099-10-21T12:00:00Z',
       requires_password_setup: true,
     };
 
@@ -456,7 +456,7 @@ describe('authService', () => {
         role: 'Commercial',
         token: 'new.jwt.token.after.password.set',
         token_type: 'Bearer',
-        expires_at: '2026-10-22T12:00:00Z',
+        expires_at: '2099-10-22T12:00:00Z',
         requires_password_setup: false,
       };
 
@@ -584,6 +584,50 @@ describe('authService', () => {
       expect(hasUserPermission(customUser, 'view_leads')).toBe(true);
       expect(hasUserPermission(customUser, 'export_csv')).toBe(true);
       expect(hasUserPermission(customUser, 'log_approach')).toBe(false);
+    });
+
+    it('detects viewer role case-insensitively and rejects expired sessions', () => {
+      expect(isViewerUser({ role: 'viewer' })).toBe(true);
+      expect(isViewerUser({ role: ' Viewer ' })).toBe(true);
+      expect(isViewerUser({ role: 'Commercial' })).toBe(false);
+      expect(isViewerUser(null)).toBe(false);
+
+      const expired: UserSession = {
+        email: 'expired@jfll.com',
+        name: 'Expired',
+        role: 'Commercial',
+        token: 'tok',
+        expiresAt: new Date(Date.now() - 60_000).toISOString(),
+      };
+      let localMap: Record<string, string> = {};
+      let sessionMap: Record<string, string> = {};
+      const origWindow = (globalThis as unknown as { window?: unknown }).window;
+      (globalThis as unknown as { window?: unknown }).window = {
+        localStorage: {
+          getItem: (k: string) => localMap[k] ?? null,
+          setItem: (k: string, v: string) => {
+            localMap[k] = v;
+          },
+          removeItem: (k: string) => {
+            delete localMap[k];
+          },
+        },
+        sessionStorage: {
+          getItem: (k: string) => sessionMap[k] ?? null,
+          setItem: (k: string, v: string) => {
+            sessionMap[k] = v;
+          },
+          removeItem: (k: string) => {
+            delete sessionMap[k];
+          },
+        },
+      };
+      try {
+        setStoredSession(expired);
+        expect(getStoredSession()).toBeNull();
+      } finally {
+        (globalThis as unknown as { window?: unknown }).window = origWindow;
+      }
     });
   });
 });

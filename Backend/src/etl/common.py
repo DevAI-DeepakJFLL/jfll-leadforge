@@ -120,14 +120,14 @@ def clean_phone(p: object, *, normalize_separators: bool = False) -> str:
     """Clean raw phone strings; optionally normalize numeric floats, newlines, and slash delimiters."""
     if p is None or (not isinstance(p, str) and pd.isna(p)):
         return ""
+    if isinstance(p, (int, float)) and not isinstance(p, bool):
+        p = str(int(p)) if isinstance(p, float) and p.is_integer() else str(p)
     if not normalize_separators:
         if not p:
             return ""
         p_str = clean_unicode(p)
-        return re.sub(r"^(None|nan|null)", "", p_str, flags=re.IGNORECASE).strip()
+        return re.sub(r"^(None|nan|null)\b", "", p_str, flags=re.IGNORECASE).strip()
 
-    if isinstance(p, (int, float)) and not isinstance(p, bool):
-        p = str(int(p)) if isinstance(p, float) and p.is_integer() else str(p)
     raw = str(p).replace("\r\n", "\n").replace("\n", " / ")
     p_str = clean_unicode(raw)
     p_str = re.sub(r"^(None|nan|null)\b", "", p_str, flags=re.IGNORECASE).strip()
@@ -198,8 +198,16 @@ def norm_email(e: object, *, sanitize_turkey: bool = False) -> list[str]:
         return []
     e_str = clean_unicode(e).lower()
     if "@" in e_str and len(e_str) > 5:
-        parts = [re.sub(r"\s+", "", x) for x in re.split(r"[,;/]", e_str)]
-        return [x for x in parts if "@" in x and "." in x.split("@")[-1]]
+        parts: list[str] = []
+        for x in re.split(r"[,;/]", e_str):
+            x = x.strip()
+            if not x:
+                continue
+            tokens = x.split() if x.count("@") > 1 else [re.sub(r"\s+", "", x)]
+            for tok in tokens:
+                if "@" in tok and "." in tok.split("@")[-1]:
+                    parts.append(tok)
+        return parts
     return []
 
 

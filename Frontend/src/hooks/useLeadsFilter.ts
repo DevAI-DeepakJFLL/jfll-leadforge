@@ -108,10 +108,40 @@ export function parseUrlToFilters(search: string): FilterParams {
 }
 
 /**
- * Serializes FilterParams into URL query string, omitting defaults
+ * Serializes FilterParams into URL query string, omitting defaults.
+ * When existingSearch is supplied, unmanaged query parameters are preserved.
  */
-export function serializeFiltersToUrl(filters: FilterParams): string {
+export function serializeFiltersToUrl(filters: FilterParams, existingSearch?: string): string {
+  const managedKeys = new Set([
+    'q',
+    'organizationId',
+    'company',
+    'jobTitles',
+    'departments',
+    'seniority',
+    'locations',
+    'industries',
+    'status',
+    'companySize',
+    'logisticsOnly',
+    'decisionMakersOnly',
+    'hasEmailOnly',
+    'hasLinkedinOnly',
+    'tab',
+    'page',
+    'limit',
+    'sortBy',
+    'sortOrder',
+  ]);
   const params = new URLSearchParams();
+  if (existingSearch) {
+    const existing = new URLSearchParams(existingSearch);
+    existing.forEach((value, key) => {
+      if (!managedKeys.has(key)) {
+        params.append(key, value);
+      }
+    });
+  }
 
   if (filters.q && filters.q.trim().length > 0) {
     params.set('q', filters.q.trim());
@@ -201,7 +231,7 @@ export function useLeadsFilter() {
       setFiltersState((prev) => {
         const next = typeof newFilters === 'function' ? newFilters(prev) : newFilters;
         const currentSearch = typeof window !== 'undefined' ? window.location.search : '';
-        const newSearch = serializeFiltersToUrl(next);
+        const newSearch = serializeFiltersToUrl(next, currentSearch);
 
         if (typeof window !== 'undefined' && currentSearch !== newSearch) {
           const newUrl = `${window.location.pathname}${newSearch}${window.location.hash}`;
@@ -364,6 +394,12 @@ export function useLeadsFilter() {
         }
         if (key === 'organizationId' || key === 'company') {
           return { ...prev, organizationId: undefined, company: undefined, page: 1 };
+        }
+        if (key === 'decisionMakersOnly' || key === 'hasEmailOnly' || key === 'hasLinkedinOnly') {
+          return { ...prev, [key]: false, page: 1 };
+        }
+        if (key === 'logisticsOnly') {
+          return { ...prev, logisticsOnly: true, page: 1 };
         }
         if (Array.isArray(prev[key])) {
           return { ...prev, [key]: [], page: 1 };

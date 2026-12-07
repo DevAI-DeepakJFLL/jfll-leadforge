@@ -53,7 +53,7 @@ def check_session_active(payload: dict[str, Any], device_fingerprint: str | None
     email = payload.get("sub", "").strip().lower()
     token_session_id = payload.get("session_id")
     if not token_session_id or not email:
-        return True  # Backward compatibility for legacy tests without session_id
+        return settings.env != "production"
 
     if not is_email_active(email):
         return False
@@ -419,10 +419,17 @@ def set_password(
         )
 
     from src.api.access_control import (
+        is_email_active,
         is_user_password_set,
         set_user_password,
         verify_user_credentials,
     )
+
+    if not is_email_active(clean_email):
+        raise HTTPException(
+            status_code=401,
+            detail="ACCESS_REVOKED: Your account access has been revoked by an administrator.",
+        )
 
     # Protect against unauthenticated account takeover
     authenticated = False
@@ -434,7 +441,11 @@ def set_password(
     if not authenticated and authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ", 1)[1].strip()
         user_payload = verify_token(token)
-        if user_payload and user_payload.get("sub", "").strip().lower() == clean_email:
+        if (
+            user_payload
+            and user_payload.get("sub", "").strip().lower() == clean_email
+            and check_session_active(user_payload, device_fingerprint=x_device_fingerprint)
+        ):
             authenticated = True
 
     if not authenticated:
@@ -509,22 +520,32 @@ def get_current_user(
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """Verifies active Bearer session token and returns authenticated user profile."""
-    if is_headless_user_agent(user_agent):
-        raise HTTPException(
-            status_code=403,
-            detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
-        )
+    from src.api.access_control import ROOT_ADMIN_EMAILS, is_email_active, is_user_password_set
 
     if not authorization or not authorization.startswith("Bearer "):
+        if is_headless_user_agent(user_agent):
+            raise HTTPException(
+                status_code=403,
+                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+            )
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
 
     token = authorization.split("Bearer ", 1)[1].strip()
     payload = verify_token(token)
     if not payload:
+        if is_headless_user_agent(user_agent):
+            raise HTTPException(
+                status_code=403,
+                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+            )
         raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
     user_email = payload.get("sub", "").strip().lower()
-    from src.api.access_control import is_email_active, is_user_password_set
+    if is_headless_user_agent(user_agent) and user_email not in ROOT_ADMIN_EMAILS:
+        raise HTTPException(
+            status_code=403,
+            detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+        )
 
     if user_email and not is_email_active(user_email):
         raise HTTPException(
@@ -566,22 +587,32 @@ def session_heartbeat(
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """Validates whether caller's session_id is still the active session for the account."""
-    if is_headless_user_agent(user_agent):
-        raise HTTPException(
-            status_code=403,
-            detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
-        )
+    from src.api.access_control import ROOT_ADMIN_EMAILS, is_email_active
 
     if not authorization or not authorization.startswith("Bearer "):
+        if is_headless_user_agent(user_agent):
+            raise HTTPException(
+                status_code=403,
+                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+            )
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
 
     token = authorization.split("Bearer ", 1)[1].strip()
     payload = verify_token(token)
     if not payload:
+        if is_headless_user_agent(user_agent):
+            raise HTTPException(
+                status_code=403,
+                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+            )
         raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
     user_email = payload.get("sub", "").strip().lower()
-    from src.api.access_control import is_email_active
+    if is_headless_user_agent(user_agent) and user_email not in ROOT_ADMIN_EMAILS:
+        raise HTTPException(
+            status_code=403,
+            detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
+        )
 
     if user_email and not is_email_active(user_email):
         raise HTTPException(
@@ -622,7 +653,13 @@ def report_bot_activity(
     from src.api.helpers import get_client_ip
 
     ip = get_client_ip(request)
-    fp = payload.fingerprint or request.headers.get("x-device-fingerprint")
+    header_fp = (request.headers.get("x-device-fingerprint") or "").strip()
+    payload_fp = (payload.fingerprint or "").strip()
+    if header_fp and payload_fp and header_fp != payload_fp:
+        raise HTTPException(status_code=403, detail="Fingerprint mismatch rejected.")
+    if payload_fp and not payload.artifacts:
+        raise HTTPException(status_code=422, detail="Bot detection artifacts required.")
+    fp = payload_fp or header_fp or None
     reason_detail = f"Client AntiBot detection: {payload.reason}"
     if payload.artifacts:
         reason_detail += f" ({', '.join(payload.artifacts)})"

@@ -475,8 +475,8 @@ export function exportDatamyneSummaryReportCsv(
     const companyRole = formatDatamyneCompanyRole(l);
     const catSubcat = formatDatamyneCategorySubcategory(l);
     const cityCorridor = formatDatamyneCityCorridor(l);
-    const status = options?.statusMap?.[l.id] || getCachedApproachStatus('datamyne', l.id) || 'Not Contacted';
-    const note = options?.notesMap?.[l.id] || getCachedApproachLatestNote('datamyne', l.id) || '—';
+    const status = options?.statusMap?.[l.id] || getCachedApproachStatus('datamyne', l.id, l.company_name) || 'Not Contacted';
+    const note = options?.notesMap?.[l.id] || getCachedApproachLatestNote('datamyne', l.id, l.company_name) || '—';
 
     return [companyRole, catSubcat, cityCorridor, status, note];
   });

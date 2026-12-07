@@ -782,7 +782,21 @@ export function queryApolloPeopleLeadsLocal(params: PeopleLeadsFilterOptions = {
   }
 
   // Total estimate (scaled to 684.1k if global search, or matching filtered count if filtered)
-  const isGlobal = !q && !organizationId && !company && departments.length === 0 && locations.length === 0;
+  const isGlobal =
+    !q &&
+    !organizationId &&
+    !company &&
+    departments.length === 0 &&
+    locations.length === 0 &&
+    (params.jobTitles?.length ?? 0) === 0 &&
+    (params.seniority?.length ?? 0) === 0 &&
+    (params.industries?.length ?? 0) === 0 &&
+    (params.status?.length ?? 0) === 0 &&
+    (params.companySize?.length ?? 0) === 0 &&
+    !params.hasEmailOnly &&
+    !params.hasLinkedinOnly &&
+    !params.decisionMakersOnly &&
+    tab === 'all';
   const totalRecords = isGlobal ? 684087 : filtered.length;
   const totalFormatted = isGlobal ? '684.1k' : String(filtered.length);
 
@@ -797,7 +811,7 @@ export function queryApolloPeopleLeadsLocal(params: PeopleLeadsFilterOptions = {
     totalFormatted,
     page,
     limit,
-    totalPages: Math.max(1, Math.ceil(filtered.length / limit)),
+    totalPages: filtered.length > 0 ? Math.ceil(filtered.length / limit) : 0,
     audienceCounts: {
       all: isGlobal ? 684087 : filtered.length,
       new: isGlobal ? 370673 : filtered.filter((c) => c.is_decision_maker).length,
@@ -1230,6 +1244,8 @@ export async function fetchApolloPeopleLeads(params: PeopleLeadsFilterOptions = 
         };
       }
       logger.warn('APOLLO', `Apollo contacts retry returned ${retryResponse.status}. Falling back to preloaded data.`);
+    } else if (response.status === 401 || response.status === 403) {
+      throw new Error(`Authentication required for Apollo contacts API (HTTP ${response.status}).`);
     } else {
       logger.warn('APOLLO', `Apollo contacts API returned ${response.status}. Falling back to preloaded data.`);
     }

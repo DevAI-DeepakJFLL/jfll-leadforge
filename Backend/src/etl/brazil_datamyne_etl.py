@@ -125,14 +125,16 @@ def _load_curated_b15(brazil_dir: Path) -> dict[str, dict]:
     df15 = pd.DataFrame(rows[1:], columns=rows[0]).dropna(subset=[col_name])
     b15_map: dict[str, dict] = {}
     for _, r in df15.iterrows():
-        c_name = str(r[col_name]).strip()
+        c_name = clean_unicode(r[col_name])
+        if not c_name:
+            continue
         b15_map[norm_name(c_name)] = {
             "company_name": c_name,
             "phone": clean_phone(r.get("Phone / WhatsApp")),
             "email": clean_unicode(r.get("Email")),
-            "website": str(r.get("Website", "")).strip(),
-            "city": str(r.get("City", "")).strip() or "São Paulo",
-            "address": str(r.get("Address", "")).strip(),
+            "website": clean_unicode(r.get("Website")),
+            "city": clean_unicode(r.get("City")) or "São Paulo",
+            "address": clean_unicode(r.get("Address")),
         }
     return b15_map
 
@@ -144,19 +146,24 @@ def _load_curated_bcon(brazil_dir: Path) -> dict[str, dict]:
     df_s2 = pd.DataFrame(rows[1:], columns=rows[0]).dropna(subset=["Company name"])
     bcon_map: dict[str, dict] = {}
     for _, r in df_s2.iterrows():
-        c_name = str(r["Company name"]).strip()
-        addr = str(r.get("Address", "")).strip()
+        c_name = clean_unicode(r["Company name"])
+        if not c_name:
+            continue
+        addr = clean_unicode(r.get("Address"))
         city_match = _BRAZIL_CITY_ADDR_RE.search(addr)
         cep_match = re.search(r"\b(\d{5}-?\d{3})\b", addr)
+        contact_p = clean_unicode(r.get("Contact person"))
+        desig = clean_unicode(r.get("Designation"))
+        directors = f"{contact_p} ({desig})".strip() if (contact_p and desig) else (contact_p or desig)
         bcon_map[norm_name(c_name)] = {
             "company_name": c_name,
             "phone": clean_phone(r.get("Phone number")),
             "email": clean_unicode(r.get("E-mail ID")),
-            "website": str(r.get("Website", "")).strip(),
+            "website": clean_unicode(r.get("Website")),
             "city": city_match.group(1) if city_match else "São Paulo",
             "address": addr,
             "pin_code": cep_match.group(1) if cep_match else "",
-            "directors": f"{r.get('Contact person', '')} ({r.get('Designation', '')})".strip(),
+            "directors": directors,
         }
     return bcon_map
 
@@ -198,9 +205,9 @@ def _populate_indian_metadata(ent: dict, row: pd.Series, prefix: str) -> None:
         ("pin_code", "Zip Code"),
         ("directors", "Directors"),
     ):
-        val = row.get(f"{prefix} {col_suffix}")
+        val = clean_unicode(row.get(f"{prefix} {col_suffix}"))
         if not ent[attr] and val:
-            ent[attr] = str(val).strip()
+            ent[attr] = val
 
 
 def _ingest_brazil_imports(
@@ -218,7 +225,7 @@ def _ingest_brazil_imports(
         mode = "Air" if "AIR" in t_method else "Ocean"
         lane = f"Brazil-India/{mode}"
 
-        ent = get_or_create_company(str(r.get("Importer", "")).strip(), "India", "Importer")
+        ent = get_or_create_company(clean_unicode(r.get("Importer")), "India", "Importer")
         if ent:
             _record_shipment(
                 ent,
@@ -230,7 +237,7 @@ def _ingest_brazil_imports(
             )
             _populate_indian_metadata(ent, r, "Importer")
 
-        sup_ent = get_or_create_company(str(r.get("Supplier", "")).strip(), "Brazil", "Exporter")
+        sup_ent = get_or_create_company(clean_unicode(r.get("Supplier")), "Brazil", "Exporter")
         if sup_ent:
             _record_shipment(
                 sup_ent,
@@ -240,8 +247,9 @@ def _ingest_brazil_imports(
                 date_raw=r.get("Date", ""),
                 hs_raw=r.get("HS Code", ""),
             )
-            if not sup_ent["address"] and r.get("Supplier Address"):
-                sup_ent["address"] = str(r.get("Supplier Address")).strip()
+            sup_addr = clean_unicode(r.get("Supplier Address"))
+            if not sup_ent["address"] and sup_addr:
+                sup_ent["address"] = sup_addr
 
 
 def _ingest_brazil_exports(
@@ -258,7 +266,7 @@ def _ingest_brazil_exports(
         if str(r.get("Country of Destination", "")).strip().upper() != "BRAZIL":
             continue
 
-        ent = get_or_create_company(str(r.get("Exporter", "")).strip(), "India", "Exporter")
+        ent = get_or_create_company(clean_unicode(r.get("Exporter")), "India", "Exporter")
         if ent:
             _record_shipment(
                 ent,
@@ -270,7 +278,7 @@ def _ingest_brazil_exports(
             )
             _populate_indian_metadata(ent, r, "Exporter")
 
-        buy_ent = get_or_create_company(str(r.get("Foreign Buyer", "")).strip(), "Brazil", "Importer")
+        buy_ent = get_or_create_company(clean_unicode(r.get("Foreign Buyer")), "Brazil", "Importer")
         if buy_ent:
             _record_shipment(
                 buy_ent,
@@ -280,8 +288,9 @@ def _ingest_brazil_exports(
                 date_raw=r.get("Date", ""),
                 hs_raw=r.get("HS Code", ""),
             )
-            if not buy_ent["address"] and r.get("Foreign Buyer Declared"):
-                buy_ent["address"] = str(r.get("Foreign Buyer Declared")).strip()
+            buy_addr = clean_unicode(r.get("Foreign Buyer Declared"))
+            if not buy_ent["address"] and buy_addr:
+                buy_ent["address"] = buy_addr
 
 
 def _apply_curated_contact(ent: dict, curated: dict, *, overwrite_longer_address: bool) -> None:
@@ -289,6 +298,8 @@ def _apply_curated_contact(ent: dict, curated: dict, *, overwrite_longer_address
         ent["phones"].add(curated["phone"])
     for em in norm_email(curated.get("email")):
         ent["emails"].add(em)
+    if curated.get("website") and not ent.get("website"):
+        ent["website"] = curated["website"]
     if curated.get("city") and not ent["city"]:
         ent["city"] = curated["city"]
     if curated.get("address") and (
@@ -302,7 +313,7 @@ def _apply_curated_contact(ent: dict, curated: dict, *, overwrite_longer_address
 
 
 def _enrich_brazilian_entities(
-    companies: dict[str, dict],
+    companies: dict[tuple[str, str], dict],
     bcon_map: dict[str, dict],
     b15_map: dict[str, dict],
     active_customers: set[str],
@@ -310,41 +321,43 @@ def _enrich_brazilian_entities(
 ) -> None:
     """Enrich Brazilian entities with curated contact dossiers via 1-to-1 matching."""
     used_curated: set[str] = set()
-    matched_pairs: dict[str, dict] = {}
+    matched_pairs: dict[tuple[str, str], dict] = {}
 
     # Pass 1: Exact matches
-    for nn, ent in companies.items():
-        if ent["country"] != "Brazil":
+    for key, ent in companies.items():
+        country, nn = key
+        if country != "Brazil":
             continue
         curated_key = None
         if nn in bcon_map and nn not in used_curated:
             curated_key = nn
-            matched_pairs[nn] = bcon_map[nn]
+            matched_pairs[key] = bcon_map[nn]
         elif nn in b15_map and nn not in used_curated:
             curated_key = nn
-            matched_pairs[nn] = b15_map[nn]
+            matched_pairs[key] = b15_map[nn]
         if curated_key:
             used_curated.add(curated_key)
 
-    # Pass 2: Strict prefix matching (min length >= 6, 1-to-1)
-    combined_curated = {**bcon_map, **b15_map}
-    for nn, ent in companies.items():
-        if ent["country"] != "Brazil" or nn in matched_pairs:
+    # Pass 2: Strict prefix matching (bcon_map takes precedence over b15_map)
+    combined_curated = {**b15_map, **bcon_map}
+    for key, ent in companies.items():
+        country, nn = key
+        if country != "Brazil" or key in matched_pairs:
             continue
         for k, v in combined_curated.items():
             if k in used_curated:
                 continue
             if len(k) >= 6 and len(nn) >= 6 and (nn.startswith(k) or k.startswith(nn)):
                 used_curated.add(k)
-                matched_pairs[nn] = v
+                matched_pairs[key] = v
                 break
 
-    for nn, curated in matched_pairs.items():
-        _apply_curated_contact(companies[nn], curated, overwrite_longer_address=True)
+    for key, curated in matched_pairs.items():
+        _apply_curated_contact(companies[key], curated, overwrite_longer_address=True)
 
     # Add remaining unmatched curated Brazilian companies as target leads
     for k, v in combined_curated.items():
-        if k not in used_curated and k not in active_customers and k not in companies:
+        if k not in used_curated and k not in active_customers and ("Brazil", k) not in companies:
             ent = get_or_create_company(v["company_name"], "Brazil", "Importer")
             if ent:
                 ent["modes"].add("Air")
@@ -399,6 +412,7 @@ def _format_brazil_records(companies: dict[str, dict]) -> list[dict]:
             "total_shipments": int(c["total_shipments"]),
             "total_value_usd": round(float(c["total_value_usd"]), 2),
             "latest_activity_date": c["latest_activity_date"],
+            "website": c.get("website", ""),
             "dataset_type": dataset_type,
         })
     return formatted_records
@@ -432,20 +446,22 @@ def extract_and_transform_brazil_data() -> pd.DataFrame:
     b15_map = _load_curated_b15(brazil_dir)
     bcon_map = _load_curated_bcon(brazil_dir)
 
-    companies: dict[str, dict] = {}
+    companies: dict[tuple[str, str], dict] = {}
 
     def get_or_create_company(c_name: str, country: str, role: str) -> dict | None:
         nn = norm_name(c_name)
         if not nn or len(nn) < 3 or nn in NOISE_NAMES or nn in active_customers:
             return None
-        if nn not in companies:
-            companies[nn] = {
+        comp_key = (country, nn)
+        if comp_key not in companies:
+            companies[comp_key] = {
                 "company_name": c_name,
                 "country": country,
                 "roles": {role},
                 "modes": set(),
                 "phones": set(),
                 "emails": set(),
+                "website": "",
                 "tax_id": "",
                 "city": "",
                 "address": "",
@@ -458,8 +474,8 @@ def extract_and_transform_brazil_data() -> pd.DataFrame:
                 "latest_activity_date": "2024-01-01",
             }
         else:
-            companies[nn]["roles"].add(role)
-        return companies[nn]
+            companies[comp_key]["roles"].add(role)
+        return companies[comp_key]
 
     _ingest_brazil_imports(brazil_dir, get_or_create_company)
     _ingest_brazil_exports(brazil_dir, get_or_create_company)

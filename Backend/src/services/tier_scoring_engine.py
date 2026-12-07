@@ -1,6 +1,7 @@
 """Pure scoring engine for Tier A / Tier B lead segmentation.
 Implements the business logic specified in the JFLL Lead Generation SOP (Oct 9, 2026).
 """
+import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -34,7 +35,8 @@ def check_required_fields(
     missing = []
     for f in config.required_fields:
         val = lead.get(f)
-        if val is None or isinstance(val, str) and not val.strip() or f == "is_existing_customer" and val is None:
+        is_nan = isinstance(val, float) and math.isnan(val)
+        if val is None or is_nan or (isinstance(val, str) and not val.strip()):
             missing.append(f)
     return missing
 
@@ -61,7 +63,7 @@ def check_exclusions(
         return True, "competitor_forwarder"
 
     for competitor in config.competitor_forwarders:
-        if competitor in comp_name:
+        if re.search(rf"\b{re.escape(competitor)}\b", comp_name):
             return True, "competitor_forwarder"
 
     return False, None
@@ -111,11 +113,11 @@ def calculate_lane_score(
         return 0
     clean_lane = str(lane_raw).strip().lower()
 
-    if any(k in clean_lane for k in config.tier1_lanes):
+    if any(re.search(rf"\b{re.escape(k)}\b", clean_lane) for k in config.tier1_lanes):
         return 15
-    if any(k in clean_lane for k in config.tier2_lanes):
+    if any(re.search(rf"\b{re.escape(k)}\b", clean_lane) for k in config.tier2_lanes):
         return 9
-    if any(k in clean_lane for k in config.served_lanes_keywords):
+    if any(re.search(rf"\b{re.escape(k)}\b", clean_lane) for k in config.served_lanes_keywords):
         return 4
     return 0
 
@@ -200,14 +202,20 @@ def calculate_days_since(
         evaluation_date = date.today()
 
     clean_str = str(last_date_str).strip()
-    # Try YYYY-MM-DD
     dt = None
-    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+    # Try ISO prefix first (supports YYYY-MM-DDTHH:MM:SS / YYYY-MM-DD HH:MM:SS)
+    if len(clean_str) >= 10 and clean_str[4:5] == "-" and clean_str[7:8] == "-":
         try:
-            dt = datetime.strptime(clean_str, fmt).date()
-            break
+            dt = date.fromisoformat(clean_str[:10])
         except ValueError:
-            continue
+            dt = None
+    if dt is None:
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%Y/%m/%d"):
+            try:
+                dt = datetime.strptime(clean_str, fmt).date()
+                break
+            except ValueError:
+                continue
 
     if not dt:
         return 999999
@@ -377,12 +385,13 @@ def score_lead_record(
 
 def evaluate_capacity_threshold(
     status_counts: dict[str, int],
-    monthly_capacity: int = 150,
+    monthly_capacity: int | None = None,
     config: TierRulesConfig = DEFAULT_TIER_CONFIG
 ) -> dict[str, Any]:
     """6.2 Capacity check:
     Ensures Tier A represents approximately top 10% to 20% of scored list or stays within monthly capacity.
     """
+    eff_capacity = config.monthly_capacity_tier_a if monthly_capacity is None else monthly_capacity
     tier_a_count = status_counts.get("Tier A", 0)
     total_scored = (
         tier_a_count
@@ -393,7 +402,9 @@ def evaluate_capacity_threshold(
     if total_scored == 0:
         return {
             "tier_a_count": 0,
+            "total_scored": 0,
             "tier_a_percentage": 0.0,
+            "monthly_capacity": eff_capacity,
             "exceeds_guideline": False,
             "exceeds_capacity": False,
             "suggested_cutoff": config.tier_a_min,
@@ -401,7 +412,7 @@ def evaluate_capacity_threshold(
 
     tier_a_pct = (tier_a_count / total_scored) * 100.0
     exceeds_guideline = tier_a_pct > config.tier_a_max_percentage_guideline
-    exceeds_capacity = tier_a_count > monthly_capacity
+    exceeds_capacity = tier_a_count > eff_capacity
 
     suggested_cutoff = config.tier_a_min
     if exceeds_guideline or exceeds_capacity:
@@ -411,7 +422,7 @@ def evaluate_capacity_threshold(
         "tier_a_count": tier_a_count,
         "total_scored": total_scored,
         "tier_a_percentage": round(tier_a_pct, 1),
-        "monthly_capacity": monthly_capacity,
+        "monthly_capacity": eff_capacity,
         "exceeds_guideline": exceeds_guideline,
         "exceeds_capacity": exceeds_capacity,
         "suggested_cutoff": suggested_cutoff,

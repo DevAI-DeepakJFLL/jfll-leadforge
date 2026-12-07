@@ -1,5 +1,6 @@
 import re
 import uuid
+from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import Response
@@ -87,8 +88,9 @@ def list_leads(
     tab: str | None = Query(default=None, description="Audience quick tab: all, shippers, subagents, overseas, with-contacts"),
     search: str | None = Query(default=None, min_length=1, max_length=100, description="Search company, contact person or email"),
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization, "customer leads")
+    require_permission(Permission.ADMIN_PORTAL)(authorization, x_device_fingerprint=x_device_fingerprint)
 
     page = normalize_query(page, 1)
     page_size = normalize_query(page_size, 25)
@@ -283,12 +285,19 @@ def list_leads(
             WHERE {where_base_sql}
         """, base_params).fetchone()
 
+        active_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='active')}'").fetchone()[0]
+        inactive_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='inactive')}'").fetchone()[0]
+        all_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='all_customers')}'").fetchone()[0]
+
         audience_counts = AudienceCounts(
             all=agg_row[0],
             shippers=agg_row[1],
             subagents=agg_row[2],
             overseas=agg_row[3],
             with_contacts=agg_row[4],
+            active_total=active_total,
+            inactive_total=inactive_total,
+            all_total=all_total,
         )
 
         # 3. Paginated Data Query
@@ -892,10 +901,16 @@ def search_apollo_contacts(
                 ).fetchone()
                 is_company_self = False
                 if org_info:
-                    org_name = (org_info[0] or "").lower()
-                    org_dom = (org_info[1] or "").lower()
+                    org_name = (org_info[0] or "").strip().lower()
+                    org_dom = (org_info[1] or "").strip().lower()
                     s_clean = search.strip().lower()
-                    if s_clean in org_name or org_name in s_clean or (org_dom and org_dom in s_clean):
+                    clean_s_corp = clean_corporate_term(s_clean)
+                    clean_org_corp = clean_corporate_term(org_name)
+                    if (
+                        s_clean == org_name
+                        or (clean_s_corp and clean_s_corp == clean_org_corp)
+                        or (org_dom and s_clean == org_dom)
+                    ):
                         is_company_self = True
                 if not is_company_self:
                     pat = f"%{search.strip().lower()}%"
@@ -1195,16 +1210,100 @@ def search_apollo_contacts(
         raise _handle_db_exception("Database query failure", e, data_source)
 
 
+@router.get("/leads/facets", summary="Retrieve JFLL customer sidebar facet counts (admin only)")
+def get_leads_facets(
+    status: str | None = Query(default="Active", description="Filter dataset: 'Active', 'Not Active', or 'All'"),
+    authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
+):
+    """Returns DuckDB-computed facet counts for JFLL Customers (guarded by Permission.ADMIN_PORTAL)."""
+    require_permission(Permission.ADMIN_PORTAL)(authorization, x_device_fingerprint=x_device_fingerprint)
+    if status and status not in ALLOWED_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status '{status}'. Must be one of: {list(ALLOWED_STATUSES)}",
+        )
+    con = get_db_connection()
+    try:
+        if status and status.lower() == "all":
+            dataset_name = "all_customers"
+            rev_col = '"Total Business from 1.04.2024 till date"'
+        elif status == "Not Active":
+            dataset_name = "inactive"
+            rev_col = '"Total Business from 1.04.2024 till date"'
+        else:
+            dataset_name = "active"
+            rev_col = '"Total Business Received From Cusomer In Last 3 Month"'
+
+        data_source = get_data_source(con, dataset=dataset_name)
+        active_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='active')}'").fetchone()[0]
+        inactive_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='inactive')}'").fetchone()[0]
+        all_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='all_customers')}'").fetchone()[0]
+
+        def _facet(col_expr: str) -> list[dict[str, Any]]:
+            q_rows = con.execute(
+                f"SELECT {col_expr} as lbl, count(*) as cnt FROM '{data_source}' "
+                f"WHERE {col_expr} IS NOT NULL AND length(trim(CAST({col_expr} AS VARCHAR))) > 0 "
+                f"GROUP BY lbl ORDER BY cnt DESC, lbl ASC"
+            ).fetchall()
+            return [{"label": str(r[0]), "count": int(r[1])} for r in q_rows]
+
+        rev_row = con.execute(f"""
+            SELECT
+                count(CASE WHEN {rev_col} >= 10000000 THEN 1 END),
+                count(CASE WHEN {rev_col} >= 2500000 AND {rev_col} < 10000000 THEN 1 END),
+                count(CASE WHEN {rev_col} >= 500000 AND {rev_col} < 2500000 THEN 1 END),
+                count(CASE WHEN {rev_col} >= 100000 AND {rev_col} < 500000 THEN 1 END),
+                count(CASE WHEN {rev_col} < 100000 THEN 1 END)
+            FROM '{data_source}'
+        """).fetchone()
+
+        contact_row = con.execute(f"""
+            SELECT
+                count(CASE WHEN "Mobile Number" IS NOT NULL AND length(trim("Mobile Number")) > 0 AND trim("Mobile Number") NOT IN ('-', '--', '---', '+91-', '+91', 'N/A', 'NA', 'null', 'none') THEN 1 END),
+                count(CASE WHEN "Email" IS NOT NULL AND length(trim("Email")) > 0 THEN 1 END),
+                count(CASE WHEN "Contact Person Name" IS NOT NULL AND length(trim("Contact Person Name")) > 0 THEN 1 END)
+            FROM '{data_source}'
+        """).fetchone()
+
+        return {
+            "active_total": int(active_total),
+            "inactive_total": int(inactive_total),
+            "all_total": int(all_total),
+            "customer_groups": _facet('"Customer Group"'),
+            "types": _facet('"Type"'),
+            "credit_statuses": _facet('"Credit Status"'),
+            "sales_persons": _facet('"Sales Person"'),
+            "revenue_ranges": [
+                {"id": "1cr_plus", "label": "₹1 Cr+", "count": int(rev_row[0])},
+                {"id": "25l_1cr", "label": "₹25 L – ₹1 Cr", "count": int(rev_row[1])},
+                {"id": "5l_25l", "label": "₹5 L – ₹25 L", "count": int(rev_row[2])},
+                {"id": "1l_5l", "label": "₹1 L – ₹5 L", "count": int(rev_row[3])},
+                {"id": "under_1l", "label": "Under ₹1 L", "count": int(rev_row[4])},
+            ],
+            "contact_readiness": {
+                "with_phone": int(contact_row[0]),
+                "with_email": int(contact_row[1]),
+                "with_contact_person": int(contact_row[2]),
+            },
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise _handle_db_exception("Leads facets query failure", e, "leads")
+
+
 @router.get("/leads/export", summary="Export customer leads as RFC-4180 CSV")
 @router.post("/leads/export", summary="Export customer leads as RFC-4180 CSV")
 @router.get("/leads/export-csv", summary="Export customer leads as RFC-4180 CSV")
 def export_leads_csv(
     authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """
-    Exports leads as CSV. Guarded by Permission.EXPORT_CSV.
+    Exports JFLL Customer leads as CSV. Restricted to administrators (Permission.ADMIN_PORTAL).
     """
-    require_permission(Permission.EXPORT_CSV)(authorization)
+    require_permission(Permission.ADMIN_PORTAL)(authorization, x_device_fingerprint=x_device_fingerprint)
     csv_header = "id,customer_name,customer_group,credit_status,status\n"
     return Response(
         content=csv_header,
@@ -1217,11 +1316,12 @@ def export_leads_csv(
 @router.post("/apollo/leads/export", summary="Export Apollo commercial freight leads as CSV")
 def export_apollo_leads_csv(
     authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """
     Exports Apollo leads as CSV. Guarded by Permission.EXPORT_CSV.
     """
-    require_permission(Permission.EXPORT_CSV)(authorization)
+    require_permission(Permission.EXPORT_CSV)(authorization, x_device_fingerprint=x_device_fingerprint)
     csv_header = "person_id,person_name,job_title,organization_name,contact_country,email\n"
     return Response(
         content=csv_header,
@@ -1254,7 +1354,7 @@ def list_hot_leads(
             page=page,
             page_size=page_size,
             total_records=0,
-            total_pages=1,
+            total_pages=0,
             has_next=False,
             data=[],
             metrics=HotLeadsMetrics(region=normalized_region),
@@ -1513,12 +1613,15 @@ def update_hot_lead_contact_details(
     Persists sales coordinator added/updated contact details (phone, contact person, email, notes)
     directly to SQLite and Aurora DSQL database.
     """
-    session = require_auth(authorization, "hot leads", x_device_fingerprint=x_device_fingerprint)
+    session = require_permission(Permission.LOG_APPROACH)(authorization, x_device_fingerprint=x_device_fingerprint)
     updater = session.get("name") or session.get("sub") or session.get("email") or "Sales Coordinator"
 
-    con = get_db_connection()
-    data_source = get_data_source(con, "client_tax_cross_reference")
-    row = con.execute(f"SELECT customer_name, gstin FROM '{data_source}' WHERE sr_no = ?", [sr_no]).fetchone()
+    try:
+        con = get_db_connection()
+        data_source = get_data_source(con, "client_tax_cross_reference")
+        row = con.execute(f"SELECT customer_name, gstin FROM '{data_source}' WHERE sr_no = ?", [sr_no]).fetchone()
+    except Exception as e:
+        raise _handle_db_exception("Hot leads contact update query failure", e, data_source if "data_source" in locals() else "client_tax_cross_reference")
     if not row:
         raise HTTPException(status_code=404, detail=f"Hot lead with sr_no {sr_no} not found")
 

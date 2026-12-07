@@ -19,6 +19,22 @@ export const DEFAULT_ANONYMOUS_SESSION: UserSession = {
   token: '',
 };
 
+const isProdEnv = (): boolean =>
+  typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
+
+function parseValidSession(raw: string | null): UserSession | null {
+  if (!raw) return null;
+  const parsed = JSON.parse(raw) as UserSession;
+  if (parsed?.expiresAt) {
+    const expMs = Date.parse(parsed.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      clearStoredSession();
+      return null;
+    }
+  }
+  return parsed;
+}
+
 /**
  * Retrieves the persisted UserSession safely across browser tabs.
  * Checks localStorage first for cross-tab persistence, falling back to sessionStorage or in-memory session.
@@ -27,16 +43,23 @@ export function getStoredSession(): UserSession | null {
   try {
     if (typeof window !== 'undefined') {
       if (window.localStorage) {
-        const raw = window.localStorage.getItem(AUTH_STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        const parsed = parseValidSession(window.localStorage.getItem(AUTH_STORAGE_KEY));
+        if (parsed) return parsed;
       }
       if (window.sessionStorage) {
-        const raw = window.sessionStorage.getItem(AUTH_STORAGE_KEY);
-        if (raw) return JSON.parse(raw);
+        const parsed = parseValidSession(window.sessionStorage.getItem(AUTH_STORAGE_KEY));
+        if (parsed) return parsed;
       }
     }
   } catch {
     // Graceful handling of storage access exceptions
+  }
+  if (_inMemorySession?.expiresAt) {
+    const expMs = Date.parse(_inMemorySession.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= Date.now()) {
+      clearStoredSession();
+      return null;
+    }
   }
   return _inMemorySession;
 }
@@ -220,6 +243,7 @@ export async function loginUser(credentials: LoginCredentials): Promise<UserSess
       name: data.name,
       role: data.role,
       token: data.token,
+      expiresAt: data.expires_at,
       requires_password_setup: Boolean(data.requires_password_setup),
       permissions: data.permissions,
     };
@@ -237,6 +261,10 @@ export async function loginUser(credentials: LoginCredentials): Promise<UserSess
       msg.includes('Authentication failed with status HTTP')
     ) {
       throw err;
+    }
+
+    if (isProdEnv()) {
+      throw new AuthError('Authentication server unreachable. Please verify network connectivity and try again.');
     }
 
     console.warn('[AuthService] Backend API unreachable, checking offline enterprise credentials:', err);
@@ -339,6 +367,7 @@ export async function setUserPassword(email: string, newPassword: string): Promi
       name: data.name,
       role: data.role,
       token: data.token,
+      expiresAt: data.expires_at,
       requires_password_setup: Boolean(data.requires_password_setup),
       permissions: data.permissions,
     };
@@ -358,6 +387,10 @@ export async function setUserPassword(email: string, newPassword: string): Promi
       msg.includes('Password must be at least')
     ) {
       throw err;
+    }
+
+    if (isProdEnv()) {
+      throw new AuthError('Unable to reach authentication server to set password.');
     }
 
     // Offline fallback for development or test environments

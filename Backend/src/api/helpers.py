@@ -1,7 +1,9 @@
+import ipaddress
 import re
 from typing import Any
 
 from fastapi import Header, HTTPException, Request
+from fastapi.params import Header as HeaderType
 from fastapi.params import Query as QueryType
 
 from src.api.access_control import (
@@ -47,7 +49,15 @@ def get_client_ip(request: Request) -> str:
     # 1. AWS CloudFront edge viewer IP (trusted edge header set by AWS CloudFront)
     cf_viewer = request.headers.get("cloudfront-viewer-address")
     if cf_viewer:
-        candidate = cf_viewer.split("]:")[0].lstrip("[") if "]:" in cf_viewer else cf_viewer.rsplit(":", 1)[0]
+        raw_cf = cf_viewer.split(",")[0].strip()
+        candidate = raw_cf
+        try:
+            ipaddress.ip_address(raw_cf)
+        except ValueError:
+            if "]:" in raw_cf:
+                candidate = raw_cf.split("]:", 1)[0].lstrip("[")
+            elif raw_cf.count(":") == 1:
+                candidate = raw_cf.rsplit(":", 1)[0]
         cleaned = _clean_ip_header(candidate)
         if cleaned:
             return cleaned
@@ -174,6 +184,10 @@ def require_permission(perm: Permission):
         authorization: str | None = Header(None),
         x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
     ) -> dict[str, Any]:
+        if isinstance(authorization, HeaderType):
+            authorization = None
+        if isinstance(x_device_fingerprint, HeaderType):
+            x_device_fingerprint = None
         user = _validate_bearer_session(
             authorization,
             x_device_fingerprint=x_device_fingerprint,
@@ -231,11 +245,15 @@ def require_role(allowed_roles: set[str] | list[str]):
         authorization: str | None = Header(None),
         x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
     ) -> dict[str, Any]:
+        if isinstance(authorization, HeaderType):
+            authorization = None
+        if isinstance(x_device_fingerprint, HeaderType):
+            x_device_fingerprint = None
         user = _validate_bearer_session(
             authorization,
             x_device_fingerprint=x_device_fingerprint,
             resource_name="role-protected-resource",
-            check_password_setup=False,
+            check_password_setup=True,
         )
         if user is not None:
             user_email = user.get("sub", "").strip().lower()

@@ -31,7 +31,8 @@ import {
   APPROACH_STATUS_CHANGED_EVENT,
   getCachedApproachStatus,
 } from '@/services/approachLogService';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
+import { toSafeExternalUrl } from '@/types/apolloLead';
 import { logger } from '@/utils/logger';
 
 interface HotLeadDetailDrawerProps {
@@ -59,7 +60,7 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [, setApproachVersion] = useState<number>(0);
-  const isViewer = currentUser?.role === 'Viewer';
+  const isViewer = isViewerUser(currentUser);
 
   useEffect(() => {
     const handleApproachUpdate = () => setApproachVersion((v) => v + 1);
@@ -317,18 +318,20 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
                     Save failed
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsEditingContact(!isEditingContact);
-                    setSaveError(null);
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
-                  title="Edit contact details (persists directly to database)"
-                >
-                  <Pencil className="w-3 h-3" />
-                  <span>{isEditingContact ? 'Cancel' : 'Edit Contacts'}</span>
-                </button>
+                {!isViewer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingContact(!isEditingContact);
+                      setSaveError(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors cursor-pointer"
+                    title="Edit contact details (persists directly to database)"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>{isEditingContact ? 'Cancel' : 'Edit Contacts'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
@@ -538,18 +541,21 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
                     </p>
                   </div>
 
-                  {lead.linkedinProfile && lead.linkedinProfile !== '-' && (
-                    <a
-                      href={lead.linkedinProfile}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-colors shrink-0 shadow-2xs"
-                    >
-                      <Linkedin className="w-3.5 h-3.5 fill-current" />
-                      <span>LinkedIn</span>
-                      <ExternalLink className="w-3 h-3" />
-                    </a>
-                  )}
+                  {(() => {
+                    const safeLinkedin = toSafeExternalUrl(lead.linkedinProfile);
+                    return safeLinkedin ? (
+                      <a
+                        href={safeLinkedin}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 transition-colors shrink-0 shadow-2xs"
+                      >
+                        <Linkedin className="w-3.5 h-3.5 fill-current" />
+                        <span>LinkedIn</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    ) : null;
+                  })()}
                 </div>
 
                 {lead.decisionMakerEmail && lead.decisionMakerEmail !== '-' && (

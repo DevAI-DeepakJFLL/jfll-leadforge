@@ -27,7 +27,7 @@ import {
   saveDraftToSession,
   loadDraftFromSession,
 } from '@/services/reportService';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
 
 export interface ReportViewProps {
   initialCompany?: string | null;
@@ -120,7 +120,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
   initialIsLoading = false,
 }) => {
   const defaultPreparedBy = currentUser?.name || 'Jet Freight Sales Team';
-  const isViewer = currentUser?.role === 'Viewer';
+  const isViewer = isViewerUser(currentUser);
   const [searchQuery, setSearchQuery] = useState(initialCompany || '');
   const [selectedLeadId, setSelectedLeadId] = useState<string | null>(initialLeadId);
   const [selectedSource, setSelectedSource] = useState<string | null>(initialSource);

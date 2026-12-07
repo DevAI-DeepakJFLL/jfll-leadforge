@@ -69,7 +69,7 @@ export async function syncPendingApproachOutbox(): Promise<number> {
     const items = getPendingOutbox();
     if (items.length === 0) return 0;
 
-    const remaining: ApproachOutboxItem[] = [];
+    const processedIds = new Set<string>();
     let syncedCount = 0;
 
     for (const item of items) {
@@ -94,6 +94,7 @@ export async function syncPendingApproachOutbox(): Promise<number> {
 
         if (res.ok) {
           syncedCount++;
+          processedIds.add(item.id);
           continue;
         }
 
@@ -106,15 +107,18 @@ export async function syncPendingApproachOutbox(): Promise<number> {
             detail: errData.detail || res.statusText,
             item,
           });
+          processedIds.add(item.id);
           continue;
         }
       } catch {
         // Network offline or connectivity error: retain item for next sync
       }
-      remaining.push(item);
     }
 
-    savePendingOutbox(remaining);
+    if (processedIds.size > 0) {
+      const latestOutbox = getPendingOutbox();
+      savePendingOutbox(latestOutbox.filter((item) => !processedIds.has(item.id)));
+    }
     if (syncedCount > 0) {
       logger.info('APPROACH_SERVICE', `Successfully synced ${syncedCount} offline approach logs to server.`);
     }
@@ -278,7 +282,10 @@ export function hydrateBulkCaches(): void {
   }
 }
 
+const _hydratedEntityTypes = new Set<ApproachEntityType>();
+
 export function clearCachedBulkStatuses(): void {
+  _hydratedEntityTypes.clear();
   cachedBulkStatuses.datamyne = {};
   cachedBulkStatuses.jfll_customer = {};
   cachedBulkStatuses.hot_leads = {};
@@ -293,36 +300,48 @@ export function clearCachedBulkStatuses(): void {
   cachedBulkCompanyNotes.hot_leads = {};
 }
 
+export function clearApproachLogCaches(purgeStorage: boolean = false): void {
+  clearCachedBulkStatuses();
+  _cachedLocalStore = null;
+  if (purgeStorage && typeof window !== 'undefined') {
+    try {
+      window.localStorage?.removeItem(APPROACH_STORAGE_KEY);
+      window.localStorage?.removeItem(OUTBOX_STORAGE_KEY);
+      (['datamyne', 'jfll_customer', 'hot_leads'] as ApproachEntityType[]).forEach((t) => {
+        const key = getBulkApproachStorageKey(t);
+        window.sessionStorage?.removeItem(key);
+        window.localStorage?.removeItem(key);
+      });
+    } catch {}
+  }
+}
+
 // Hydrate bulk caches on module initialization
 hydrateBulkCaches();
 
 function ensureBulkCacheHydrated(entityType: ApproachEntityType): void {
-  const isStatusesEmpty =
-    !cachedBulkStatuses[entityType] || Object.keys(cachedBulkStatuses[entityType]).length === 0;
-  const isNotesEmpty =
-    !cachedBulkNotes[entityType] || Object.keys(cachedBulkNotes[entityType]).length === 0;
-  const isCompanyStatusesEmpty =
-    !cachedBulkCompanyStatuses[entityType] ||
-    Object.keys(cachedBulkCompanyStatuses[entityType]).length === 0;
-  const isCompanyNotesEmpty =
-    !cachedBulkCompanyNotes[entityType] ||
-    Object.keys(cachedBulkCompanyNotes[entityType]).length === 0;
+  if (_hydratedEntityTypes.has(entityType)) return;
+  _hydratedEntityTypes.add(entityType);
 
-  if (isStatusesEmpty || isNotesEmpty || isCompanyStatusesEmpty || isCompanyNotesEmpty) {
-    const data = loadPersistedBulkData(entityType);
-    if (data) {
-      if (isStatusesEmpty && data.statuses) {
-        cachedBulkStatuses[entityType] = { ...data.statuses };
-      }
-      if (isNotesEmpty && data.notes) {
-        cachedBulkNotes[entityType] = { ...data.notes };
-      }
-      if (isCompanyStatusesEmpty && data.company_statuses) {
-        cachedBulkCompanyStatuses[entityType] = { ...data.company_statuses };
-      }
-      if (isCompanyNotesEmpty && data.company_notes) {
-        cachedBulkCompanyNotes[entityType] = { ...data.company_notes };
-      }
+  const data = loadPersistedBulkData(entityType);
+  if (data) {
+    if (data.statuses) {
+      cachedBulkStatuses[entityType] = { ...data.statuses, ...cachedBulkStatuses[entityType] };
+    }
+    if (data.notes) {
+      cachedBulkNotes[entityType] = { ...data.notes, ...cachedBulkNotes[entityType] };
+    }
+    if (data.company_statuses) {
+      cachedBulkCompanyStatuses[entityType] = {
+        ...data.company_statuses,
+        ...cachedBulkCompanyStatuses[entityType],
+      };
+    }
+    if (data.company_notes) {
+      cachedBulkCompanyNotes[entityType] = {
+        ...data.company_notes,
+        ...cachedBulkCompanyNotes[entityType],
+      };
     }
   }
 }
@@ -332,7 +351,6 @@ export function getCachedApproachStatus(
   entityId: string,
   companyName?: string | null
 ): SalesStatus {
-  // If in-memory cache is empty, check stored bulk data
   ensureBulkCacheHydrated(entityType);
 
   if (cachedBulkStatuses[entityType]?.[entityId]) {
@@ -342,22 +360,6 @@ export function getCachedApproachStatus(
     const norm = companyName.trim().toLowerCase();
     if (cachedBulkCompanyStatuses[entityType]?.[norm]) {
       return cachedBulkCompanyStatuses[entityType][norm];
-    }
-  }
-
-  // Check stored bulk data directly if not yet in memory
-  const storedData = loadPersistedBulkData(entityType);
-  if (storedData) {
-    if (storedData.statuses?.[entityId]) {
-      cachedBulkStatuses[entityType][entityId] = storedData.statuses[entityId];
-      return storedData.statuses[entityId];
-    }
-    if (companyName && companyName.trim()) {
-      const norm = companyName.trim().toLowerCase();
-      if (storedData.company_statuses?.[norm]) {
-        cachedBulkCompanyStatuses[entityType][norm] = storedData.company_statuses[norm];
-        return storedData.company_statuses[norm];
-      }
     }
   }
 
@@ -390,7 +392,6 @@ export function getCachedApproachLatestNote(
   entityId: string,
   companyName?: string | null
 ): string {
-  // If in-memory cache is empty, check stored bulk data
   ensureBulkCacheHydrated(entityType);
 
   if (cachedBulkNotes[entityType]?.[entityId]) {
@@ -400,22 +401,6 @@ export function getCachedApproachLatestNote(
     const norm = companyName.trim().toLowerCase();
     if (cachedBulkCompanyNotes[entityType]?.[norm]) {
       return cachedBulkCompanyNotes[entityType][norm];
-    }
-  }
-
-  // Check stored bulk data directly if not yet in memory
-  const storedData = loadPersistedBulkData(entityType);
-  if (storedData) {
-    if (storedData.notes?.[entityId]) {
-      cachedBulkNotes[entityType][entityId] = storedData.notes[entityId];
-      return storedData.notes[entityId];
-    }
-    if (companyName && companyName.trim()) {
-      const norm = companyName.trim().toLowerCase();
-      if (storedData.company_notes?.[norm]) {
-        cachedBulkCompanyNotes[entityType][norm] = storedData.company_notes[norm];
-        return storedData.company_notes[norm];
-      }
     }
   }
 
@@ -525,10 +510,17 @@ export function isNetworkError(err: unknown): boolean {
   );
 }
 
+let _cachedLocalStore: Record<string, LocalStorageRecord> | null = null;
+const MAX_LOCAL_STORE_ENTRIES = 200;
+
 function getLocalStore(): Record<string, LocalStorageRecord> {
+  if (_cachedLocalStore) {
+    return _cachedLocalStore;
+  }
   try {
     const raw = localStorage.getItem(APPROACH_STORAGE_KEY);
-    return raw ? JSON.parse(raw) : {};
+    _cachedLocalStore = raw ? JSON.parse(raw) : {};
+    return _cachedLocalStore!;
   } catch (err) {
     logger.warn('APPROACH_SERVICE', 'Failed to read local approach store', { error: String(err) });
     return {};
@@ -536,10 +528,29 @@ function getLocalStore(): Record<string, LocalStorageRecord> {
 }
 
 function saveLocalStore(store: Record<string, LocalStorageRecord>): void {
+  const keys = Object.keys(store);
+  let targetStore = store;
+  if (keys.length > MAX_LOCAL_STORE_ENTRIES) {
+    const keepKeys = keys.slice(-MAX_LOCAL_STORE_ENTRIES);
+    targetStore = {};
+    for (const k of keepKeys) {
+      targetStore[k] = store[k];
+    }
+  }
+  _cachedLocalStore = targetStore;
   try {
-    localStorage.setItem(APPROACH_STORAGE_KEY, JSON.stringify(store));
+    localStorage.setItem(APPROACH_STORAGE_KEY, JSON.stringify(targetStore));
   } catch (err) {
-    logger.warn('APPROACH_SERVICE', 'Failed to write local approach store', { error: String(err) });
+    logger.warn('APPROACH_SERVICE', 'Failed to write local approach store, pruning older entries', { error: String(err) });
+    try {
+      const prunedKeys = Object.keys(targetStore).slice(-Math.floor(MAX_LOCAL_STORE_ENTRIES / 2));
+      const pruned: Record<string, LocalStorageRecord> = {};
+      for (const k of prunedKeys) {
+        pruned[k] = targetStore[k];
+      }
+      _cachedLocalStore = pruned;
+      localStorage.setItem(APPROACH_STORAGE_KEY, JSON.stringify(pruned));
+    } catch {}
   }
 }
 
@@ -790,7 +801,8 @@ export async function convertClientToActive(
       store[`${entityType}:${entityId}`] = data;
       saveLocalStore(store);
 
-      notifyApproachStatusUpdated(entityType, entityId, 'Converted to Active', true);
+      const resolvedCompany = (payload as { company_name?: string }).company_name;
+      notifyApproachStatusUpdated(entityType, entityId, 'Converted to Active', true, resolvedCompany, payload.note);
       return data;
     }
 
@@ -861,7 +873,8 @@ export async function convertClientToActive(
       payload,
     });
 
-    notifyApproachStatusUpdated(entityType, entityId, 'Converted to Active', true);
+    const resolvedCompany = (payload as { company_name?: string }).company_name;
+    notifyApproachStatusUpdated(entityType, entityId, 'Converted to Active', true, resolvedCompany, payload.note);
     return { ...entity, is_offline_pending: true };
   }
 }

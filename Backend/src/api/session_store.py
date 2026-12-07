@@ -18,6 +18,7 @@ from src.api.logger import logger
 # session checks and revocations to Redis key `session:{email}` with 24-hour TTL.
 ACTIVE_USER_SESSIONS: dict[str, str] = {}
 ACTIVE_USER_DEVICES: dict[str, dict[str, Any]] = {}
+_CLEARED_SESSIONS: set[str] = set()
 _SESSION_LOCK = threading.Lock()
 
 _REDIS_CLIENT = None
@@ -60,9 +61,10 @@ def set_active_session(
     if not email or not session_id:
         return
     clean = email.strip().lower()
-    clean_fp = device_fingerprint.strip() if device_fingerprint else None
+    clean_fp = device_fingerprint.strip() if isinstance(device_fingerprint, str) and device_fingerprint.strip() else None
     if _REDIS_CLIENT:
         try:
+            _REDIS_CLIENT.delete(f"session_cleared:{clean}")
             _REDIS_CLIENT.set(f"session:{clean}", session_id, ex=ttl_seconds)
             if clean_fp:
                 existing_json = _REDIS_CLIENT.get(f"session_dev:{clean}")
@@ -88,6 +90,7 @@ def set_active_session(
         except Exception as err:
             logger.debug(f"Redis set failed for session:{clean}: {err}")
     with _SESSION_LOCK:
+        _CLEARED_SESSIONS.discard(clean)
         ACTIVE_USER_SESSIONS[clean] = session_id
         current_dev = ACTIVE_USER_DEVICES.get(clean)
         
@@ -123,6 +126,17 @@ def is_session_valid_on_device(
     
     active_sess = get_active_session(clean)
     if active_sess is None:
+        was_cleared = False
+        if _REDIS_CLIENT:
+            try:
+                was_cleared = bool(_REDIS_CLIENT.get(f"session_cleared:{clean}"))
+            except Exception as err:
+                logger.debug(f"Redis get failed for session_cleared:{clean}: {err}")
+        if not was_cleared:
+            with _SESSION_LOCK:
+                was_cleared = clean in _CLEARED_SESSIONS
+        if was_cleared:
+            return False
         set_active_session(clean, session_id, device_fingerprint=device_fingerprint)
         return True
     
@@ -130,7 +144,7 @@ def is_session_valid_on_device(
         return True
 
     # Session ID differs from the single latest one; verify if on the same identified device
-    clean_fp = device_fingerprint.strip() if device_fingerprint else None
+    clean_fp = device_fingerprint.strip() if isinstance(device_fingerprint, str) and device_fingerprint.strip() else None
     if not clean_fp:
         return False
 
@@ -170,9 +184,11 @@ def clear_active_session(email: str) -> str | None:
         try:
             _REDIS_CLIENT.delete(f"session:{clean}")
             _REDIS_CLIENT.delete(f"session_dev:{clean}")
+            _REDIS_CLIENT.set(f"session_cleared:{clean}", "1", ex=86400)
         except Exception as err:
             logger.debug(f"Redis delete failed for session:{clean}: {err}")
     with _SESSION_LOCK:
+        _CLEARED_SESSIONS.add(clean)
         ACTIVE_USER_DEVICES.pop(clean, None)
         return ACTIVE_USER_SESSIONS.pop(clean, None)
 
@@ -180,6 +196,7 @@ def clear_active_session(email: str) -> str | None:
 def clear_all_sessions() -> None:
     """Clear all active sessions (primarily for test resets)."""
     with _SESSION_LOCK:
+        _CLEARED_SESSIONS.clear()
         ACTIVE_USER_DEVICES.clear()
         ACTIVE_USER_SESSIONS.clear()
 

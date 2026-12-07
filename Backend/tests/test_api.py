@@ -2,9 +2,15 @@ import os
 
 from fastapi.testclient import TestClient
 
+from src.api.auth import create_token
 from src.api.main import app
 
 client = TestClient(app)
+
+
+def _admin_headers() -> dict[str, str]:
+    token, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak Naidu", "role": "Tech Lead"})
+    return {"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
 
 
 def test_health_check():
@@ -16,7 +22,7 @@ def test_health_check():
 
 
 def test_list_leads_pagination():
-    response = client.get("/api/v1/leads?page=1&page_size=10&status=Active")
+    response = client.get("/api/v1/leads?page=1&page_size=10&status=Active", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["page"] == 1
@@ -31,7 +37,7 @@ def test_list_leads_pagination():
 
 def test_list_leads_filtering_by_tab_and_group():
     # Filter by Shipper / Consignee tab
-    response = client.get("/api/v1/leads?tab=shippers&page=1&page_size=10")
+    response = client.get("/api/v1/leads?tab=shippers&page=1&page_size=10", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_records"] == 227
@@ -39,7 +45,7 @@ def test_list_leads_filtering_by_tab_and_group():
         assert item["customer_group"] == "Shipper / Consignee"
 
     # Multi-select customer group
-    response = client.get("/api/v1/leads?customer_groups=Overseas+Agent")
+    response = client.get("/api/v1/leads?customer_groups=Overseas+Agent", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_records"] == 24
@@ -48,7 +54,7 @@ def test_list_leads_filtering_by_tab_and_group():
 def test_list_leads_filtering_by_credit_status():
     """Verify that credit_status and credit_statuses filters return matching records."""
     # Single credit status filter
-    res_approved = client.get("/api/v1/leads?status=Active&credit_status=approved")
+    res_approved = client.get("/api/v1/leads?status=Active&credit_status=approved", headers=_admin_headers())
     assert res_approved.status_code == 200
     payload = res_approved.json()
     assert payload["total_records"] == 396
@@ -56,7 +62,7 @@ def test_list_leads_filtering_by_credit_status():
         assert item["credit_status"] == "approved"
 
     # Multi-select credit statuses
-    res_multi = client.get("/api/v1/leads?status=Active&credit_statuses=blocked&credit_statuses=high_risk")
+    res_multi = client.get("/api/v1/leads?status=Active&credit_statuses=blocked&credit_statuses=high_risk", headers=_admin_headers())
     assert res_multi.status_code == 200
     payload_multi = res_multi.json()
     assert payload_multi["total_records"] == 57 + 24  # 81
@@ -67,7 +73,7 @@ def test_list_leads_filtering_by_credit_status():
 def test_list_leads_filtering_by_sales_person():
     """Verify that sales_person and sales_persons filters return matching records."""
     # Single sales person filter
-    res_sp = client.get("/api/v1/leads?status=Active&sales_person=Narendra+Gupta")
+    res_sp = client.get("/api/v1/leads?status=Active&sales_person=Narendra+Gupta", headers=_admin_headers())
     assert res_sp.status_code == 200
     payload = res_sp.json()
     assert payload["total_records"] == 55
@@ -75,7 +81,7 @@ def test_list_leads_filtering_by_sales_person():
         assert item["sales_person"] == "Narendra Gupta"
 
     # Multi-select sales persons
-    res_multi = client.get("/api/v1/leads?status=Active&sales_persons=Irfan+Shaikh&sales_persons=Samuel+Prabhu")
+    res_multi = client.get("/api/v1/leads?status=Active&sales_persons=Irfan+Shaikh&sales_persons=Samuel+Prabhu", headers=_admin_headers())
     assert res_multi.status_code == 200
     payload_multi = res_multi.json()
     assert payload_multi["total_records"] == 82
@@ -86,7 +92,7 @@ def test_list_leads_filtering_by_sales_person():
 def test_list_leads_filtering_by_revenue():
     """Verify that revenue_ranges and min_revenue filters return matching records."""
     # 1. Mega / Enterprise range (₹1 Crore+) -> 25 accounts
-    res_1cr = client.get("/api/v1/leads?status=Active&revenue_ranges=1cr_plus")
+    res_1cr = client.get("/api/v1/leads?status=Active&revenue_ranges=1cr_plus", headers=_admin_headers())
     assert res_1cr.status_code == 200
     payload_1cr = res_1cr.json()
     assert payload_1cr["total_records"] == 25
@@ -95,7 +101,7 @@ def test_list_leads_filtering_by_revenue():
         assert item["business_last_3m"] >= 10000000
 
     # 2. Starter range (Under ₹1 Lakh) -> 144 accounts
-    res_starter = client.get("/api/v1/leads?status=Active&revenue_ranges=under_1l")
+    res_starter = client.get("/api/v1/leads?status=Active&revenue_ranges=under_1l", headers=_admin_headers())
     assert res_starter.status_code == 200
     payload_starter = res_starter.json()
     assert payload_starter["total_records"] == 144
@@ -104,13 +110,13 @@ def test_list_leads_filtering_by_revenue():
         assert item["business_last_3m"] < 100000
 
     # 3. Multi-range combination (1cr_plus + 25l_1cr) -> 25 + 62 = 87 accounts
-    res_multi = client.get("/api/v1/leads?status=Active&revenue_ranges=1cr_plus&revenue_ranges=25l_1cr")
+    res_multi = client.get("/api/v1/leads?status=Active&revenue_ranges=1cr_plus&revenue_ranges=25l_1cr", headers=_admin_headers())
     assert res_multi.status_code == 200
     payload_multi = res_multi.json()
     assert payload_multi["total_records"] == 87
 
     # 4. Inactive customers with revenue filter -> 89 records matching Total Business
-    res_inact = client.get("/api/v1/leads?status=Not+Active&revenue_ranges=1cr_plus")
+    res_inact = client.get("/api/v1/leads?status=Not+Active&revenue_ranges=1cr_plus", headers=_admin_headers())
     assert res_inact.status_code == 200
     assert res_inact.json()["total_records"] == 89
 
@@ -118,7 +124,7 @@ def test_list_leads_filtering_by_revenue():
 def test_list_leads_column_sorting():
     """Verify that column-header sorting works accurately for salespeople."""
     # 1. Sort by Recent Revenue descending (Top revenue accounts first)
-    res_rev = client.get("/api/v1/leads?status=Active&sort_by=businessLast3m&sort_order=desc")
+    res_rev = client.get("/api/v1/leads?status=Active&sort_by=businessLast3m&sort_order=desc", headers=_admin_headers())
     assert res_rev.status_code == 200
     data_rev = res_rev.json()["data"]
     assert len(data_rev) > 0
@@ -130,7 +136,7 @@ def test_list_leads_column_sorting():
             assert data_rev[i]["business_last_3m"] >= data_rev[i+1]["business_last_3m"]
 
     # 2. Sort by Full Name descending (Z-A)
-    res_name = client.get("/api/v1/leads?status=Active&sort_by=fullName&sort_order=desc")
+    res_name = client.get("/api/v1/leads?status=Active&sort_by=fullName&sort_order=desc", headers=_admin_headers())
     assert res_name.status_code == 200
     data_name = res_name.json()["data"]
     assert len(data_name) > 0
@@ -139,14 +145,14 @@ def test_list_leads_column_sorting():
 
 def test_list_leads_dynamic_audience_counts():
     # Baseline active leads count
-    res_base = client.get("/api/v1/leads?status=Active")
+    res_base = client.get("/api/v1/leads?status=Active", headers=_admin_headers())
     assert res_base.status_code == 200
     base_counts = res_base.json()["audience_counts"]
     assert base_counts["all"] == 574
     assert base_counts["shippers"] == 227
 
     # Filtered by customer group
-    res_filtered = client.get("/api/v1/leads?status=Active&customer_groups=Shipper+%2F+Consignee")
+    res_filtered = client.get("/api/v1/leads?status=Active&customer_groups=Shipper+%2F+Consignee", headers=_admin_headers())
     assert res_filtered.status_code == 200
     filtered_payload = res_filtered.json()
     filtered_counts = filtered_payload["audience_counts"]
@@ -157,7 +163,7 @@ def test_list_leads_dynamic_audience_counts():
     assert filtered_counts["overseas"] == 0
 
     # Filtered by search query
-    res_search = client.get("/api/v1/leads?status=Active&search=3S+CORPORATION")
+    res_search = client.get("/api/v1/leads?status=Active&search=3S+CORPORATION", headers=_admin_headers())
     assert res_search.status_code == 200
     search_payload = res_search.json()
     assert search_payload["audience_counts"]["all"] == search_payload["total_records"]
@@ -165,7 +171,7 @@ def test_list_leads_dynamic_audience_counts():
 
 
 def test_list_leads_not_active_dataset():
-    response = client.get("/api/v1/leads?status=Not+Active&page=1&page_size=25")
+    response = client.get("/api/v1/leads?status=Not+Active&page=1&page_size=25", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_records"] == 1611
@@ -177,7 +183,7 @@ def test_list_leads_not_active_dataset():
 def test_list_leads_not_active_revenue_filtering_and_sorting():
     """Verify revenue filtering and sorting work on Inactive customers."""
     # 1. Revenue Range Filtering on Not Active
-    res_1cr = client.get("/api/v1/leads?status=Not+Active&revenue_ranges=1cr_plus")
+    res_1cr = client.get("/api/v1/leads?status=Not+Active&revenue_ranges=1cr_plus", headers=_admin_headers())
     assert res_1cr.status_code == 200
     payload_1cr = res_1cr.json()
     assert payload_1cr["total_records"] > 0
@@ -186,7 +192,7 @@ def test_list_leads_not_active_revenue_filtering_and_sorting():
         assert item["total_business_till_date"] >= 10000000
 
     # 2. Revenue Sorting on Not Active (totalBusinessTillDate desc)
-    res_sort = client.get("/api/v1/leads?status=Not+Active&sort_by=totalBusinessTillDate&sort_order=desc&page_size=10")
+    res_sort = client.get("/api/v1/leads?status=Not+Active&sort_by=totalBusinessTillDate&sort_order=desc&page_size=10", headers=_admin_headers())
     assert res_sort.status_code == 200
     data = res_sort.json()["data"]
     assert len(data) == 10
@@ -194,7 +200,7 @@ def test_list_leads_not_active_revenue_filtering_and_sorting():
         assert data[i]["total_business_till_date"] >= data[i+1]["total_business_till_date"]
 
     # 3. Revenue Sorting fallback (businessLast3m on Not Active should sort total business)
-    res_fallback = client.get("/api/v1/leads?status=Not+Active&sort_by=businessLast3m&sort_order=desc&page_size=10")
+    res_fallback = client.get("/api/v1/leads?status=Not+Active&sort_by=businessLast3m&sort_order=desc&page_size=10", headers=_admin_headers())
     assert res_fallback.status_code == 200
     data_fallback = res_fallback.json()["data"]
     for i in range(len(data_fallback) - 1):
@@ -202,20 +208,20 @@ def test_list_leads_not_active_revenue_filtering_and_sorting():
 
 
 def test_invalid_status_returns_400():
-    response = client.get("/api/v1/leads?status=InvalidStatus")
+    response = client.get("/api/v1/leads?status=InvalidStatus", headers=_admin_headers())
     assert response.status_code == 400
     assert "Invalid status" in response.json()["detail"]
 
 
 def test_invalid_tab_returns_400():
-    response = client.get("/api/v1/leads?tab=nonexistent")
+    response = client.get("/api/v1/leads?tab=nonexistent", headers=_admin_headers())
     assert response.status_code == 400
     assert "Invalid tab" in response.json()["detail"]
 
 
 def test_sql_injection_attempt_is_safe():
     # Attempt SQL injection via search parameter
-    response = client.get("/api/v1/leads?search=' OR '1'='1")
+    response = client.get("/api/v1/leads?search=' OR '1'='1", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     # Parameterized query should treat the injection attempt as a literal string pattern
@@ -501,7 +507,7 @@ def test_converted_active_customer_reflection_in_leads_api(tmp_path, monkeypatch
     monkeypatch.setenv("APPROACH_LOGS_PATH", str(test_store))
 
     # Initial query for inactive leads
-    res_inactive_init = client.get("/api/v1/leads?status=Not Active&page_size=10")
+    res_inactive_init = client.get("/api/v1/leads?status=Not Active&page_size=10", headers=_admin_headers())
     assert res_inactive_init.status_code == 200
     init_inactive_items = res_inactive_init.json()["data"]
     assert len(init_inactive_items) > 0
@@ -509,7 +515,7 @@ def test_converted_active_customer_reflection_in_leads_api(tmp_path, monkeypatch
     target_id = target_cust["id"]
 
     # Initial query for active leads confirms target customer is not in active list
-    res_active_init = client.get("/api/v1/leads?status=Active&page_size=100")
+    res_active_init = client.get("/api/v1/leads?status=Active&page_size=100", headers=_admin_headers())
     assert res_active_init.status_code == 200
     assert not any(c["id"] == target_id for c in res_active_init.json()["data"])
 
@@ -530,12 +536,12 @@ def test_converted_active_customer_reflection_in_leads_api(tmp_path, monkeypatch
     })
 
     # Now verify inactive query excludes target customer
-    res_inactive_after = client.get("/api/v1/leads?status=Not Active&page_size=100")
+    res_inactive_after = client.get("/api/v1/leads?status=Not Active&page_size=100", headers=_admin_headers())
     assert res_inactive_after.status_code == 200
     assert not any(c["id"] == target_id for c in res_inactive_after.json()["data"])
 
     # Now verify active query includes target customer with status == 'Active'
-    res_active_after = client.get("/api/v1/leads?status=Active&page_size=100")
+    res_active_after = client.get("/api/v1/leads?status=Active&page_size=100", headers=_admin_headers())
     assert res_active_after.status_code == 200
     matching = [c for c in res_active_after.json()["data"] if c["id"] == target_id]
     assert len(matching) == 1
@@ -583,6 +589,19 @@ def test_rate_limiting_memory_cleanup_when_exceeding_capacity():
 
     # All stale entries should be pruned to 0
     assert len(test_limiter.requests) == 0
+
+
+def test_list_leads_facets_admin_endpoint():
+    """Verify GET /api/v1/leads/facets returns server-computed totals and facet buckets for admins."""
+    res = client.get("/api/v1/leads/facets", headers=_admin_headers())
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["active_total"] == 574
+    assert payload["inactive_total"] >= 0
+    assert payload["all_total"] >= payload["active_total"]
+    assert isinstance(payload["customer_groups"], list)
+    assert isinstance(payload["revenue_ranges"], list)
+    assert set(payload["contact_readiness"].keys()) >= {"with_phone", "with_email", "with_contact_person"}
 
 
 

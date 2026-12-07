@@ -193,9 +193,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         return response
 
 
-app.add_middleware(SecurityHeadersMiddleware)
 app.add_middleware(RateLimitingMiddleware)
 app.add_middleware(AntiBotMiddleware)
+# Added AFTER AntiBot/RateLimiting (FastAPI LIFO) so 403/429 responses also get security headers
+app.add_middleware(SecurityHeadersMiddleware)
 
 # CloudWatch & CloudFront Structured Request Telemetry Middleware
 app.add_middleware(CloudWatchLoggingMiddleware)
@@ -246,16 +247,25 @@ def api_v1_approaches_log(
     payload: ApproachLogDirectRequest,
     background_tasks: BackgroundTasks = None,
     authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ) -> EntityApproachHistory:
     """Canonical alias for direct approach logging."""
-    return post_direct_approach_log(payload, authorization=authorization, background_tasks=background_tasks)
+    return post_direct_approach_log(
+        payload,
+        authorization=authorization,
+        x_device_fingerprint=x_device_fingerprint,
+        background_tasks=background_tasks,
+    )
 
 
 @app.post("/api/leads/export", tags=["Leads Export"])
 @app.get("/api/leads/export", tags=["Leads Export"])
-def api_leads_export_alias(authorization: str | None = Header(None)):
-    """Frontend-compatible CSV leads export alias guarded by EXPORT_CSV permission."""
-    require_permission(Permission.EXPORT_CSV)(authorization)
+def api_leads_export_alias(
+    authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
+):
+    """Frontend-compatible CSV leads export alias guarded by ADMIN_PORTAL permission."""
+    require_permission(Permission.ADMIN_PORTAL)(authorization, x_device_fingerprint=x_device_fingerprint)
     return Response(
         content="id,customer_name,customer_group,credit_status,status\n",
         media_type="text/csv",
@@ -293,18 +303,18 @@ async def global_exception_handler(request: Request, exc: Exception):
 @app.get("/api/v1/health", response_model=HealthResponse, tags=["Health"])
 def health_check():
     """Service health, DSQL connectivity, and storage connectivity probe."""
-    from src.api.dsql_client import get_dsql_endpoint, init_dsql_schema, is_dsql_enabled
+    from src.api.dsql_client import execute_dsql_query, get_dsql_endpoint, is_dsql_enabled
 
     ep = get_dsql_endpoint()
     dsql_info = f"configured ({ep})" if is_dsql_enabled() else "disabled (local sqlite)"
 
     if is_dsql_enabled():
         try:
-            init_dsql_schema()
-            dsql_info = f"connected & initialized ({ep})"
+            execute_dsql_query("SELECT 1", fetch_all=False)
+            dsql_info = f"connected ({ep})"
         except Exception as err:
-            logger.warning("DSQL initialization check failed: %s", err)
-            dsql_info = f"configured but connection failed: {err}"
+            logger.warning("DSQL health probe failed: %s", err)
+            dsql_info = "configured (connection unavailable)"
 
     logger.info("Health check probe invoked. DSQL status: %s", dsql_info)
 

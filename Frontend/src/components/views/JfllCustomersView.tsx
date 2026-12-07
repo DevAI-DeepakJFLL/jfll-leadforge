@@ -17,9 +17,8 @@ import { useToast } from '@/components/ui';
 import { exportJfllCustomerSummaryReportCsv } from '@/services/jfllCustomerService';
 import { getLatestApproachNotesForEntities } from '@/services/approachLogService';
 import { triggerCsvDownload } from '@/utils/csv';
-import { JFLL_ALL_CUSTOMERS_DATA } from '@/data/jfllAllCustomersData';
 import { logger } from '@/utils/logger';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
 
 export interface JfllCustomersViewProps {
   filters: JfllCustomerFilterParams;
@@ -100,7 +99,7 @@ export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
   onToggleSidebarCollapse,
   currentUser,
 }) => {
-  const isViewer = currentUser?.role === 'Viewer';
+  const isViewer = isViewerUser(currentUser);
   const items = query.items;
   const { showToast } = useToast();
   const [isExportingSummary, setIsExportingSummary] = useState(false);
@@ -110,12 +109,11 @@ export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
 
     try {
       setIsExportingSummary(true);
-      const allCustomers = JFLL_ALL_CUSTOMERS_DATA;
 
       let targetCustomers: JfllCustomer[] = [];
       if (selectedIds.length > 0) {
         targetCustomers = selectedIds
-          .map((id) => items.find((c) => c.id === id) || allCustomers.find((c) => c.id === id))
+          .map((id) => items.find((c) => c.id === id))
           .filter(Boolean) as JfllCustomer[];
       } else {
         targetCustomers = items.slice(0, 25);

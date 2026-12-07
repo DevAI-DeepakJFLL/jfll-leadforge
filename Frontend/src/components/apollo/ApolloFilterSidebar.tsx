@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ApolloFilterParams,
   TOP_APOLLO_CARGO_VERTICALS,
@@ -54,6 +54,15 @@ export const ApolloFilterSidebar: React.FC<ApolloFilterSidebarProps> = ({
   onCloseMobile,
   className = '',
 }) => {
+  useEffect(() => {
+    if (!isMobileOpen || !onCloseMobile || typeof window === 'undefined') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
+
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     industries: true,
     employees: true,
@@ -451,7 +460,12 @@ export const ApolloFilterSidebar: React.FC<ApolloFilterSidebarProps> = ({
 
       {/* Mobile / Tablet Off-Canvas Drawer (lg:hidden) */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex" role="dialog" aria-modal="true">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Apollo shipper filters"
+        >
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"
             onClick={onCloseMobile}

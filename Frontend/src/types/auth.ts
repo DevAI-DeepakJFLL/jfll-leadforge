@@ -4,6 +4,7 @@ export interface UserSession {
   role: string;
   avatar?: string;
   token: string;
+  expiresAt?: string;
   isOffline?: boolean;
   requires_password_setup?: boolean;
   permissions?: string[];
@@ -171,4 +172,17 @@ export function canAccessAdminPortal(
     Boolean(user.permissions?.includes('admin_portal'))
   );
 }
+
+export function canAccessJfllCustomers(
+  user?: UserSession | { email?: string; role?: string; permissions?: string[] } | null
+): boolean {
+  return canAccessAdminPortal(user);
+}
+
+export function isViewerUser(
+  user?: UserSession | { role?: string } | null
+): boolean {
+  return (user?.role || '').trim().toLowerCase() === 'viewer';
+}
+
 

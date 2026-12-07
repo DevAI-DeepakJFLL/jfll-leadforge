@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   RotateCcw,
   Network,
@@ -13,8 +13,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
-import { JfllCustomerFilterParams } from '@/types/jfllCustomer';
+import { JfllCustomerFilterParams, JfllCustomerFacetsResponse, JFLL_REVENUE_RANGES } from '@/types/jfllCustomer';
 import {
+  fetchJfllCustomerFacets,
   getCustomerGroupFacetCounts,
   getLegalTypeFacetCounts,
   getContactReadinessFacetCounts,
@@ -74,34 +75,63 @@ export const JfllCustomerFilterSidebar: React.FC<JfllCustomerFilterSidebarProps>
   const [typeSearch, setTypeSearch] = useState('');
   const [salesPersonSearch, setSalesPersonSearch] = useState('');
 
+  const activeStatus = filters.customerStatus || 'all';
+  const [facetsData, setFacetsData] = useState<JfllCustomerFacetsResponse | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchJfllCustomerFacets(activeStatus)
+      .then((res) => {
+        if (!cancelled) setFacetsData(res);
+      })
+      .catch(() => {
+        if (!cancelled) setFacetsData(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStatus]);
+
+  useEffect(() => {
+    if (!isMobileOpen || !onCloseMobile || typeof window === 'undefined') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
+
   const revenueRangesList = React.useMemo(
-    () => getRevenueRangeFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () =>
+      facetsData?.revenueRanges ||
+      getRevenueRangeFacetCounts(activeStatus) ||
+      JFLL_REVENUE_RANGES.map((r) => ({ id: r.id, label: r.label, sublabel: r.sublabel, count: 0 })),
+    [facetsData, activeStatus]
   );
 
   const customerGroupsList = React.useMemo(
-    () => getCustomerGroupFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () => facetsData?.customerGroups || getCustomerGroupFacetCounts(activeStatus),
+    [facetsData, activeStatus]
   );
 
   const legalTypesList = React.useMemo(
-    () => getLegalTypeFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () => facetsData?.types || getLegalTypeFacetCounts(activeStatus),
+    [facetsData, activeStatus]
   );
 
   const creditStatusesList = React.useMemo(
-    () => getCreditStatusFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () => facetsData?.creditStatuses || getCreditStatusFacetCounts(activeStatus),
+    [facetsData, activeStatus]
   );
 
   const salesPersonsList = React.useMemo(
-    () => getSalesPersonFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () => facetsData?.salesPersons || getSalesPersonFacetCounts(activeStatus),
+    [facetsData, activeStatus]
   );
 
   const contactCounts = React.useMemo(
-    () => getContactReadinessFacetCounts(filters.customerStatus || 'all'),
-    [filters.customerStatus]
+    () => facetsData?.contactReadiness || getContactReadinessFacetCounts(activeStatus),
+    [facetsData, activeStatus]
   );
 
   const toggleSection = (
@@ -669,7 +699,12 @@ export const JfllCustomerFilterSidebar: React.FC<JfllCustomerFilterSidebarProps>
 
       {/* Mobile / Tablet Off-Canvas Drawer (lg:hidden) */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="JFLL customer filters"
+        >
           {/* Backdrop */}
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"

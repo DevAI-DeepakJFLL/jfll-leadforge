@@ -109,11 +109,11 @@ export const AppDock: React.FC<AppDockProps> = ({
     }
   }, [showNotifications, showProfileMenu]);
 
-  // Streamlined navigation items focused on prospecting and internal customer master
+  // Streamlined navigation items focused on prospecting and admin-gated internal customer master
   const PRIMARY_NAV_ITEMS: NavItem[] = [
     { id: 'home', label: 'Prospecting Overview', icon: Home },
     { id: 'search', label: 'Leads Explorer (Apollo)', icon: Search },
-    { id: 'jfll-customers', label: 'JFLL Customers', icon: Building2 },
+    ...(isAdmin ? [{ id: 'jfll-customers', label: 'JFLL Customers', icon: Building2 }] : []),
     { id: 'datamyne', label: 'DataMyne Leads', icon: Database },
     ...(hasTrackerAccess ? [{ id: 'tracker', label: 'Lead Tracker', icon: ClipboardList }] : []),
     { id: 'report', label: 'Client Reports', icon: FileText },

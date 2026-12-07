@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   DatamyneFilterParams,
   DatamyneDatasetType,
@@ -163,6 +163,15 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
   className = '',
 }) => {
   const [searchInput, setSearchInput] = useState(filters.q || '');
+
+  useEffect(() => {
+    if (!isMobileOpen || !onCloseMobile || typeof window === 'undefined') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -823,7 +832,12 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
 
       {/* Mobile / Tablet Off-Canvas Drawer (lg:hidden) */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="DataMyne trade filters"
+        >
           {/* Backdrop */}
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"

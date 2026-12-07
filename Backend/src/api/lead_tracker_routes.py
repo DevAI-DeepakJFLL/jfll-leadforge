@@ -249,13 +249,21 @@ def compute_tracker_kpis(entities: dict[str, dict[str, Any]], today_str: str | N
     )
 
 
-def require_lead_tracker_auth(authorization: str | None = Header(None)) -> dict[str, Any]:
+def require_lead_tracker_auth(
+    authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
+) -> dict[str, Any]:
     """Validates session token and RBAC for Lead Status Tracker endpoints.
     
     Permits sales team members, coordinators, leadership, and administrators with
     active accounts to access the shared team Lead Status Tracker.
     Unauthenticated requests (missing or invalid Bearer token) are rejected with 401.
     """
+    from fastapi.params import Header as HeaderParam
+
+    if isinstance(x_device_fingerprint, HeaderParam):
+        x_device_fingerprint = None
+
     if not authorization:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -275,6 +283,12 @@ def require_lead_tracker_auth(authorization: str | None = Header(None)) -> dict[
             detail="Invalid or expired session token",
         )
 
+    if user.get("requires_password_setup"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PASSWORD_SETUP_REQUIRED: Please set your permanent password before accessing Lead Status Tracker.",
+        )
+
     user_email = user.get("sub", "").strip().lower()
     if user_email and not is_email_active(user_email):
         raise HTTPException(
@@ -282,7 +296,7 @@ def require_lead_tracker_auth(authorization: str | None = Header(None)) -> dict[
             detail="ACCESS_REVOKED: Your account access has been revoked by an administrator.",
         )
 
-    if not check_session_active(user):
+    if not check_session_active(user, device_fingerprint=x_device_fingerprint):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="SESSION_SUPERSEDED: Your account was signed in from another device.",
@@ -510,6 +524,7 @@ def update_tracked_lead(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Only coordinators and administrators can reassign leads",
             )
+        rep_label = new_rep or new_rep_email or old_rep_email or "unassigned"
         add_activity(
             id,
             {
@@ -518,7 +533,8 @@ def update_tracked_lead(
                 "author_email": author_email,
                 "old_status": existing.get("status"),
                 "new_status": existing.get("status"),
-                "notes": f"Reassigned from {old_rep} to {new_rep}",
+                "notes": f"Reassigned from {old_rep} to {rep_label}",
+                "update_lead_notes": False,
             },
             db_path=db_path,
         )
@@ -536,6 +552,7 @@ def update_tracked_lead(
                 "old_status": old_status,
                 "new_status": new_status,
                 "notes": update_data.get("feedback_notes") or f"Stage moved to {new_status}",
+                "update_lead_notes": "feedback_notes" in update_data,
             },
             db_path=db_path,
         )
@@ -645,6 +662,16 @@ def delete_tracked_lead(
     }
 
 
+def _require_tracker_admin(user: dict[str, Any]) -> None:
+    email = (user.get("sub") or "").strip().lower()
+    role = (user.get("role") or "").strip().lower()
+    if email not in TRACKER_ADMIN_EMAILS and role not in TRACKER_ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PERMISSION_DENIED: Only administrators may run S3 database sync or restore.",
+        )
+
+
 @lead_tracker_router.post(
     "/sync-s3",
     summary="Manually trigger synchronization of Lead Tracker database to AWS S3",
@@ -653,7 +680,8 @@ def sync_tracker_to_s3(
     authorization: str | None = Header(None),
 ) -> dict[str, Any]:
     """Flushes active SQLite database snapshot to AWS S3 bucket."""
-    require_lead_tracker_auth(authorization)
+    user = require_lead_tracker_auth(authorization)
+    _require_tracker_admin(user)
     db_path = _ensure_db_initialized()
     ok = backup_db_to_s3(db_path)
     return {
@@ -670,7 +698,8 @@ def restore_tracker_from_s3(
     authorization: str | None = Header(None),
 ) -> dict[str, Any]:
     """Fetches SQLite database snapshot from AWS S3 and replaces local file."""
-    require_lead_tracker_auth(authorization)
+    user = require_lead_tracker_auth(authorization)
+    _require_tracker_admin(user)
     db_path = get_db_path()
     ok = restore_db_from_s3(db_path)
     if ok:

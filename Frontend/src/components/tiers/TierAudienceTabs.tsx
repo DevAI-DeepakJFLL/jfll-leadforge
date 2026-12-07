@@ -168,8 +168,8 @@ export const TierAudienceTabs: React.FC<TierAudienceTabsProps> = ({
             const countVal = counts ? (counts[tab.countKey] as number) : undefined;
 
             return (
+              <div key={tab.id} className="flex items-center">
               <button
-                key={tab.id}
                 onClick={() => onTabChange?.(tab.id)}
                 className={`relative px-3 py-1.5 text-xs font-medium rounded-lg transition-all duration-150 flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
                   isActive
@@ -197,15 +197,16 @@ export const TierAudienceTabs: React.FC<TierAudienceTabsProps> = ({
                     {formatCount(countVal)}
                   </span>
                 )}
-
-                <CategoryInfoTooltip
-                  title={tab.tooltip.title}
-                  description={tab.tooltip.description}
-                  badge={tab.tooltip.badge}
-                  criteria={tab.tooltip.criteria}
-                  actionTip={tab.tooltip.salesAction}
-                />
               </button>
+              <CategoryInfoTooltip
+                title={tab.tooltip.title}
+                description={tab.tooltip.description}
+                badge={tab.tooltip.badge}
+                criteria={tab.tooltip.criteria}
+                actionTip={tab.tooltip.salesAction}
+                className="ml-0.5"
+              />
+              </div>
             );
           })}
         </div>

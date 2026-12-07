@@ -10,11 +10,17 @@ if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
 from scripts.process_all_jfll_customers import normalize_company
+from src.api.auth import create_token
 from src.api.config import settings
 from src.api.database import get_cached_parquet_path
 from src.api.main import app
 
 client = TestClient(app)
+
+
+def _admin_headers() -> dict[str, str]:
+    token, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak Naidu", "role": "Tech Lead"})
+    return {"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
 
 
 def test_all_customers_config_and_caching():
@@ -28,7 +34,7 @@ def test_all_customers_config_and_caching():
 
 def test_list_leads_all_customers_pagination():
     """Verify status=All returns 2,185 total unique records with total_business_till_date field."""
-    response = client.get("/api/v1/leads?page=1&page_size=25&status=All")
+    response = client.get("/api/v1/leads?page=1&page_size=25&status=All", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["page"] == 1
@@ -47,7 +53,7 @@ def test_list_leads_all_customers_pagination():
 
 def test_list_leads_all_customers_sorting_total_business():
     """Verify sorting by totalBusinessTillDate descending returns highest total business first."""
-    response = client.get("/api/v1/leads?status=All&sort_by=totalBusinessTillDate&sort_order=desc&page_size=10")
+    response = client.get("/api/v1/leads?status=All&sort_by=totalBusinessTillDate&sort_order=desc&page_size=10", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     data = payload["data"]
@@ -62,7 +68,7 @@ def test_list_leads_all_customers_sorting_total_business():
 def test_list_leads_all_customers_revenue_range_filter():
     """Verify revenue filtering on status=All applies against total_business_till_date."""
     # Enterprise range (₹1 Crore+) in total business
-    res_1cr = client.get("/api/v1/leads?status=All&revenue_ranges=1cr_plus")
+    res_1cr = client.get("/api/v1/leads?status=All&revenue_ranges=1cr_plus", headers=_admin_headers())
     assert res_1cr.status_code == 200
     payload_1cr = res_1cr.json()
     assert payload_1cr["total_records"] > 0
@@ -73,7 +79,7 @@ def test_list_leads_all_customers_revenue_range_filter():
 
 def test_list_leads_all_customers_case_insensitive_status():
     """Verify that lowercase status=all works identically."""
-    response = client.get("/api/v1/leads?status=all&page_size=5")
+    response = client.get("/api/v1/leads?status=all&page_size=5", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["total_records"] == 2185
@@ -81,7 +87,7 @@ def test_list_leads_all_customers_case_insensitive_status():
 
 def test_list_leads_all_customers_linked_duplicate_clusters():
     """Verify Unified Golden Master consolidation with 0 duplicate rows."""
-    res = client.get("/api/v1/leads?status=All&search=Cargosol")
+    res = client.get("/api/v1/leads?status=All&search=Cargosol", headers=_admin_headers())
     assert res.status_code == 200
     payload = res.json()
     cargosol_records = [r for r in payload["data"] if "CARGOSOL" in r["full_name"].upper()]

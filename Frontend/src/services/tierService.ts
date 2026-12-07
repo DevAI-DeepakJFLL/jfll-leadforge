@@ -105,15 +105,29 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     countries.length > 0
       ? new Set(countries.map((c) => c.trim().toLowerCase()).filter(Boolean))
       : null;
-  const transportModeSet = transportModes.length > 0 ? new Set(transportModes) : null;
-  const categorySet = categories.length > 0 ? new Set(categories) : null;
-  const subcategorySet = subcategories.length > 0 ? new Set(subcategories) : null;
-  const contactStatusSet = contactStatus.length > 0 ? new Set(contactStatus) : null;
+  const transportModeSet =
+    transportModes.length > 0
+      ? new Set(transportModes.map((m) => m.trim().toLowerCase()).filter(Boolean))
+      : null;
+  const categorySet =
+    categories.length > 0
+      ? new Set(categories.map((c) => c.trim().toLowerCase()).filter(Boolean))
+      : null;
+  const subcategorySet =
+    subcategories.length > 0
+      ? new Set(subcategories.map((s) => s.trim().toLowerCase()).filter(Boolean))
+      : null;
+  const contactStatusSet =
+    contactStatus.length > 0
+      ? new Set(contactStatus.map((cs) => cs.trim().toLowerCase()).filter(Boolean))
+      : null;
 
-  const hasExp = roles.includes('Exporter');
-  const hasImp = roles.includes('Importer');
-  const hasBoth = roles.includes('Both') || roles.includes('Both (Exporter & Importer)');
-  const filterRoles = roles.length > 0;
+  const lowerRoles = roles.map((r) => r.trim().toLowerCase());
+  const hasExp = lowerRoles.includes('exporter');
+  const hasImp = lowerRoles.includes('importer');
+  const hasBoth = lowerRoles.includes('both') || lowerRoles.includes('both (exporter & importer)');
+  const filterRoles = lowerRoles.length > 0;
+  const tradeLanesLower = tradeLanes.map((tl) => tl.trim().toLowerCase()).filter(Boolean);
 
   const normalizedFilterCities =
     cities.length > 0 ? cities.map(normalizeCityString).filter(Boolean) : null;
@@ -169,21 +183,22 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     }
 
     // 5. Transport Mode Filter
-    if (transportModeSet && !transportModeSet.has(lead.transport_mode as any)) continue;
+    if (transportModeSet && !transportModeSet.has((lead.transport_mode || '').trim().toLowerCase())) continue;
 
     // 6. Category Filter
-    if (categorySet && !categorySet.has(lead.category)) continue;
+    if (categorySet && !categorySet.has((lead.category || '').trim().toLowerCase())) continue;
 
     // 7. Subcategory Filter
-    if (subcategorySet && !subcategorySet.has(lead.subcategory)) continue;
+    if (subcategorySet && !subcategorySet.has((lead.subcategory || '').trim().toLowerCase())) continue;
 
     // 8. Role Filter
     if (filterRoles) {
-      const isDual = lead.role === 'Both' || lead.role === 'Both (Exporter & Importer)';
+      const leadRoleNorm = (lead.role || '').trim().toLowerCase();
+      const isDual = leadRoleNorm === 'both' || leadRoleNorm === 'both (exporter & importer)';
       const roleMatches =
         (hasBoth && isDual) ||
-        (hasExp && lead.role === 'Exporter') ||
-        (hasImp && lead.role === 'Importer') ||
+        (hasExp && leadRoleNorm === 'exporter') ||
+        (hasImp && leadRoleNorm === 'importer') ||
         (hasExp && hasImp && isDual);
       if (!roleMatches) continue;
     }
@@ -201,8 +216,9 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     }
 
     // 10. Trade Lanes Filter
-    if (tradeLanes.length > 0) {
-      const tlMatches = tradeLanes.some((tl) => (lead.trade_lanes || '').includes(tl));
+    if (tradeLanesLower.length > 0) {
+      const leadLane = (lead.trade_lanes || '').toLowerCase();
+      const tlMatches = tradeLanesLower.some((tl) => leadLane.includes(tl));
       if (!tlMatches) continue;
     }
 

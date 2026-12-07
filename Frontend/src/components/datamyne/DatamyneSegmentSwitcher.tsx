@@ -96,18 +96,19 @@ export const DatamyneSegmentSwitcher: React.FC<DatamyneSegmentSwitcherProps> = (
               >
                 {seg.count > 0 ? seg.count.toLocaleString('en-US') : '—'}
               </span>
-
-              {/* Micro Info Trigger Popover */}
-              <CategoryInfoTooltip
-                title={seg.label}
-                description={seg.description}
-                criteria={seg.criteria}
-                actionTip={seg.actionTip}
-                badge={seg.badge}
-                align={idx === 0 ? 'left' : idx === segments.length - 1 ? 'right' : 'center'}
-                iconClassName={isActive ? 'text-slate-500 hover:text-slate-800' : 'text-slate-400 hover:text-slate-600'}
-              />
             </button>
+
+            {/* Micro Info Trigger Popover */}
+            <CategoryInfoTooltip
+              title={seg.label}
+              description={seg.description}
+              criteria={seg.criteria}
+              actionTip={seg.actionTip}
+              badge={seg.badge}
+              align={idx === 0 ? 'left' : idx === segments.length - 1 ? 'right' : 'center'}
+              className="ml-0.5"
+              iconClassName={isActive ? 'text-slate-500 hover:text-slate-800' : 'text-slate-400 hover:text-slate-600'}
+            />
           </div>
         );
       })}

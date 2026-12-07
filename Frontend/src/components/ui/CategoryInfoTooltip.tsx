@@ -78,15 +78,12 @@ export const CategoryInfoTooltip: React.FC<CategoryInfoTooltipProps> = ({
   };
 
   const handleToggleClick = (e: React.MouseEvent) => {
-    if (!children) {
-      e.stopPropagation();
-      e.preventDefault();
-      if (!isOpen) {
-        updatePosition();
-        setIsOpen(true);
-      } else {
-        setIsOpen(false);
-      }
+    e.stopPropagation();
+    if (!isOpen) {
+      updatePosition();
+      setIsOpen(true);
+    } else {
+      setIsOpen(false);
     }
   };
 
@@ -226,18 +223,9 @@ export const CategoryInfoTooltip: React.FC<CategoryInfoTooltipProps> = ({
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
     >
-      <span
-        role="button"
-        tabIndex={0}
+      <button
+        type="button"
         onClick={handleToggleClick}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            if (!children) {
-              e.preventDefault();
-              handleToggleClick(e as any);
-            }
-          }
-        }}
         aria-label={`More information about ${title}`}
         aria-expanded={isOpen}
         aria-haspopup="dialog"
@@ -248,7 +236,7 @@ export const CategoryInfoTooltip: React.FC<CategoryInfoTooltipProps> = ({
         }
       >
         {children || <Info className="w-3.5 h-3.5" />}
-      </span>
+      </button>
 
       {isOpen &&
         (typeof document !== 'undefined' && document.body

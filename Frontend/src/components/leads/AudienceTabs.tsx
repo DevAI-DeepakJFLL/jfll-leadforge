@@ -104,21 +104,22 @@ export const AudienceTabs: React.FC<AudienceTabsProps> = ({
                   ({tab.count})
                 </span>
 
-                {/* Micro Info Trigger Popover */}
-                <CategoryInfoTooltip
-                  title={tab.label}
-                  description={tab.description}
-                  criteria={tab.criteria}
-                  actionTip={tab.actionTip}
-                  badge={tab.badge}
-                  align={idx === 0 ? 'left' : idx === tabs.length - 1 ? 'right' : 'center'}
-                  iconClassName={isActive ? 'text-apollo hover:text-apollo-hover' : 'text-slate-400 hover:text-slate-600'}
-                />
-
                 {isActive && (
                   <span className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-apollo rounded-t-sm" />
                 )}
               </button>
+
+              {/* Micro Info Trigger Popover */}
+              <CategoryInfoTooltip
+                title={tab.label}
+                description={tab.description}
+                criteria={tab.criteria}
+                actionTip={tab.actionTip}
+                badge={tab.badge}
+                align={idx === 0 ? 'left' : idx === tabs.length - 1 ? 'right' : 'center'}
+                className="ml-0.5 mr-1"
+                iconClassName={isActive ? 'text-apollo hover:text-apollo-hover' : 'text-slate-400 hover:text-slate-600'}
+              />
             </div>
           );
         })}

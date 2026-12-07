@@ -55,7 +55,17 @@ const INITIAL_FALLBACK_ALLOWLIST: AllowlistEntry[] = [
 // Offline Storage Helpers (for Vitest/Mock)
 // ==========================================
 
-let _inMemoryAllowlist: AllowlistEntry[] = [...INITIAL_FALLBACK_ALLOWLIST];
+const isProdEnv = (): boolean =>
+  typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
+
+class AdminHttpError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+    this.name = 'AdminHttpError';
+  }
+}
+
+let _inMemoryAllowlist: AllowlistEntry[] = isProdEnv() ? [] : [...INITIAL_FALLBACK_ALLOWLIST];
 let _inMemoryRequests: AccessRequest[] = [];
 
 function getLocalAllowlist(): AllowlistEntry[] {
@@ -125,8 +135,11 @@ export async function submitAccessRequest(
     }
 
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.detail || 'Failed to submit access request.');
+    throw new AdminHttpError(errData.detail || 'Failed to submit access request.', res.status);
   } catch (err: unknown) {
+    if (err instanceof AdminHttpError || isProdEnv()) {
+      throw err instanceof Error ? err : new Error('Failed to submit access request.');
+    }
     // If backend is down, save to local storage in dev/test environment
     logger.warn('ADMIN_SERVICE', 'Submitting access request locally (API unavailable)', { error: String(err) });
     const cleanEmail = payload.email.trim().toLowerCase();
@@ -189,7 +202,12 @@ export async function fetchAdminStats(): Promise<AdminStats> {
     if (res.ok) {
       return await res.json();
     }
-  } catch {}
+    if (isProdEnv()) {
+      throw new AdminHttpError(`Failed to fetch admin stats (HTTP ${res.status})`, res.status);
+    }
+  } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) throw err;
+  }
 
   const requests = getLocalRequests();
   const allowlist = getLocalAllowlist().filter((a) => a.status === 'active');
@@ -224,7 +242,12 @@ export async function fetchAccessRequests(status?: string): Promise<AccessReques
       }
       return data;
     }
-  } catch {}
+    if (isProdEnv()) {
+      throw new AdminHttpError(`Failed to fetch access requests (HTTP ${res.status})`, res.status);
+    }
+  } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) throw err;
+  }
 
   let requests = getLocalRequests();
   if (status && status !== 'all') {
@@ -282,8 +305,11 @@ export async function approveAccessRequest(
       return data;
     }
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Approval failed.');
+    throw new AdminHttpError(err.detail || 'Approval failed.', res.status);
   } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) {
+      throw err instanceof Error ? err : new Error('Approval failed.');
+    }
     // Offline fallback
     const requests = getLocalRequests();
     const req = requests.find((r) => r.id === requestId);
@@ -349,8 +375,11 @@ export async function rejectAccessRequest(
       return data;
     }
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Rejection failed.');
+    throw new AdminHttpError(err.detail || 'Rejection failed.', res.status);
   } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) {
+      throw err instanceof Error ? err : new Error('Rejection failed.');
+    }
     const requests = getLocalRequests();
     const req = requests.find((r) => r.id === requestId);
     if (!req) throw new Error(`Request '${requestId}' not found.`);
@@ -387,7 +416,12 @@ export async function fetchAllowlist(status?: string, search?: string): Promise<
       }
       return data;
     }
-  } catch {}
+    if (isProdEnv()) {
+      throw new AdminHttpError(`Failed to fetch allowlist (HTTP ${res.status})`, res.status);
+    }
+  } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) throw err;
+  }
 
   let items = getLocalAllowlist();
   if (status && status !== 'all') {
@@ -432,8 +466,11 @@ export async function addAllowlistEntry(
       return data;
     }
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to add allowlist entry.');
+    throw new AdminHttpError(err.detail || 'Failed to add allowlist entry.', res.status);
   } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) {
+      throw err instanceof Error ? err : new Error('Failed to add allowlist entry.');
+    }
     const allowlist = getLocalAllowlist();
     const cleanEmail = payload.email.trim().toLowerCase();
     let entry = allowlist.find((a) => a.email.toLowerCase() === cleanEmail);
@@ -487,8 +524,11 @@ export async function revokeAllowlistEntry(
       return data;
     }
     const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || 'Failed to revoke access.');
+    throw new AdminHttpError(err.detail || 'Failed to revoke access.', res.status);
   } catch (err) {
+    if (err instanceof AdminHttpError || isProdEnv()) {
+      throw err instanceof Error ? err : new Error('Failed to revoke access.');
+    }
     const cleanEmail = email.trim().toLowerCase();
     if (
       cleanEmail === 'deepak@jfll.com' ||

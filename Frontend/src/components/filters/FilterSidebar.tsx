@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Filter,
   RotateCcw,
@@ -122,6 +122,14 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
   onCloseMobile,
   className = '',
 }) => {
+  useEffect(() => {
+    if (!isMobileOpen || !onCloseMobile || typeof window === 'undefined') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isMobileOpen, onCloseMobile]);
   // Accordion open states tailored for high-speed prospecting
   const [openSections, setOpenSections] = useState<Record<string, boolean>>({
     primaryFocus: true,
@@ -192,6 +200,10 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
                 onClearCategory('locations');
                 onClearCategory('industries');
                 onClearCategory('companySize');
+                onClearCategory('decisionMakersOnly');
+                onClearCategory('hasEmailOnly');
+                onClearCategory('hasLinkedinOnly');
+                onClearCategory('logisticsOnly');
               }}
               className="text-xs text-slate-500 hover:text-apollo flex items-center space-x-1 px-1.5 py-1 rounded transition-colors"
               title="Reset all filters"
@@ -601,7 +613,12 @@ export const FilterSidebar: React.FC<FilterSidebarProps> = ({
 
       {/* Mobile / Tablet Off-Canvas Drawer (lg:hidden) */}
       {isMobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex" role="dialog" aria-modal="true">
+        <div
+          className="fixed inset-0 z-50 lg:hidden flex"
+          role="dialog"
+          aria-modal="true"
+          aria-label="People directory filters"
+        >
           {/* Backdrop */}
           <div
             className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs transition-opacity"

@@ -56,6 +56,7 @@ import {
   TRACKER_UPDATED_EVENT,
 } from '@/services/leadTrackerService';
 import { AssignedBadge } from '@/components/ui/AssignedBadge';
+import { useToastOptional } from '@/components/ui';
 import { SalesStatusBadge } from '@/components/approach';
 import {
   APPROACH_STATUS_CHANGED_EVENT,
@@ -63,7 +64,7 @@ import {
   getLatestApproachNotesForEntities,
 } from '@/services/approachLogService';
 import { triggerCsvDownload } from '@/utils/csv';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
 
 export interface HotLeadsViewProps {
   initialSearchQuery?: string;
@@ -121,7 +122,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   const [selectedSrNos, setSelectedSrNos] = useState<Set<number>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
   const [isDownloadingSummary, setIsDownloadingSummary] = useState(false);
-  const isViewer = currentUser?.role === 'Viewer';
+  const isViewer = isViewerUser(currentUser);
+  const toast = useToastOptional();
 
   // Inline editing state for sales coordinators (persists directly to SQLite database)
   const [editingCell, setEditingCell] = useState<{
@@ -242,7 +244,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
       setEditingCell(null);
     } catch (err) {
       console.error('Failed to update hot lead contact inline:', err);
-      // Revert editing on failure
+      const errMsg = err instanceof Error ? err.message : 'Failed to save contact update.';
+      toast?.showToast(errMsg, 'error');
     } finally {
       setIsSavingCell(false);
     }
@@ -1205,24 +1208,26 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingCell({
-                                    srNo: lead.srNo,
-                                    field: 'contactPerson',
-                                    value: lead.contactPerson && lead.contactPerson !== '-' ? lead.contactPerson : '',
-                                  });
-                                }}
-                                className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-0 group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0"
-                                title="Edit contact person (persists to DB)"
-                                aria-label={`Edit contact person for ${lead.customerName}`}
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingCell({
+                                      srNo: lead.srNo,
+                                      field: 'contactPerson',
+                                      value: lead.contactPerson && lead.contactPerson !== '-' ? lead.contactPerson : '',
+                                    });
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-0 group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer shrink-0"
+                                  title="Edit contact person (persists to DB)"
+                                  aria-label={`Edit contact person for ${lead.customerName}`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
-                          ) : (
+                          ) : !isViewer ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1240,6 +1245,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               <Plus className="w-3 h-3 text-slate-400 group-hover/add:text-blue-600" />
                               <span>Add Contact</span>
                             </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
                           )}
                         </td>
                         <td className="py-3 px-3.5 align-middle whitespace-nowrap">
@@ -1298,27 +1305,29 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               >
                                 <Copy className="w-3 h-3" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingCell({
-                                    srNo: lead.srNo,
-                                    field: 'phone',
-                                    value: lead.phone && lead.phone !== '-' ? lead.phone : '',
-                                  });
-                                }}
-                                className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-100 sm:opacity-0 sm:group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
-                                title="Edit phone number (persists to DB)"
-                                aria-label={`Edit phone number for ${lead.customerName}`}
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingCell({
+                                      srNo: lead.srNo,
+                                      field: 'phone',
+                                      value: lead.phone && lead.phone !== '-' ? lead.phone : '',
+                                    });
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-100 sm:opacity-0 sm:group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                  title="Edit phone number (persists to DB)"
+                                  aria-label={`Edit phone number for ${lead.customerName}`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                               {lead.isCustomContact && (
                                 <span className="w-1.5 h-1.5 rounded-full bg-blue-500" title="Updated by sales coordinator (persisted in DB)" />
                               )}
                             </div>
-                          ) : (
+                          ) : !isViewer ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1336,6 +1345,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               <Plus className="w-3 h-3 text-blue-600 group-hover/add:scale-110 transition-transform" />
                               <span>Add Phone</span>
                             </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
                           )}
                         </td>
                         <td className="py-3 px-3.5 align-middle">
@@ -1395,24 +1406,26 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               >
                                 <Copy className="w-3 h-3" />
                               </button>
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingCell({
-                                    srNo: lead.srNo,
-                                    field: 'email',
-                                    value: lead.email && lead.email !== '-' ? lead.email : '',
-                                  });
-                                }}
-                                className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-100 sm:opacity-0 sm:group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
-                                title="Edit email (persists to DB)"
-                                aria-label={`Edit email for ${lead.customerName}`}
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              {!isViewer && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingCell({
+                                      srNo: lead.srNo,
+                                      field: 'email',
+                                      value: lead.email && lead.email !== '-' ? lead.email : '',
+                                    });
+                                  }}
+                                  className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded opacity-100 sm:opacity-0 sm:group-hover/cell:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                                  title="Edit email (persists to DB)"
+                                  aria-label={`Edit email for ${lead.customerName}`}
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
                             </div>
-                          ) : (
+                          ) : !isViewer ? (
                             <button
                               type="button"
                               onClick={(e) => {
@@ -1430,6 +1443,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               <Plus className="w-3 h-3 text-slate-400 group-hover/add:text-blue-600" />
                               <span>Add Email</span>
                             </button>
+                          ) : (
+                            <span className="text-xs text-slate-400">—</span>
                           )}
                         </td>
                         <td className="min-w-[150px] py-3 px-4 text-center align-middle" onClick={(e) => e.stopPropagation()}>

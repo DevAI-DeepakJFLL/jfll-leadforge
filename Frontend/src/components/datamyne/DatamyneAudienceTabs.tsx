@@ -251,18 +251,19 @@ export const DatamyneAudienceTabs: React.FC<DatamyneAudienceTabsProps> = ({
                   >
                     {tab.count > 0 ? tab.count.toLocaleString() : '—'}
                   </span>
-
-                  {/* Micro Info Trigger Popover */}
-                  <CategoryInfoTooltip
-                    title={tab.label}
-                    description={tab.description}
-                    criteria={tab.criteria}
-                    actionTip={tab.actionTip}
-                    badge={tab.badge}
-                    align={idx === 0 ? 'left' : idx === tabs.length - 1 ? 'right' : 'center'}
-                    iconClassName={isActive ? 'text-blue-500 hover:text-blue-700' : 'text-slate-400 hover:text-slate-600'}
-                  />
                 </button>
+
+                {/* Micro Info Trigger Popover */}
+                <CategoryInfoTooltip
+                  title={tab.label}
+                  description={tab.description}
+                  criteria={tab.criteria}
+                  actionTip={tab.actionTip}
+                  badge={tab.badge}
+                  align={idx === 0 ? 'left' : idx === tabs.length - 1 ? 'right' : 'center'}
+                  className="ml-0.5"
+                  iconClassName={isActive ? 'text-blue-500 hover:text-blue-700' : 'text-slate-400 hover:text-slate-600'}
+                />
               </div>
             );
           })}
