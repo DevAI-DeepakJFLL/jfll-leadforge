@@ -4,6 +4,9 @@ Queries DataMyne leads and synthesizes executive 4-section briefings.
 import functools
 import os
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -102,6 +105,46 @@ _GSTIN_STATE_MAP: dict[str, str] = {
     "36": "Telangana / Hyderabad",
     "37": "Andhra Pradesh",
 }
+
+def _clip(value: Any, max_len: int) -> str:
+    """Safely convert to string and trim to Pydantic field max_length."""
+    text = str(value) if value is not None else ""
+    return text if len(text) <= max_len else text[:max_len]
+
+
+def _safe_nonneg_int(value: Any) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _safe_nonneg_float(value: Any) -> float:
+    try:
+        return max(0.0, float(value or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _build_contact_item(
+    name: Any,
+    designation: Any,
+    phone: Any = "",
+    email: Any = "",
+    contact_info: Any = "",
+    notes: Any = "",
+    is_manually_edited: bool = False,
+) -> ContactItem:
+    return ContactItem(
+        name=_clip(str(name or "").strip() or "Decision Maker", 150),
+        designation=_clip(str(designation or "").strip() or "Logistics Decision-Maker", 200),
+        phone=_clip(str(phone or "").strip(), 100),
+        email=_clip(str(email or "").strip(), 200),
+        contact_info=_clip(str(contact_info or "").strip(), 300),
+        notes=_clip(str(notes or "").strip(), 500),
+        is_manually_edited=is_manually_edited,
+    )
+
 
 def _get_gateway_for_gstin(gstin: str) -> str:
     code = (gstin or "")[:2]
@@ -1020,11 +1063,11 @@ def _build_unlisted_sme_report(
     return ClientReportData(
         lead_id=None,
         header=ReportHeader(
-            company_name=company_name,
+            company_name=_clip(company_name.strip() or "Prospect Enterprise", 250),
             subtitle="Commercial Merchant Exporter (Unpublished SME)",
-            prepared_for=prepared_for,
-            prepared_by=prepared_by,
-            date=effective_date,
+            prepared_for=_clip(prepared_for, 150),
+            prepared_by=_clip(prepared_by, 150),
+            date=effective_date[:50],
         ),
         section_1_background=CompanyBackground(
             what_they_do="Commercial exporter / merchant trader of general commodities and industrial goods",
@@ -1168,11 +1211,11 @@ def _synthesize_corridor_background(lead: dict[str, Any], corridor: str) -> Comp
         scale_cred = _build_turkey_scale_credibility(lead)
 
     return CompanyBackground(
-        what_they_do=what_they_do,
-        address=full_address,
-        hq_facilities=hq_facilities,
-        export_markets=export_markets,
-        scale_credibility=scale_cred,
+        what_they_do=_clip(what_they_do, 2000),
+        address=_clip(full_address, 1000),
+        hq_facilities=_clip(hq_facilities, 1000),
+        export_markets=_clip(export_markets, 1000),
+        scale_credibility=_clip(scale_cred, 1000),
     )
 
 
@@ -1231,11 +1274,11 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
             f"CRM Status: {crm}; Assigned Sales Rep: {rep}"
         )
         return CompanyBackground(
-            what_they_do=what_they_do,
-            address=full_address,
-            hq_facilities=hq_facilities,
-            export_markets=export_markets,
-            scale_credibility=scale_cred,
+            what_they_do=_clip(what_they_do, 2000),
+            address=_clip(full_address, 1000),
+            hq_facilities=_clip(hq_facilities, 1000),
+            export_markets=_clip(export_markets, 1000),
+            scale_credibility=_clip(scale_cred, 1000),
         )
 
     if lead.get("source") == "apollo":
@@ -1248,11 +1291,11 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
         emp_str = f"{emp_val:,} employees" if emp_val else "Enterprise"
         scale_cred = f"Apollo Verified Account (Org ID: {lead['id']}); Estimated Scale: {rev_str}; Workforce: {emp_str}"
         return CompanyBackground(
-            what_they_do=what_they_do,
-            address=lead.get("address") or loc_str,
-            hq_facilities=hq_facilities,
-            export_markets=export_markets,
-            scale_credibility=scale_cred,
+            what_they_do=_clip(what_they_do, 2000),
+            address=_clip(lead.get("address") or loc_str, 1000),
+            hq_facilities=_clip(hq_facilities, 1000),
+            export_markets=_clip(export_markets, 1000),
+            scale_credibility=_clip(scale_cred, 1000),
         )
 
     corridor = _get_corridor_key(lead)
@@ -1287,11 +1330,11 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
         scale_cred += f"; Management: {d_preview}"
 
     return CompanyBackground(
-        what_they_do=what_they_do,
-        address=full_address,
-        hq_facilities=hq_facilities,
-        export_markets=export_markets,
-        scale_credibility=scale_cred,
+        what_they_do=_clip(what_they_do, 2000),
+        address=_clip(full_address, 1000),
+        hq_facilities=_clip(hq_facilities, 1000),
+        export_markets=_clip(export_markets, 1000),
+        scale_credibility=_clip(scale_cred, 1000),
     )
 
 
@@ -1305,13 +1348,13 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
             "Licensed CHA customs documentation & tax compliance"
         )
         return TradeLaneCommodity(
-            origin_destination=origin_dest,
-            commodity=commodity,
-            primary_mode=primary_mode,
-            special_handling=special_handling,
+            origin_destination=_clip(origin_dest, 500),
+            commodity=_clip(commodity, 1000),
+            primary_mode=_clip(primary_mode, 100),
+            special_handling=_clip(special_handling, 1000),
             total_shipments=0,
-            total_value_usd=lead["total_value_usd"],
-            lading_port=lead.get("gateway", "INBOM4 (Mumbai Air) / INDEL4 (Delhi Air)"),
+            total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
+            lading_port=_clip(lead.get("gateway", "INBOM4 (Mumbai Air) / INDEL4 (Delhi Air)"), 300),
         )
 
     if lead.get("source") == "apollo":
@@ -1320,10 +1363,10 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
         primary_mode = "MULTIMODAL (Air & Ocean Freight)"
         special_handling = "Global air freight consolidation · FCL/LCL ocean freight · Cross-border customs clearance"
         return TradeLaneCommodity(
-            origin_destination=origin_dest,
-            commodity=commodity,
-            primary_mode=primary_mode,
-            special_handling=special_handling,
+            origin_destination=_clip(origin_dest, 500),
+            commodity=_clip(commodity, 1000),
+            primary_mode=_clip(primary_mode, 100),
+            special_handling=_clip(special_handling, 1000),
             total_shipments=0,
             total_value_usd=lead["total_value_usd"],
             lading_port="International Air / Ocean Hubs",
@@ -1334,13 +1377,13 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
         cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
         if corridor == "brazil":
             return TradeLaneCommodity(
-                origin_destination=f"Brazil ({lead['city']}) → {lead['trade_lanes']}",
-                commodity=f"{lead['category']} — {lead['subcategory']}",
-                primary_mode=f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)",
+                origin_destination=_clip(f"Brazil ({lead['city']}) → {lead['trade_lanes']}", 500),
+                commodity=_clip(f"{lead['category']} — {lead['subcategory']}", 1000),
+                primary_mode=_clip(f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)", 100),
                 special_handling="International multimodal handling · Reefer/Containerized ocean · Air cargo clearance",
-                total_shipments=lead["total_shipments"],
-                total_value_usd=lead["total_value_usd"],
-                lading_port=cfg["lading_port"],
+                total_shipments=_safe_nonneg_int(lead.get("total_shipments")),
+                total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
+                lading_port=_clip(cfg["lading_port"], 300),
             )
 
         city = lead.get("city") or cfg["default_city"]
@@ -1365,17 +1408,18 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
                 "Express Air · India–Turkey Customs Brokerage"
             )
         return TradeLaneCommodity(
-            origin_destination=f"Turkey ({city}) ↔ India",
-            commodity=f"{cat} — {subcat}",
-            primary_mode=(
+            origin_destination=_clip(f"Turkey ({city}) ↔ India", 500),
+            commodity=_clip(f"{cat} — {subcat}", 1000),
+            primary_mode=_clip(
                 f"{mode} ({shipments} recorded shipments)"
                 if shipments > 0
-                else f"{mode} (India–Turkey Bilateral Corridor)"
+                else f"{mode} (India–Turkey Bilateral Corridor)",
+                100,
             ),
-            special_handling=special_handling,
-            total_shipments=shipments,
-            total_value_usd=float(lead.get("total_value_usd") or 0.0),
-            lading_port=cfg["lading_port"],
+            special_handling=_clip(special_handling, 1000),
+            total_shipments=_safe_nonneg_int(shipments),
+            total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
+            lading_port=_clip(cfg["lading_port"], 300),
         )
 
     cat = lead["category"]
@@ -1396,12 +1440,12 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
         special_handling = "Standard export cargo handling · Licensed CHA export documentation"
 
     return TradeLaneCommodity(
-        origin_destination=origin_dest,
-        commodity=commodity,
-        primary_mode=primary_mode,
-        special_handling=special_handling,
-        total_shipments=lead["total_shipments"],
-        total_value_usd=lead["total_value_usd"],
+        origin_destination=_clip(origin_dest, 500),
+        commodity=_clip(commodity, 1000),
+        primary_mode=_clip(primary_mode, 100),
+        special_handling=_clip(special_handling, 1000),
+        total_shipments=_safe_nonneg_int(lead.get("total_shipments")),
+        total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
         lading_port="INBOM4 (Mumbai Air) / INNSA1 (Nhava Sheva Sea)",
     )
 
@@ -1422,8 +1466,8 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
             f"Listed on NSE/BSE since 1986 (JETFREIGHT) · Assigned Sales Representative: {rep} · Status: {crm}"
         )
         return JfllFit(
-            cargo_strength=cargo_strength,
-            pitch_angle=pitch_angle,
+            cargo_strength=_clip(cargo_strength, 2000),
+            pitch_angle=_clip(pitch_angle, 2000),
         )
 
     if lead.get("source") == "apollo":
@@ -1436,8 +1480,8 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
             "Publicly listed logistics provider since 1986 (NSE/BSE: JETFREIGHT) · Dedicated multinational account support"
         )
         return JfllFit(
-            cargo_strength=cargo_strength,
-            pitch_angle=pitch_angle,
+            cargo_strength=_clip(cargo_strength, 2000),
+            pitch_angle=_clip(pitch_angle, 2000),
         )
 
     corridor = _get_corridor_key(lead)
@@ -1470,8 +1514,8 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
                 "and licensed two-way customs brokerage."
             )
         return JfllFit(
-            cargo_strength=cargo_strength,
-            pitch_angle=cfg["pitch_angle"],
+            cargo_strength=_clip(cargo_strength, 2000),
+            pitch_angle=_clip(cfg["pitch_angle"], 2000),
         )
 
     cat = lead["category"]
@@ -1500,22 +1544,54 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
         )
 
     return JfllFit(
-        cargo_strength=cargo_strength,
-        pitch_angle=pitch_angle,
+        cargo_strength=_clip(cargo_strength, 2000),
+        pitch_angle=_clip(pitch_angle, 2000),
     )
 
 
-def _find_apollo_contacts(
+_APOLLO_S3_LOOKUP_BUDGET_SECONDS = 4.5
+
+
+_APOLLO_S3_WALL_TIMEOUT_SECONDS = 8.0
+
+
+def _build_apollo_contact_item(
+    p_name: Any,
+    title: Any,
+    email: Any,
+    linkedin: Any,
+    sen: Any,
+    is_log: Any = False,
+) -> ContactItem:
+    c_email = str(email or "").strip()
+    c_linkedin = str(linkedin or "").strip()
+    c_info = c_email or (c_linkedin if c_linkedin else "Apollo Verified")
+    sen_tag = str(sen).title() if sen else ("Logistics Lead" if is_log else "Executive")
+    notes = f"Apollo Verified ({sen_tag})"
+    if c_linkedin and c_linkedin != c_info:
+        notes += f" · {c_linkedin}"
+    return _build_contact_item(
+        name=p_name,
+        designation=title or "Logistics Decision-Maker",
+        phone="",
+        email=c_email,
+        contact_info=c_info,
+        notes=notes,
+    )
+
+
+def _find_apollo_contacts_sync(
     company_name: str,
     org_id: str | None = None,
     limit: int = 10,
 ) -> list[ContactItem]:
-    """Search Apollo 15.5M contact directory for verified logistics & supply chain decision makers."""
+    """Execute Apollo directory contact lookup on DuckDB (local Parquet or S3 HTTPFS)."""
     contacts: list[ContactItem] = []
     clean_name = (company_name or "").strip()
     if not clean_name and not org_id:
         return contacts
 
+    started_at = time.monotonic()
     conn = None
     try:
         conn = _get_duckdb_cursor()
@@ -1523,6 +1599,10 @@ def _find_apollo_contacts(
         cleaned_term = clean_corporate_term(clean_name) if clean_name else ""
         apollo_leads_src = _get_apollo_leads_source()
         apollo_contacts_src = _get_apollo_contacts_source()
+        is_s3_profiled = apollo_contacts_src.startswith("s3://")
+
+        def _within_s3_budget() -> bool:
+            return not is_s3_profiled or (time.monotonic() - started_at) < _APOLLO_S3_LOOKUP_BUDGET_SECONDS
 
         # 1. Exact organization_id lookup if provided directly
         if org_id:
@@ -1541,76 +1621,58 @@ def _find_apollo_contacts(
                     if not norm_name or norm_name in seen_names:
                         continue
                     seen_names.add(norm_name)
-                    c_email = str(email or "").strip()
-                    c_phone = ""
-                    c_info = c_email or (linkedin if linkedin else "Apollo Verified")
-                    sen_tag = sen.title() if sen else ("Logistics Lead" if is_log else "Executive")
-                    notes = f"Apollo Verified ({sen_tag})"
-                    if linkedin and linkedin != c_info:
-                        notes += f" · {linkedin}"
-                    contacts.append(
-                        ContactItem(
-                            name=p_name,
-                            designation=title or "Logistics Decision-Maker",
-                            phone=c_phone,
-                            email=c_email,
-                            contact_info=c_info,
-                            notes=notes,
-                        )
-                    )
+                    contacts.append(_build_apollo_contact_item(p_name, title, email, linkedin, sen, is_log))
             except Exception as exc:
                 logger.debug("Apollo direct org contact lookup encountered: %s", exc)
 
+        # Avoid scanning hundreds of MB over remote S3 if exact org_id already resolved contacts
+        skip_broad_s3_scans = bool(org_id and is_s3_profiled and contacts)
+
         # 2. Profiled contacts via Apollo organization resolution by company name
-        if len(contacts) < limit and clean_name:
+        if len(contacts) < limit and clean_name and not skip_broad_s3_scans and _within_s3_budget():
             try:
-                org_ids = resolve_company_ids_cached(clean_name, apollo_leads_src)
+                org_ids = resolve_company_ids_cached(clean_name, apollo_leads_src, prioritize=True)
                 if not org_ids and cleaned_term and cleaned_term.lower() != clean_name.lower():
-                    org_ids = resolve_company_ids_cached(cleaned_term, apollo_leads_src)
+                    org_ids = resolve_company_ids_cached(cleaned_term, apollo_leads_src, prioritize=True)
 
                 if org_ids:
-                    placeholders = ", ".join(["?"] * len(org_ids[:15]))
-                    sql = f"""
-                        SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role
-                        FROM '{apollo_contacts_src}' c
-                        WHERE c.organization_id IN ({placeholders})
-                          AND (c.is_logistics_role = TRUE OR c.is_decision_maker = TRUE)
-                        ORDER BY c.is_logistics_role DESC, c.is_decision_maker DESC, c.has_email DESC
-                        LIMIT ?
-                    """
-                    rows = conn.execute(sql, list(org_ids[:15]) + [limit - len(contacts)]).fetchall()
-                    for r in rows:
-                        p_name, title, email, linkedin, sen, is_log = r
-                        norm_name = (p_name or "").strip().lower()
-                        if not norm_name or norm_name in seen_names:
-                            continue
-                        seen_names.add(norm_name)
-                        c_email = str(email or "").strip()
-                        c_phone = ""
-                        c_info = c_email or (linkedin if linkedin else "Apollo Verified")
-                        sen_tag = sen.title() if sen else ("Logistics Lead" if is_log else "Executive")
-                        notes = f"Apollo Verified ({sen_tag})"
-                        if linkedin and linkedin != c_info:
-                            notes += f" · {linkedin}"
-                        contacts.append(
-                            ContactItem(
-                                name=p_name,
-                                designation=title or "Logistics Decision-Maker",
-                                phone=c_phone,
-                                email=c_email,
-                                contact_info=c_info,
-                                notes=notes,
-                            )
-                        )
+                    # On remote S3, probe the primary parent entity first to avoid multi-rowgroup scans unless needed
+                    org_batches = [list(org_ids[:1]), list(org_ids[1:4])] if is_s3_profiled else [list(org_ids[:15])]
+                    for batch_ids in org_batches:
+                        if not batch_ids or len(contacts) >= limit or not _within_s3_budget():
+                            break
+                        placeholders = ", ".join(["?"] * len(batch_ids))
+                        sql = f"""
+                            SELECT c.person_name, c.job_title, c.email, c.linkedin_url, c.seniority, c.is_logistics_role
+                            FROM '{apollo_contacts_src}' c
+                            WHERE c.organization_id IN ({placeholders})
+                              AND (c.is_logistics_role = TRUE OR c.is_decision_maker = TRUE)
+                            ORDER BY c.is_logistics_role DESC, c.is_decision_maker DESC, c.has_email DESC
+                            LIMIT ?
+                        """
+                        rows = conn.execute(sql, batch_ids + [limit - len(contacts)]).fetchall()
+                        for r in rows:
+                            p_name, title, email, linkedin, sen, is_log = r
+                            norm_name = (p_name or "").strip().lower()
+                            if not norm_name or norm_name in seen_names:
+                                continue
+                            seen_names.add(norm_name)
+                            contacts.append(_build_apollo_contact_item(p_name, title, email, linkedin, sen, is_log))
+                        if is_s3_profiled and contacts:
+                            break
             except Exception as exc:
                 logger.debug("Apollo profiled contact lookup encountered: %s", exc)
 
-        # 3. Unprofiled contacts by employer name if limit not reached
-        if len(contacts) < limit and clean_name:
+        # 3. Unprofiled contacts by employer name if limit not reached (skip redundant S3 full scan when contacts already exist)
+        if len(contacts) < limit and clean_name and not skip_broad_s3_scans:
             try:
                 apollo_unprofiled_src = _get_apollo_unprofiled_source()
+                is_s3_unprofiled = apollo_unprofiled_src.startswith("s3://")
+                unprofiled_allowed = (not is_s3_unprofiled) or (
+                    len(contacts) == 0 and (time.monotonic() - started_at) < _APOLLO_S3_LOOKUP_BUDGET_SECONDS
+                )
                 search_term = cleaned_term if cleaned_term else clean_name
-                kws = extract_company_search_keywords(search_term)
+                kws = extract_company_search_keywords(search_term) if unprofiled_allowed else []
                 if kws:
                     where_clause = " AND ".join(["employer_name ILIKE ?" for _ in kws])
                     sql2 = f"""
@@ -1627,22 +1689,7 @@ def _find_apollo_contacts(
                         if not norm_name or norm_name in seen_names:
                             continue
                         seen_names.add(norm_name)
-                        c_email = str(email or "").strip()
-                        c_info = c_email or (linkedin if linkedin else "Apollo Verified")
-                        sen_tag = sen.title() if sen else "Logistics Lead"
-                        notes = f"Apollo Verified ({sen_tag})"
-                        if linkedin and linkedin != c_info:
-                            notes += f" · {linkedin}"
-                        contacts.append(
-                            ContactItem(
-                                name=p_name,
-                                designation=title or "Logistics Decision-Maker",
-                                phone="",
-                                email=c_email,
-                                contact_info=c_info,
-                                notes=notes,
-                            )
-                        )
+                        contacts.append(_build_apollo_contact_item(p_name, title, email, linkedin, sen, is_log=True))
             except Exception as exc:
                 logger.debug("Apollo unprofiled contact lookup encountered: %s", exc)
     except Exception as exc:
@@ -1651,6 +1698,38 @@ def _find_apollo_contacts(
         _close_quietly(conn)
 
     return contacts
+
+
+def _find_apollo_contacts(
+    company_name: str,
+    org_id: str | None = None,
+    limit: int = 10,
+) -> list[ContactItem]:
+    """Search Apollo 15.5M contact directory with non-blocking timeout protection over remote S3."""
+    try:
+        is_remote_s3 = _get_apollo_contacts_source().startswith("s3://")
+    except Exception:
+        is_remote_s3 = False
+
+    if not is_remote_s3:
+        return _find_apollo_contacts_sync(company_name, org_id=org_id, limit=limit)
+
+    executor = ThreadPoolExecutor(max_workers=1)
+    future = executor.submit(_find_apollo_contacts_sync, company_name, org_id=org_id, limit=limit)
+    try:
+        return future.result(timeout=_APOLLO_S3_WALL_TIMEOUT_SECONDS)
+    except FuturesTimeoutError:
+        logger.warning(
+            "Apollo S3 contact lookup timed out after %.1fs for '%s'; returning report without delayed S3 contacts.",
+            _APOLLO_S3_WALL_TIMEOUT_SECONDS,
+            company_name or org_id,
+        )
+        return []
+    except Exception as exc:
+        logger.warning("Apollo S3 contact lookup failed for '%s': %s", company_name or org_id, exc)
+        return []
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 # City STD Code mappings matching frontend phoneUtils.ts
@@ -1784,7 +1863,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
             c_info = f"{email} | {phone}".strip(" |") or "Hot Leads Record"
             seen_names.add(c_name.strip().lower())
             contacts.append(
-                ContactItem(
+                _build_contact_item(
                     name=c_name,
                     designation=c_role,
                     phone=phone,
@@ -1806,7 +1885,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                 if lead.get("linkedin_profile") and lead["linkedin_profile"] != "-":
                     dm_notes += f" · {lead['linkedin_profile']}"
                 contacts.append(
-                    ContactItem(
+                    _build_contact_item(
                         name=apollo_dm,
                         designation=dm_title,
                         phone="",
@@ -1825,7 +1904,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
 
         if len(contacts) < 2:
             contacts.append(
-                ContactItem(
+                _build_contact_item(
                     name="Logistics / Supply Chain Head",
                     designation="Supply Chain Manager",
                     phone="",
@@ -1834,7 +1913,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                     notes="Primary Logistics Decision-Maker",
                 )
             )
-        return contacts
+        return contacts[:100]
 
     # Special handling for Apollo leads: prioritize verified executive contacts
     if lead.get("source") == "apollo":
@@ -1842,7 +1921,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
         corp_email = str(lead.get("email", "") or (f"info@{lead.get('domain')}" if lead.get("domain") else "")).strip()
         corp_info = f"{corp_email} | {corp_phone}".strip(" |")
         contacts.append(
-            ContactItem(
+            _build_contact_item(
                 name="Headquarters / Corporate Office",
                 designation="Global Headquarters",
                 phone=corp_phone,
@@ -1860,7 +1939,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
 
         if len(contacts) < 2:
             contacts.append(
-                ContactItem(
+                _build_contact_item(
                     name="Logistics / SCM Head",
                     designation="Supply Chain Manager",
                     phone="",
@@ -1869,7 +1948,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                     notes="Primary Logistics Decision-Maker",
                 )
             )
-        return contacts
+        return contacts[:100]
 
     clean_addr = lead["address"].replace("*", " ").strip(", ")
     dm_phone = str(lead.get("phone", "") or "").strip()
@@ -1890,7 +1969,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
     if not parsed_phones:
         dm_info = f"{dm_email} | {dm_phone}".strip(" |")
         contacts.append(
-            ContactItem(
+            _build_contact_item(
                 name="General / Customs Filing",
                 designation=clean_addr[:50] if clean_addr else "Registered Corporate Office",
                 phone=dm_phone,
@@ -1903,7 +1982,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
         phone_val, label, _ = parsed_phones[0]
         dm_info = f"{dm_email} | {phone_val}".strip(" |")
         contacts.append(
-            ContactItem(
+            _build_contact_item(
                 name="General / Customs Filing",
                 designation=clean_addr[:50] if clean_addr else "Registered Corporate Office",
                 phone=phone_val,
@@ -1918,7 +1997,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
             channel_role = clean_addr[:50] if (idx == 0 and clean_addr) else ("Logistics & Dispatch Desk" if p_type == "mobile" else "Corporate Office")
             channel_info = f"{dm_email} | {phone_val}".strip(" |") if idx == 0 else phone_val
             contacts.append(
-                ContactItem(
+                _build_contact_item(
                     name=channel_name,
                     designation=channel_role,
                     phone=phone_val,
@@ -1956,7 +2035,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                     d_email = dm_email
                     d_info = f"{d_email} | {d_phone}".strip(" |") if (d_email or d_phone) else "MCA Directory"
                     contacts.append(
-                        ContactItem(
+                        _build_contact_item(
                             name=director_name,
                             designation="Director / Board Member",
                             phone=d_phone,
@@ -1977,7 +2056,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
     # If only 1 contact, append an editable row for the sales rep to fill
     if len(contacts) < 2:
         contacts.append(
-            ContactItem(
+            _build_contact_item(
                 name="Logistics / SCM Head",
                 designation="Supply Chain Manager",
                 phone="",
@@ -1987,7 +2066,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
             )
         )
 
-    return contacts
+    return contacts[:100]
 
 
 def generate_client_report_data(
@@ -2008,13 +2087,13 @@ def generate_client_report_data(
         return draft
 
     return ClientReportData(
-        lead_id=lead["id"],
+        lead_id=_clip(lead["id"], 100) if lead.get("id") else None,
         header=ReportHeader(
-            company_name=lead["company_name"],
-            subtitle=_synthesize_subtitle(lead),
-            prepared_for=prepared_for,
-            prepared_by=prepared_by,
-            date=today_str,
+            company_name=_clip(lead["company_name"], 250),
+            subtitle=_clip(_synthesize_subtitle(lead), 300),
+            prepared_for=_clip(prepared_for, 150),
+            prepared_by=_clip(prepared_by, 150),
+            date=today_str[:50],
         ),
         section_1_background=_synthesize_company_background(lead),
         section_2_trade_lane=_synthesize_trade_lane(lead),

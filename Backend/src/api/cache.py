@@ -2,6 +2,7 @@
 In-memory LRU caching layer for corporate name and entity resolution in DuckDB.
 Prevents repeated full-table or S3 range scans for frequent company queries.
 """
+import logging
 import threading
 import time
 from collections import OrderedDict
@@ -11,16 +12,32 @@ from typing import Any
 from src.api.database import get_db_connection
 from src.api.helpers import build_company_search_sql
 
+logger = logging.getLogger(__name__)
+
 
 @lru_cache(maxsize=1024)
-def _cached_lookup(company_term: str, apollo_source: str) -> tuple[str, ...]:
+def _cached_lookup(company_term: str, apollo_source: str, prioritize: bool = False) -> tuple[str, ...]:
     """Execute parameterized query to resolve corporate search term to organization IDs."""
     con = get_db_connection()
     try:
         comp_sql, comp_params = build_company_search_sql(company_term, col_prefix="a")
+        if prioritize:
+            try:
+                org_rows = con.execute(
+                    f"""
+                    SELECT organization_id FROM '{apollo_source}' a
+                    WHERE {comp_sql}
+                    ORDER BY COALESCE(employee_count, 0) DESC, COALESCE(revenue_usd, 0) DESC
+                    LIMIT 100
+                    """,
+                    comp_params,
+                ).fetchall()
+                return tuple(r[0] for r in org_rows if r[0])
+            except Exception as err:
+                logger.debug("Prioritized company lookup fallback: %s", err)
         org_rows = con.execute(
             f"SELECT organization_id FROM '{apollo_source}' a WHERE {comp_sql} LIMIT 100",
-            comp_params
+            comp_params,
         ).fetchall()
         return tuple(r[0] for r in org_rows if r[0])
     finally:
@@ -31,6 +48,7 @@ def _cached_lookup(company_term: str, apollo_source: str) -> tuple[str, ...]:
 def resolve_company_ids_cached(
     company_name: str | None,
     apollo_source: str,
+    prioritize: bool = False,
 ) -> list[str]:
     """
     Resolves corporate search term to matched organization IDs using in-memory LRU cache.
@@ -40,7 +58,7 @@ def resolve_company_ids_cached(
     if not clean_term:
         return []
     try:
-        return list(_cached_lookup(clean_term, apollo_source))
+        return list(_cached_lookup(clean_term, apollo_source, prioritize=prioritize))
     except Exception:
         return []
 

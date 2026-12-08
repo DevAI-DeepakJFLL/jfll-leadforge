@@ -192,6 +192,75 @@ export async function fetchReportCompanySuggestions(
   }
 }
 
+const REPORT_REQUEST_TIMEOUT_MS = 25_000;
+const TRANSIENT_HTTP_STATUSES = new Set([500, 502, 503, 504]);
+
+async function fetchWithReportTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = REPORT_REQUEST_TIMEOUT_MS,
+): Promise<Response> {
+  if (typeof AbortController === 'undefined') {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('Request timed out while contacting the server. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseReportError(res: Response, fallbackMessage: string, expiredMessage: string): Promise<Error> {
+  let errorDetail = fallbackMessage;
+  let parsedFromJson = false;
+
+  if (typeof res.json === 'function') {
+    try {
+      const errJson = await res.json();
+      if (errJson?.detail) {
+        errorDetail = String(errJson.detail);
+        parsedFromJson = true;
+      }
+    } catch {
+      // Fall through to plain-text parsing
+    }
+  }
+
+  if (!parsedFromJson && typeof res.text === 'function') {
+    try {
+      const rawText = (await res.text()).trim();
+      if (rawText && rawText.length <= 200) {
+        errorDetail = `${fallbackMessage}: ${rawText}`;
+      }
+    } catch {
+      // Keep fallback message
+    }
+  }
+
+  if (res.status === 401) {
+    if (errorDetail.includes('SESSION_SUPERSEDED')) {
+      notifySessionSuperseded();
+      return new Error('Your session was opened in another window or device. Please sign in again.');
+    }
+    if (errorDetail.includes('Authentication required') || errorDetail.includes('Invalid or expired') || parsedFromJson) {
+      return new Error(expiredMessage);
+    }
+  }
+
+  if (TRANSIENT_HTTP_STATUSES.has(res.status)) {
+    return new Error(`Server error (${res.status}) while processing request. Please retry in a moment.`);
+  }
+
+  return new Error(errorDetail);
+}
+
 /**
  * Generate complete 4-section client briefing data
  */
@@ -205,45 +274,35 @@ export async function generateClientReport(
     throw new Error('You are currently running in an offline session. Please log out and sign in with an authorized work email to generate live reports.');
   }
 
+  const reqInit: RequestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      ...getReportAuthHeaders(),
+    },
+    body: JSON.stringify({
+      company_name_or_id: company,
+      lead_id: request.lead_id || null,
+      source: request.source || null,
+      prepared_for: request.prepared_for || 'Mumbai Sales Branch',
+      prepared_by: request.prepared_by || 'Tyra Theknath',
+    }),
+  };
+
   try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/reports/generate`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-        ...getReportAuthHeaders(),
-      },
-      body: JSON.stringify({
-        company_name_or_id: company,
-        lead_id: request.lead_id || null,
-        source: request.source || null,
-        prepared_for: request.prepared_for || 'Mumbai Sales Branch',
-        prepared_by: request.prepared_by || 'Tyra Theknath',
-      }),
-    });
+    let res = await fetchWithReportTimeout(`${API_BASE_URL}/api/v1/reports/generate`, reqInit);
+    if (!res.ok && TRANSIENT_HTTP_STATUSES.has(res.status)) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      res = await fetchWithReportTimeout(`${API_BASE_URL}/api/v1/reports/generate`, reqInit);
+    }
 
     if (!res.ok) {
-      let errorDetail = `Server returned status ${res.status}`;
-      try {
-        const errJson = await res.json();
-        if (errJson?.detail) {
-          errorDetail = errJson.detail;
-        }
-      } catch {
-        // Non-JSON error body
-      }
-
-      if (res.status === 401) {
-        if (errorDetail.includes('SESSION_SUPERSEDED')) {
-          notifySessionSuperseded();
-          throw new Error('Your session was opened in another window or device. Please sign in again.');
-        }
-        if (errorDetail.includes('Authentication required') || errorDetail.includes('Invalid or expired')) {
-          throw new Error('Your session has expired. Please sign in again to connect to the live customs server.');
-        }
-      }
-
-      throw new Error(errorDetail);
+      throw await parseReportError(
+        res,
+        `Server returned status ${res.status}`,
+        'Your session has expired. Please sign in again to connect to the live customs server.',
+      );
     }
 
     return normalizeReportResponse(await res.json());
@@ -265,7 +324,7 @@ export async function enrichClientReportWithWeb(
   }
 
   try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/reports/enrich-web`, {
+    const res = await fetchWithReportTimeout(`${API_BASE_URL}/api/v1/reports/enrich-web`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -276,25 +335,11 @@ export async function enrichClientReportWithWeb(
     });
 
     if (!res.ok) {
-      let errorDetail = `Web enrichment returned status ${res.status}`;
-      try {
-        const errJson = await res.json();
-        if (errJson?.detail) {
-          errorDetail = errJson.detail;
-        }
-      } catch {
-        // Non-JSON error body
-      }
-
-      if (res.status === 401) {
-        if (errorDetail.includes('SESSION_SUPERSEDED')) {
-          notifySessionSuperseded();
-          throw new Error('Your session was opened in another window or device. Please sign in again.');
-        }
-        throw new Error('Your session has expired. Please sign in again.');
-      }
-
-      throw new Error(errorDetail);
+      throw await parseReportError(
+        res,
+        `Web enrichment returned status ${res.status}`,
+        'Your session has expired. Please sign in again.',
+      );
     }
 
     return normalizeReportResponse(await res.json());
@@ -314,7 +359,7 @@ export async function downloadClientReportDocx(report: ClientReportData | Client
   }
 
   try {
-    const res = await fetch(`${API_BASE_URL}/api/v1/reports/export-docx`, {
+    const res = await fetchWithReportTimeout(`${API_BASE_URL}/api/v1/reports/export-docx`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -324,25 +369,11 @@ export async function downloadClientReportDocx(report: ClientReportData | Client
     });
 
     if (!res.ok) {
-      let errorDetail = `Failed to generate Word document (Status ${res.status})`;
-      try {
-        const errJson = await res.json();
-        if (errJson?.detail) {
-          errorDetail = errJson.detail;
-        }
-      } catch {
-        // Non-JSON error body
-      }
-
-      if (res.status === 401) {
-        if (errorDetail.includes('SESSION_SUPERSEDED')) {
-          notifySessionSuperseded();
-          throw new Error('Your session was opened in another window or device. Please sign in again.');
-        }
-        throw new Error('Your session has expired. Please sign in again.');
-      }
-
-      throw new Error(errorDetail);
+      throw await parseReportError(
+        res,
+        `Failed to generate Word document (Status ${res.status})`,
+        'Your session has expired. Please sign in again.',
+      );
     }
 
     const blob = await res.blob();

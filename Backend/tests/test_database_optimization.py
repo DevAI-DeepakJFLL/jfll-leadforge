@@ -179,3 +179,24 @@ def test_duckdb_sts_session_token_rotation(monkeypatch):
     new_token_val = con_rotated.execute("SELECT current_setting('s3_session_token')").fetchone()[0]
     assert new_token_val == "rotated_sts_token_456"
 
+
+def test_duckdb_sets_writable_temp_dir_and_recovers_invalidated_connection(monkeypatch):
+    """Verify writable temp_directory PRAGMA and automatic recovery if _SHARED_CONNECTION fails."""
+    import src.api.database as db_mod
+
+    con = get_db_connection()
+    temp_dir = str(con.execute("SELECT current_setting('temp_directory')").fetchone()[0])
+    assert temp_dir != ".tmp"
+
+    class BrokenConn:
+        def cursor(self):
+            raise RuntimeError("FATAL Error: database has been invalidated")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(db_mod, "_SHARED_CONNECTION", BrokenConn())
+    recovered = get_db_connection()
+    assert recovered.execute("SELECT 42").fetchone()[0] == 42
+
+

@@ -30,6 +30,13 @@ COLOR_PLACEHOLDER_RGB = RGBColor(148, 163, 184)  # Empty State Placeholder (#94A
 
 logger = logging.getLogger("report_docx")
 
+_XML_INVALID_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _xml_safe(value: object) -> str:
+    """Strip XML-incompatible control characters before writing runs to python-docx."""
+    return _XML_INVALID_CONTROL_RE.sub(" ", str(value or ""))
+
 
 def _get_logo_path() -> str | None:
     """Resolve path to Jet Freight official logo with multiple repository fallbacks."""
@@ -181,7 +188,7 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
     p_title = doc.add_paragraph()
     p_title.paragraph_format.space_before = Pt(8)
     p_title.paragraph_format.space_after = Pt(2)
-    run_title = p_title.add_run(report.header.company_name.upper())
+    run_title = p_title.add_run(_xml_safe(report.header.company_name).upper())
     run_title.font.name = "Calibri"
     run_title.font.size = Pt(17)
     run_title.font.bold = True
@@ -191,7 +198,7 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
     p_sub = doc.add_paragraph()
     p_sub.paragraph_format.space_before = Pt(0)
     p_sub.paragraph_format.space_after = Pt(8)
-    run_sub = p_sub.add_run(report.header.subtitle)
+    run_sub = p_sub.add_run(_xml_safe(report.header.subtitle))
     run_sub.font.name = "Calibri"
     run_sub.font.size = Pt(10.5)
     run_sub.font.italic = True
@@ -225,7 +232,7 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
         r1_m.font.color.rgb = COLOR_SLATE_MUTED_RGB
 
         # Clean value without artificial square brackets
-        r2_m = p.add_run(str(val or ""))
+        r2_m = p.add_run(_xml_safe(val))
         r2_m.font.name = "Calibri"
         r2_m.font.size = Pt(9)
         r2_m.font.italic = True
@@ -325,7 +332,7 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
                     p_v = cell_val.add_paragraph()
                 p_v.paragraph_format.space_before = Pt(0)
                 p_v.paragraph_format.space_after = Pt(1 if l_idx < len(lines) - 1 else 0)
-                r_v = p_v.add_run(line_text)
+                r_v = p_v.add_run(_xml_safe(line_text))
                 r_v.font.name = "Calibri"
                 r_v.font.size = Pt(9.5)
                 if is_placeholder:
@@ -505,7 +512,7 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
                     p = cell.paragraphs[0]
                     p.paragraph_format.space_before = Pt(0)
                     p.paragraph_format.space_after = Pt(0)
-                    r = p.add_run(val)
+                    r = p.add_run(_xml_safe(val))
                     r.font.name = "Calibri"
                     r.font.size = Pt(8.5)
                     r.font.color.rgb = COLOR_SLATE_DARK_RGB

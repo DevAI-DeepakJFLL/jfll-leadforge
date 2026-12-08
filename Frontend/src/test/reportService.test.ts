@@ -306,4 +306,55 @@ describe('Report Service Suite', () => {
     expect(normalized.section_4_contacts[0].email).toBe('info@trent.com');
     expect(normalized.section_4_contacts[0].phone).toBe('022-56657391 / 022-66657391');
   });
+
+  it('generateClientReport retries once on transient 500 Internal Server Error and succeeds', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'Internal Server Error',
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          lead_id: 'dm-1',
+          header: {
+            title: 'CLIENT REPORT · PROSPECT BRIEF',
+            company_name: 'TITAN LABS',
+            subtitle: 'API Exporter',
+            prepared_for: 'Mumbai',
+            prepared_by: 'Tester',
+            date: '08-12-2026',
+          },
+          section_1_background: { what_they_do: '', hq_facilities: '', export_markets: '', scale_credibility: '' },
+          section_2_trade_lane: { origin_destination: '', commodity: '', primary_mode: '', special_handling: '', total_shipments: 10, total_value_usd: 1000, lading_port: '' },
+          section_3_jfll_fit: { cargo_strength: '', pitch_angle: '' },
+          section_4_contacts: [],
+          section_5_feedback: { meeting_takeaways: '', preferred_carriers: '', target_pricing: '', next_action_followup: '' },
+        }),
+      } as unknown as Response);
+
+    const report = await generateClientReport({ company_name_or_id: 'TITAN LABS' });
+    expect(report.header.company_name).toBe('TITAN LABS');
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('generateClientReport surfaces readable error when repeated 500 Internal Server Error occurs', async () => {
+    vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'Internal Server Error',
+      } as unknown as Response)
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'Internal Server Error',
+      } as unknown as Response);
+
+    await expect(generateClientReport({ company_name_or_id: 'Broken Co' })).rejects.toThrow(
+      'Server error (500) while processing request. Please retry in a moment.',
+    );
+  });
 });

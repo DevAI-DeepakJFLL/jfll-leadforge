@@ -354,10 +354,20 @@ def load_access_data() -> dict[str, Any]:
             _LAST_S3_SYNC_AT = time.monotonic()
 
     if not storage_path.exists():
-        storage_path.parent.mkdir(parents=True, exist_ok=True)
-        if not _restore_from_s3(storage_path):
+        try:
+            storage_path.parent.mkdir(parents=True, exist_ok=True)
+            if not _restore_from_s3(storage_path):
+                initial_data = _seed_initial_data()
+                try:
+                    save_access_data(initial_data)
+                except OSError as save_err:
+                    logger.warning("Access Control: Unable to persist initial data (%s), keeping in-memory cache", save_err)
+                    _rebuild_cache(initial_data, storage_path, 0.0)
+                return initial_data
+        except Exception as err:
+            logger.warning("Access Control: Storage initialization fallback (%s), using in-memory bootstrap", err)
             initial_data = _seed_initial_data()
-            save_access_data(initial_data)
+            _rebuild_cache(initial_data, storage_path, 0.0)
             return initial_data
 
     try:

@@ -300,6 +300,30 @@ def get_db_connection() -> Any:
     return get_connection()
 
 
+def _is_transient_dsql_error(exc: Exception) -> bool:
+    """Detect closed/expired Aurora DSQL connections eligible for single reconnect retry."""
+    exc_type = type(exc).__name__.lower()
+    if exc_type in ("operationalerror", "interfaceerror", "timeouterror", "brokenpipeerror", "connectionreseterror"):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in (
+            "connection is closed",
+            "closed unexpectedly",
+            "ssl connection",
+            "server closed",
+            "broken pipe",
+            "connection reset",
+            "timed out",
+            "timeout",
+            "expired",
+            "token",
+            "eof",
+        )
+    )
+
+
 def execute_dsql_query(
     sql: str,
     params: tuple | list | dict | None = None,
@@ -333,40 +357,47 @@ def execute_dsql_query(
                 except Exception as close_err:
                     logger.debug("Non-critical error closing SQLite connection: %s", close_err)
     else:
-        # Postgres / Aurora DSQL connection (serialize cursor execution and reset aborted transactions)
+        # Postgres / Aurora DSQL connection (serialize cursor execution and retry once on stale connection)
         pg_sql = sql.replace("?", "%s") if "?" in sql else sql
         mgr = get_connection_manager()
         with mgr._query_lock:
-            try:
-                with conn.cursor() as cur:
-                    cur.execute(pg_sql, params)
-                    if cur.description is not None:
-                        colnames = [desc[0] for desc in cur.description]
-                        if fetch_all:
-                            rows = cur.fetchall()
-                        else:
-                            one = cur.fetchone()
-                            rows = [one] if one is not None else []
-                        result = []
-                        for r in rows:
-                            if r is None:
-                                continue
-                            if isinstance(r, dict):
-                                result.append(r)
-                            else:
-                                result.append(dict(zip(colnames, r)))
-                        if hasattr(conn, "commit"):
-                            conn.commit()
-                        return result
-                    conn.commit()
-                    return []
-            except Exception:
+            for attempt in range(2):
+                active_conn = conn if attempt == 0 else get_connection()
                 try:
-                    if hasattr(conn, "rollback"):
-                        conn.rollback()
-                except Exception:
+                    with active_conn.cursor() as cur:
+                        cur.execute(pg_sql, params)
+                        if cur.description is not None:
+                            colnames = [desc[0] for desc in cur.description]
+                            if fetch_all:
+                                rows = cur.fetchall()
+                            else:
+                                one = cur.fetchone()
+                                rows = [one] if one is not None else []
+                            result = []
+                            for r in rows:
+                                if r is None:
+                                    continue
+                                if isinstance(r, dict):
+                                    result.append(r)
+                                else:
+                                    result.append(dict(zip(colnames, r)))
+                            if hasattr(active_conn, "commit"):
+                                active_conn.commit()
+                            return result
+                        active_conn.commit()
+                        return []
+                except Exception as exc:
+                    try:
+                        if hasattr(active_conn, "rollback"):
+                            active_conn.rollback()
+                    except Exception as rb_err:
+                        logger.debug("Non-critical DSQL rollback notice: %s", rb_err)
+                    if attempt == 0 and is_dsql_enabled() and _is_transient_dsql_error(exc):
+                        logger.warning("Transient Aurora DSQL error (%s); refreshing token and retrying once.", exc)
+                        mgr.reset()
+                        continue
                     mgr.close()
-                raise
+                    raise
 
 
 def init_dsql_schema() -> None:

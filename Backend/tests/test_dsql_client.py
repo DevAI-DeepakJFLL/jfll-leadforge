@@ -184,3 +184,33 @@ def test_execute_dsql_query_psycopg_with_row_factory_not_misclassified(monkeypat
     assert rows == [{"id": 7, "name": "Acme Corp"}]
     fake_cur.execute.assert_called_once_with("SELECT id, name FROM leads WHERE id = %s", (7,))
     fake_pg_conn.commit.assert_called_once()
+
+
+def test_execute_dsql_query_retries_once_on_transient_closed_connection(monkeypatch):
+    """Stale warm-Lambda DSQL connections should trigger a single token reset and reconnect retry."""
+    monkeypatch.setenv("DSQL_ENDPOINT", "test.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setattr(settings, "dsql_endpoint", "test.dsql.ap-southeast-2.on.aws")
+
+    stale_cur = MagicMock()
+    stale_cur.execute.side_effect = RuntimeError("SSL connection has been closed unexpectedly")
+    stale_ctx = MagicMock()
+    stale_ctx.__enter__.return_value = stale_cur
+    stale_ctx.__exit__.return_value = False
+    stale_conn = MagicMock()
+    stale_conn.cursor.return_value = stale_ctx
+
+    fresh_cur = MagicMock()
+    fresh_cur.description = [("ok",)]
+    fresh_cur.fetchall.return_value = [(1,)]
+    fresh_ctx = MagicMock()
+    fresh_ctx.__enter__.return_value = fresh_cur
+    fresh_ctx.__exit__.return_value = False
+    fresh_conn = MagicMock()
+    fresh_conn.cursor.return_value = fresh_ctx
+
+    with patch("src.api.dsql_client.get_connection", side_effect=[stale_conn, fresh_conn]):
+        rows = execute_dsql_query("SELECT 1 AS ok")
+
+    assert rows == [{"ok": 1}]
+    fresh_cur.execute.assert_called_once_with("SELECT 1 AS ok", ())
+

@@ -724,7 +724,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
             <span>{errorMessage}</span>
           </div>
           <div className="flex items-center gap-3">
-            {(errorMessage.toLowerCase().includes('sign in') || errorMessage.toLowerCase().includes('session')) && (
+            {(errorMessage.toLowerCase().includes('sign in') || errorMessage.toLowerCase().includes('session')) ? (
               <button
                 onClick={() => {
                   window.dispatchEvent(new CustomEvent('leadforge:session-superseded'));
@@ -732,6 +732,16 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 className="px-2 py-0.5 bg-red-100 hover:bg-red-200 text-red-800 rounded font-medium underline text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-red-400"
               >
                 Sign In Again
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleGenerate()}
+                disabled={isLoading || !searchQuery.trim()}
+                className="inline-flex items-center gap-1 px-2.5 py-1 bg-red-100 hover:bg-red-200 disabled:opacity-50 text-red-900 rounded font-semibold text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-red-400"
+              >
+                <RefreshCw className={`w-3 h-3 ${isLoading ? 'animate-spin' : ''}`} />
+                <span>Retry</span>
               </button>
             )}
             <button

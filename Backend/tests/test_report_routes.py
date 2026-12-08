@@ -211,3 +211,87 @@ def test_post_generate_report_dsql_failure_falls_back_cleanly(monkeypatch):
     assert resp.json()["lead_id"] == "hot-1"
 
 
+def test_post_generate_report_long_apollo_specialties_does_not_fail():
+    """Verify Apollo leads with >1000-char specialties synthesize cleanly without Pydantic ValidationError."""
+    resp = client.post(
+        "/api/v1/reports/generate",
+        json={
+            "company_name_or_id": "Skylark Construction Equipments",
+            "lead_id": "55ea5435f3e5bb59580026df",
+            "source": "apollo",
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["lead_id"] == "55ea5435f3e5bb59580026df"
+    assert len(data["section_2_trade_lane"]["commodity"]) <= 1000
+
+
+def test_find_apollo_contacts_s3_stops_after_exact_org_hit(monkeypatch):
+    """Verify remote S3 contact lookup skips redundant full-dataset scans once exact org_id resolves contacts."""
+    from src.services.report_service import _find_apollo_contacts
+
+    executed_sql: list[str] = []
+
+    class FakeCursor:
+        def execute(self, sql, params=None):
+            executed_sql.append(sql)
+            return self
+
+        def fetchall(self):
+            return [("Jane Doe", "VP Supply Chain", "jane@example.com", "https://linkedin.com/in/jane", "vp", True)]
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("src.services.report_service._get_duckdb_cursor", lambda: FakeCursor())
+    monkeypatch.setattr("src.services.report_service._get_apollo_leads_source", lambda: "s3://bucket/apollo.parquet")
+    monkeypatch.setattr("src.services.report_service._get_apollo_contacts_source", lambda: "s3://bucket/contacts_profile.parquet")
+    monkeypatch.setattr("src.services.report_service._get_apollo_unprofiled_source", lambda: "s3://bucket/contacts_unprofiled.parquet")
+
+    contacts = _find_apollo_contacts("Example Corp", org_id="abc123def456", limit=10)
+    assert len(contacts) == 1
+    assert contacts[0].name == "Jane Doe"
+    assert len(executed_sql) == 1
+    assert "organization_id = ?" in executed_sql[0]
+
+
+def test_post_export_docx_sanitizes_xml_control_chars():
+    """Verify XML-incompatible control characters do not crash python-docx generation with 500."""
+    gen_resp = client.post(
+        "/api/v1/reports/generate",
+        json={"company_name_or_id": "Titan Laboratories"},
+    )
+    assert gen_resp.status_code == 200
+    report_data = gen_resp.json()
+    report_data["header"]["subtitle"] = "Specialty\x0bChemicals\x00Export"
+    report_data["section_1_background"]["what_they_do"] = "APIs\x01 and\x0c intermediates"
+
+    doc_resp = client.post("/api/v1/reports/export-docx", json=report_data)
+    assert doc_resp.status_code == 200
+    assert doc_resp.content[:2] == b"PK"
+
+
+def test_find_apollo_contacts_s3_wall_timeout_returns_empty_without_blocking(monkeypatch):
+    """Verify slow remote S3 lookups abort within wall-clock timeout so report endpoint never hangs Lambda."""
+    import time as time_mod
+
+    import src.services.report_service as rs
+
+    def _slow_sync(*_args, **_kwargs):
+        time_mod.sleep(0.35)
+        return []
+
+    monkeypatch.setattr(rs, "_APOLLO_S3_WALL_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(rs, "_get_apollo_contacts_source", lambda: "s3://bucket/contacts_profile.parquet")
+    monkeypatch.setattr(rs, "_find_apollo_contacts_sync", _slow_sync)
+
+    t0 = time_mod.monotonic()
+    contacts = rs._find_apollo_contacts("Reliance Industries", limit=10)
+    elapsed = time_mod.monotonic() - t0
+    assert contacts == []
+    assert elapsed < 0.25
+
+
+
+

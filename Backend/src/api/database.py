@@ -25,6 +25,10 @@ def get_db_connection() -> duckdb.DuckDBPyConnection:
             try:
                 con.execute("SET home_directory = '/tmp';")
                 con.execute("SET extension_directory = '/tmp/duckdb_extensions';")
+                temp_dir = Path("/tmp/duckdb_temp") if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else (settings.cache_dir / ".duckdb_temp")
+                temp_dir.mkdir(parents=True, exist_ok=True)
+                clean_temp_dir = str(temp_dir).replace("'", "''")
+                con.execute(f"SET temp_directory = '{clean_temp_dir}';")
             except Exception as err:
                 logger.debug("Non-critical DuckDB directory PRAGMA notice: %s", err)
 
@@ -45,6 +49,17 @@ def get_db_connection() -> duckdb.DuckDBPyConnection:
                     con.execute("INSTALL httpfs; LOAD httpfs;")
                 except Exception as err:
                     logger.warning("Could not load DuckDB httpfs extension: %s", err)
+
+            # Fail-fast S3 HTTPFS timeouts so stalled range requests never trip Lambda timeouts
+            for http_pragma in (
+                "SET http_timeout = 8;",
+                "SET http_retries = 1;",
+                "SET http_retry_wait_ms = 100;",
+            ):
+                try:
+                    con.execute(http_pragma)
+                except Exception as err:
+                    logger.debug("Non-critical DuckDB HTTPFS timeout PRAGMA notice (%s): %s", http_pragma, err)
 
             if settings.env == "local":
                 try:
@@ -106,7 +121,17 @@ def get_db_connection() -> duckdb.DuckDBPyConnection:
                 except Exception as err:
                     logger.warning("Error updating DuckDB AWS STS credentials: %s", err)
 
-        return _SHARED_CONNECTION.cursor()
+        try:
+            return _SHARED_CONNECTION.cursor()
+        except Exception as err:
+            logger.warning("Resetting invalidated DuckDB connection: %s", err)
+            try:
+                _SHARED_CONNECTION.close()
+            except Exception as close_err:
+                logger.debug("Non-critical error closing broken DuckDB connection: %s", close_err)
+            _SHARED_CONNECTION = None
+            _LAST_AWS_CREDS = None
+            return get_db_connection()
 
 
 def get_cached_parquet_path(dataset: str = "active") -> Path:
@@ -146,6 +171,12 @@ def get_cached_parquet_path(dataset: str = "active") -> Path:
         if cache_path.exists() and cache_path.stat().st_size > 0:
             return cache_path
         cache_path.parent.mkdir(parents=True, exist_ok=True)
+        # Reap leftover temp files from prior interrupted downloads to protect Lambda 512MB /tmp
+        for stale_tmp in cache_path.parent.glob(".*.tmp"):
+            try:
+                stale_tmp.unlink()
+            except OSError as rm_err:
+                logger.debug("Ignoring stale temp cleanup notice (%s): %s", stale_tmp, rm_err)
         tmp_path = cache_path.with_name(f".{cache_path.name}.{uuid.uuid4().hex[:8]}.tmp")
         try:
             import boto3
