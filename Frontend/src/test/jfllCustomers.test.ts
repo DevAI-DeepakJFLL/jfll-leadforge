@@ -791,5 +791,44 @@ describe('JFLL Customers Dataset & Query Service', () => {
 
       fetchSpy.mockRestore();
     });
+
+    it('retries once on transient HTTP 500 and parses server error detail', async () => {
+      const { buildJfllApiError } = await import('@/services/jfllCustomerService');
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          statusText: 'Internal Server Error',
+          json: async () => ({ detail: 'Database query failure. Incident: abcd1234' }),
+        } as unknown as Response)
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            page: 1,
+            page_size: 25,
+            total_records: 1,
+            total_pages: 1,
+            data: [{ id: 'jfll-1', full_name: 'ACME LOGISTICS', territory: 'Mumbai', status: 'Active', customer_group: 'Shipper / Consignee', type: 'Private Limited' }],
+            audience_counts: { all: 1, shippers: 1, subagents: 0, overseas: 0, with_contacts: 0 },
+          }),
+        } as unknown as Response);
+
+      const okRes = await fetchJfllCustomersFromApi({ customerStatus: 'all', page: 1, limit: 25 });
+      expect(okRes.items[0].fullName).toBe('ACME LOGISTICS');
+      expect(fetchSpy).toHaveBeenCalledTimes(2);
+
+      const parsedErr = await buildJfllApiError({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        json: async () => ({ detail: 'Database query failure. Incident: xyz999' }),
+      } as unknown as Response);
+      expect(parsedErr.message).toBe('API returned HTTP 500: Database query failure. Incident: xyz999');
+      expect(parsedErr.status).toBe(500);
+
+      fetchSpy.mockRestore();
+    });
   });
 });

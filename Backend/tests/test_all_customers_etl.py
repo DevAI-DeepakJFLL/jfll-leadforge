@@ -132,3 +132,67 @@ def test_normalize_company_deduplication_cases(raw_name_1: str, raw_name_2: str,
     assert norm_1 == norm_2
     assert norm_1 == expected_normalized
 
+
+def test_list_leads_all_customers_synthesizes_when_combined_parquet_missing(tmp_path, monkeypatch):
+    """Verify /api/v1/leads and /leads/facets fall back to active+inactive if all_customers parquet is absent."""
+    from src.api.routes import get_data_source as orig_get_data_source
+
+    missing_path = str(tmp_path / "missing_all_customers.parquet")
+
+    def _patched_source(con=None, dataset="active"):
+        if dataset == "all_customers":
+            return missing_path
+        return orig_get_data_source(con, dataset=dataset)
+
+    monkeypatch.setattr("src.api.routes.get_data_source", _patched_source)
+
+    resp = client.get("/api/v1/leads?status=All&page_size=5", headers=_admin_headers())
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["total_records"] == 2185
+    assert payload["audience_counts"]["all_total"] == 2185
+    assert len(payload["data"]) == 5
+
+    facets_resp = client.get("/api/v1/leads/facets?status=All", headers=_admin_headers())
+    assert facets_resp.status_code == 200
+    assert facets_resp.json()["all_total"] == 2185
+
+
+def test_list_leads_handles_older_parquet_missing_optional_columns(tmp_path, monkeypatch):
+    """Verify older parquet files lacking merged_count/co_reps/group_total_business still return 200 OK."""
+    import duckdb
+
+    minimal_parquet = str(tmp_path / "legacy_active.parquet")
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'jfll-1' AS id,
+                'LEGACY CARGO PVT LTD' AS "Full Name",
+                'Mumbai' AS "Territory",
+                'Ravi Kumar' AS "Contact Person Name",
+                '+91 98200 11111' AS "Mobile Number",
+                'ravi@legacy.com' AS "Email",
+                'Active' AS "Status",
+                'Shipper / Consignee' AS "Customer Group",
+                'Private Limited' AS "Type",
+                'approved' AS "Credit Status",
+                'Snehal' AS "Sales Person",
+                125000.0 AS "Total Business Received From Cusomer In Last 3 Month",
+                500000.0 AS "Total Business from 1.04.2024 till date"
+        ) TO '{minimal_parquet}' (FORMAT PARQUET)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr("src.api.routes.get_data_source", lambda con=None, dataset="active": minimal_parquet)
+
+    resp = client.get("/api/v1/leads?status=Active&page_size=10", headers=_admin_headers())
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert len(data) == 1
+    assert data[0]["full_name"] == "LEGACY CARGO PVT LTD"
+    assert data[0]["merged_count"] == 1
+
+

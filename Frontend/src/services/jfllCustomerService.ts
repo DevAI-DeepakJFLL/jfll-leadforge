@@ -25,6 +25,32 @@ class JfllApiError extends Error {
   }
 }
 
+const TRANSIENT_JFLL_HTTP_STATUSES = new Set([500, 502, 503, 504]);
+
+export async function buildJfllApiError(res: Response): Promise<JfllApiError> {
+  let detail = '';
+  if (typeof res.json === 'function') {
+    try {
+      const errJson = await res.json();
+      if (errJson?.detail) detail = String(errJson.detail);
+    } catch {
+      // Ignore non-JSON error body
+    }
+  }
+  if (!detail && typeof res.text === 'function') {
+    try {
+      const txt = (await res.text()).trim();
+      if (txt && txt.length <= 200) detail = txt;
+    } catch {
+      // Ignore text read error
+    }
+  }
+  const msg = detail
+    ? `API returned HTTP ${res.status}: ${detail}`
+    : `API returned HTTP ${res.status}${res.statusText ? `: ${res.statusText}` : ''}`;
+  return new JfllApiError(msg, res.status);
+}
+
 let _activeData: JfllCustomer[] = [];
 let _inactiveData: JfllCustomer[] = [];
 let _allData: JfllCustomer[] = [];
@@ -122,17 +148,22 @@ export async function fetchJfllCustomersFromApi(
   const authHeader = getAuthHeaders({ json: false });
 
   try {
-    const res = await fetch(endpoint, {
+    const reqInit: RequestInit = {
       headers: {
         Accept: 'application/json',
         ...authHeader,
       },
-    });
+    };
+    let res = await fetch(endpoint, reqInit);
+    if (!res.ok && TRANSIENT_JFLL_HTTP_STATUSES.has(res.status)) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      res = await fetch(endpoint, reqInit);
+    }
     const durationMs = performance.now() - startTime;
     logger.apiCall('GET', '/api/v1/leads', durationMs, res.status, { page, limit, tab });
 
     if (!res.ok) {
-      throw new JfllApiError(`API returned HTTP ${res.status}: ${res.statusText}`, res.status);
+      throw await buildJfllApiError(res);
     }
 
     const payload = await res.json();
@@ -210,7 +241,7 @@ export async function fetchJfllCustomerFacets(
       },
     });
     if (!res.ok) {
-      throw new JfllApiError(`Failed to fetch JFLL facets: HTTP ${res.status}`, res.status);
+      throw await buildJfllApiError(res);
     }
     const raw = await res.json();
     const order = ['approved', 'moderate_risk', 'high_risk', 'blocked', 'no_credit'];

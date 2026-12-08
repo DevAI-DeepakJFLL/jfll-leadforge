@@ -65,6 +65,107 @@ def _handle_db_exception(context_msg: str, err: Exception, source: str = "unknow
     return HTTPException(status_code=500, detail=f"{context_msg}: {err!s}")
 
 
+def _close_cursor(con: Any) -> None:
+    if con is not None and hasattr(con, "close"):
+        try:
+            con.close()
+        except Exception as err:
+            logger.debug("Ignoring DuckDB cursor close notice: %s", err)
+
+
+_JFLL_COLUMN_DEFAULTS: tuple[tuple[str, str], ...] = (
+    ('"id"', "CAST(NULL AS VARCHAR)"),
+    ('"Full Name"', "''"),
+    ('"Territory"', "'All Territories'"),
+    ('"Contact Person Name"', "CAST(NULL AS VARCHAR)"),
+    ('"Mobile Number"', "CAST(NULL AS VARCHAR)"),
+    ('"Email"', "CAST(NULL AS VARCHAR)"),
+    ('"Status"', "'Active'"),
+    ('"Customer Group"', "''"),
+    ('"Type"', "''"),
+    ('"Credit Status"', "CAST(NULL AS VARCHAR)"),
+    ('"Sales Person"', "CAST(NULL AS VARCHAR)"),
+    ('"Total Business Received From Cusomer In Last 3 Month"', "CAST(NULL AS DOUBLE)"),
+    ('"Total Business from 1.04.2024 till date"', "CAST(NULL AS DOUBLE)"),
+    ('"group_total_business"', "CAST(NULL AS DOUBLE)"),
+    ('"co_reps"', "CAST(NULL AS VARCHAR)"),
+    ('"merged_count"', "1"),
+    ('"merged_aliases"', "CAST(NULL AS VARCHAR)"),
+)
+
+
+def _describe_relation_columns(con: Any, relation_sql: str) -> set[str] | None:
+    try:
+        rows = con.execute(f"DESCRIBE SELECT * FROM {relation_sql}").fetchall()
+        return {str(r[0]) for r in rows if r and r[0]}
+    except Exception as err:
+        logger.debug("Unable to inspect columns for %s: %s", relation_sql, err)
+        return None
+
+
+def _normalize_jfll_relation(con: Any, relation_sql: str, cols: set[str], default_status: str) -> str:
+    expected = {col.strip('"') for col, _ in _JFLL_COLUMN_DEFAULTS}
+    if expected.issubset(cols):
+        return relation_sql
+    projections = []
+    for col_quoted, fallback in _JFLL_COLUMN_DEFAULTS:
+        raw_name = col_quoted.strip('"')
+        if raw_name in cols:
+            projections.append(col_quoted)
+        elif raw_name == "Status":
+            projections.append(f"'{default_status}' as {col_quoted}")
+        else:
+            projections.append(f"{fallback} as {col_quoted}")
+    return f"(SELECT {', '.join(projections)} FROM {relation_sql})"
+
+
+def _resolve_jfll_source(con: Any, dataset_name: str) -> tuple[str, str]:
+    """Resolve readable DuckDB relation SQL for JFLL customer datasets with S3/schema fallbacks."""
+    default_status = "Not Active" if dataset_name == "inactive" else "Active"
+    primary_src = get_data_source(con, dataset=dataset_name)
+    primary_rel = f"'{primary_src}'"
+    cols = _describe_relation_columns(con, primary_rel)
+    if cols is not None:
+        return _normalize_jfll_relation(con, primary_rel, cols, default_status), primary_src
+
+    if dataset_name == "all_customers":
+        parts: list[str] = []
+        used_srcs: list[str] = []
+        for sub_name, sub_status in (("active", "Active"), ("inactive", "Not Active")):
+            sub_src = get_data_source(con, dataset=sub_name)
+            sub_rel = f"'{sub_src}'"
+            sub_cols = _describe_relation_columns(con, sub_rel)
+            if sub_cols is not None:
+                norm_rel = _normalize_jfll_relation(con, sub_rel, sub_cols, sub_status)
+                parts.append(f"SELECT * FROM {norm_rel}")
+                used_srcs.append(sub_src)
+        if len(parts) == 2:
+            return f"({parts[0]} UNION ALL BY NAME {parts[1]})", ", ".join(used_srcs)
+        if len(parts) == 1:
+            return f"({parts[0]})", used_srcs[0]
+
+    return primary_rel, primary_src
+
+
+def _safe_jfll_count(con: Any, dataset_name: str) -> int | None:
+    try:
+        src = get_data_source(con, dataset=dataset_name)
+        row = con.execute(f"SELECT count(*) FROM '{src}'").fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
+    except Exception as err:
+        logger.debug("Non-critical JFLL count fallback notice for %s: %s", dataset_name, err)
+        return None
+
+
+def _finite_double_expr(col_quoted: str, alias: str) -> str:
+    return (
+        f"CASE WHEN {col_quoted} IS NOT NULL "
+        f"AND NOT isnan(CAST({col_quoted} AS DOUBLE)) "
+        f"AND NOT isinf(CAST({col_quoted} AS DOUBLE)) "
+        f"THEN CAST({col_quoted} AS DOUBLE) ELSE NULL END as {alias}"
+    )
+
+
 @router.get("/leads", response_model=PaginatedResponse, summary="Retrieve paginated customer leads")
 def list_leads(
     page: int = Query(default=1, ge=1, description="Page number (1-indexed)"),
@@ -267,10 +368,10 @@ def list_leads(
             dataset_name = "all_customers"
         else:
             dataset_name = "active"
-        data_source = get_data_source(con, dataset=dataset_name)
+        source_rel, data_source = _resolve_jfll_source(con, dataset_name)
 
         # 1. Total Count Query (Prepared statement)
-        count_query = f"SELECT count(*) FROM '{data_source}' WHERE {where_sql}"
+        count_query = f"SELECT count(*) FROM {source_rel} WHERE {where_sql}"
         total_records = con.execute(count_query, params).fetchone()[0]
 
         # 2. Audience Tab Aggregate Counts (Single-pass table scan matching base filters)
@@ -281,13 +382,15 @@ def list_leads(
                 count(CASE WHEN "Customer Group" = 'Subagent' THEN 1 END) as subagents,
                 count(CASE WHEN "Customer Group" = 'Overseas Agent' THEN 1 END) as overseas,
                 count(CASE WHEN ("Contact Person Name" IS NOT NULL OR "Email" IS NOT NULL OR "Mobile Number" IS NOT NULL) THEN 1 END) as with_contacts
-            FROM '{data_source}'
+            FROM {source_rel}
             WHERE {where_base_sql}
         """, base_params).fetchone()
 
-        active_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='active')}'").fetchone()[0]
-        inactive_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='inactive')}'").fetchone()[0]
-        all_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='all_customers')}'").fetchone()[0]
+        active_total = _safe_jfll_count(con, "active")
+        inactive_total = _safe_jfll_count(con, "inactive")
+        all_total = _safe_jfll_count(con, "all_customers")
+        if all_total is None and active_total is not None and inactive_total is not None:
+            all_total = active_total + inactive_total
 
         audience_counts = AudienceCounts(
             all=agg_row[0],
@@ -301,7 +404,7 @@ def list_leads(
         )
 
         # 3. Paginated Data Query
-        is_active_source = (status == "Active" or (status is None and "active" in data_source) or dataset_name == "all_customers")
+        is_active_source = dataset_name in ("active", "all_customers") and status != "Not Active"
         order_direction = "DESC" if sort_order == "desc" else "ASC"
 
         if converted_active_ids:
@@ -310,11 +413,11 @@ def list_leads(
             safe_cids = [cid for cid in safe_cids if cid]
             if safe_cids:
                 cid_escaped = ", ".join([f"'{cid}'" for cid in safe_cids])
-                status_sql = f'CASE WHEN "id" IN ({cid_escaped}) THEN \'Active\' ELSE "Status" END as status'
+                status_sql = f'CASE WHEN "id" IN ({cid_escaped}) THEN \'Active\' ELSE COALESCE(CAST("Status" AS VARCHAR), \'Active\') END as status'
             else:
-                status_sql = '"Status" as status'
+                status_sql = 'COALESCE(CAST("Status" AS VARCHAR), \'Active\') as status'
         else:
-            status_sql = '"Status" as status'
+            status_sql = 'COALESCE(CAST("Status" AS VARCHAR), \'Active\') as status'
 
         # Determine sorting column
         sort_map = {
@@ -357,7 +460,7 @@ def list_leads(
             order_by_sql = f"{sort_col} {order_direction} NULLS LAST"
 
         business_last_3m_expr = (
-            '"Total Business Received From Cusomer In Last 3 Month" as business_last_3m'
+            _finite_double_expr('"Total Business Received From Cusomer In Last 3 Month"', "business_last_3m")
             if is_active_source
             else "NULL as business_last_3m"
         )
@@ -365,23 +468,23 @@ def list_leads(
         data_query = f"""
             SELECT 
                 "id" as id,
-                "Full Name" as full_name,
-                "Territory" as territory,
+                COALESCE(CAST("Full Name" AS VARCHAR), '') as full_name,
+                COALESCE(CAST("Territory" AS VARCHAR), 'All Territories') as territory,
                 "Contact Person Name" as contact_person_name,
                 "Mobile Number" as mobile_number,
                 "Email" as email,
                 {status_sql},
-                "Customer Group" as customer_group,
-                "Type" as type,
+                COALESCE(CAST("Customer Group" AS VARCHAR), '') as customer_group,
+                COALESCE(CAST("Type" AS VARCHAR), '') as type,
                 "Credit Status" as credit_status,
                 "Sales Person" as sales_person,
                 {business_last_3m_expr},
-                "Total Business from 1.04.2024 till date" as total_business_till_date,
-                "group_total_business" as group_total_business,
+                {_finite_double_expr('"Total Business from 1.04.2024 till date"', 'total_business_till_date')},
+                {_finite_double_expr('"group_total_business"', 'group_total_business')},
                 "co_reps" as co_reps,
-                "merged_count" as merged_count,
+                COALESCE(CAST("merged_count" AS INTEGER), 1) as merged_count,
                 "merged_aliases" as merged_aliases
-            FROM '{data_source}'
+            FROM {source_rel}
             WHERE {where_sql}
             ORDER BY {order_by_sql}
             LIMIT ? OFFSET ?
@@ -417,6 +520,8 @@ def list_leads(
         raise
     except Exception as e:
         raise _handle_db_exception("Database query failure", e, data_source if 'data_source' in locals() else 'unknown')
+    finally:
+        _close_cursor(con)
 
 
 ALLOWED_APOLLO_TABS = {"all", "high_headcount", "high_revenue", "top_cargo_verticals", "with_website_linkedin"}
@@ -1235,14 +1340,16 @@ def get_leads_facets(
             dataset_name = "active"
             rev_col = '"Total Business Received From Cusomer In Last 3 Month"'
 
-        data_source = get_data_source(con, dataset=dataset_name)
-        active_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='active')}'").fetchone()[0]
-        inactive_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='inactive')}'").fetchone()[0]
-        all_total = con.execute(f"SELECT count(*) FROM '{get_data_source(con, dataset='all_customers')}'").fetchone()[0]
+        source_rel, _data_source = _resolve_jfll_source(con, dataset_name)
+        active_total = _safe_jfll_count(con, "active") or 0
+        inactive_total = _safe_jfll_count(con, "inactive") or 0
+        all_total = _safe_jfll_count(con, "all_customers")
+        if all_total is None:
+            all_total = active_total + inactive_total
 
         def _facet(col_expr: str) -> list[dict[str, Any]]:
             q_rows = con.execute(
-                f"SELECT {col_expr} as lbl, count(*) as cnt FROM '{data_source}' "
+                f"SELECT {col_expr} as lbl, count(*) as cnt FROM {source_rel} "
                 f"WHERE {col_expr} IS NOT NULL AND length(trim(CAST({col_expr} AS VARCHAR))) > 0 "
                 f"GROUP BY lbl ORDER BY cnt DESC, lbl ASC"
             ).fetchall()
@@ -1255,7 +1362,7 @@ def get_leads_facets(
                 count(CASE WHEN {rev_col} >= 500000 AND {rev_col} < 2500000 THEN 1 END),
                 count(CASE WHEN {rev_col} >= 100000 AND {rev_col} < 500000 THEN 1 END),
                 count(CASE WHEN {rev_col} < 100000 THEN 1 END)
-            FROM '{data_source}'
+            FROM {source_rel}
         """).fetchone()
 
         contact_row = con.execute(f"""
@@ -1263,7 +1370,7 @@ def get_leads_facets(
                 count(CASE WHEN "Mobile Number" IS NOT NULL AND length(trim("Mobile Number")) > 0 AND trim("Mobile Number") NOT IN ('-', '--', '---', '+91-', '+91', 'N/A', 'NA', 'null', 'none') THEN 1 END),
                 count(CASE WHEN "Email" IS NOT NULL AND length(trim("Email")) > 0 THEN 1 END),
                 count(CASE WHEN "Contact Person Name" IS NOT NULL AND length(trim("Contact Person Name")) > 0 THEN 1 END)
-            FROM '{data_source}'
+            FROM {source_rel}
         """).fetchone()
 
         return {
@@ -1291,6 +1398,8 @@ def get_leads_facets(
         raise
     except Exception as e:
         raise _handle_db_exception("Leads facets query failure", e, "leads")
+    finally:
+        _close_cursor(con)
 
 
 @router.get("/leads/export", summary="Export customer leads as RFC-4180 CSV")
