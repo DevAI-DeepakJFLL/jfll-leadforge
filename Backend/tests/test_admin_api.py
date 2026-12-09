@@ -470,4 +470,91 @@ def test_only_admin_can_remove_restriction_and_device_status_endpoint():
     assert status_cleared.json()["blocked"] is False
 
 
+def test_admin_multi_tab_same_device_fingerprint_works_across_all_routes():
+    """Tab 1 remains authorized across all Admin routes after Tab 2 logs in on the same device."""
+    from src.api.access_control import DEFAULT_INITIAL_PASSWORD
+    from src.api.session_store import clear_all_sessions
+
+    clear_all_sessions()
+    fp = "fp-admin-multi-tab"
+    tab1_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert tab1_login.status_code == 200
+    token_1 = tab1_login.json()["token"]
+
+    tab2_login = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert tab2_login.status_code == 200
+    token_2 = tab2_login.json()["token"]
+    assert token_1 != token_2
+
+    tab1_headers = {
+        "Authorization": f"Bearer {token_1}",
+        "User-Agent": "Mozilla/5.0",
+        "X-Device-Fingerprint": fp,
+    }
+
+    assert client.get("/api/v1/admin/stats", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/admin/access-requests", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/admin/allowlist", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/admin/blocked-entities", headers=tab1_headers).status_code == 200
+
+    add_res = client.post(
+        "/api/v1/admin/allowlist",
+        json={"email": "multitab.user@jfll.com", "name": "Multi Tab", "role": "Commercial"},
+        headers=tab1_headers,
+    )
+    assert add_res.status_code == 200
+    assert client.delete("/api/v1/admin/allowlist/multitab.user@jfll.com", headers=tab1_headers).status_code == 200
+
+    blk_res = client.post(
+        "/api/v1/admin/blocked-devices",
+        json={"fingerprint": "fp_tab_block_target", "reason": "Test block"},
+        headers=tab1_headers,
+    )
+    assert blk_res.status_code == 200
+    ban_id = blk_res.json()["entry"]["id"]
+    assert client.delete(f"/api/v1/admin/blocked-devices/{ban_id}", headers=tab1_headers).status_code == 200
+
+    # Access requests approve/reject also honor X-Device-Fingerprint
+    req_ap = client.post(
+        "/api/v1/auth/access-request",
+        json={"email": "req.approve@jfll.com", "name": "Req Approve", "reason": "Sales"},
+        headers={"User-Agent": "Mozilla/5.0"},
+    ).json()["request"]["id"]
+    assert client.post(
+        f"/api/v1/admin/access-requests/{req_ap}/approve",
+        json={"role": "Commercial"},
+        headers=tab1_headers,
+    ).status_code == 200
+
+    req_rj = client.post(
+        "/api/v1/auth/access-request",
+        json={"email": "req.reject@jfll.com", "name": "Req Reject", "reason": "External"},
+        headers={"User-Agent": "Mozilla/5.0"},
+    ).json()["request"]["id"]
+    assert client.post(
+        f"/api/v1/admin/access-requests/{req_rj}/reject",
+        json={"notes": "Declined"},
+        headers=tab1_headers,
+    ).status_code == 200
+
+    # Wrong device fingerprint must be rejected even on Tab 2's latest token
+    wrong_fp_headers = {
+        "Authorization": f"Bearer {token_2}",
+        "User-Agent": "Mozilla/5.0",
+        "X-Device-Fingerprint": "fp-attacker-device",
+    }
+    wrong_res = client.get("/api/v1/admin/stats", headers=wrong_fp_headers)
+    assert wrong_res.status_code == 401
+    assert "SESSION_SUPERSEDED" in wrong_res.json()["detail"]
+
+
+
 

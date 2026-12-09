@@ -562,8 +562,9 @@ def list_apollo_leads(
     tab: str | None = Query(default=None, description="Audience quick tab"),
     search: str | None = Query(default=None, min_length=1, max_length=100, description="Search company, domain, specialties"),
     authorization: str | None = Header(None, description="Bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization, "Apollo leads")
+    require_auth(authorization, "Apollo leads", x_device_fingerprint=x_device_fingerprint)
 
     page = normalize_query(page, 1)
     page_size = normalize_query(page_size, 25)
@@ -773,8 +774,9 @@ def list_apollo_leads(
 @router.get("/apollo/stats", summary="Retrieve aggregated dataset statistics for Apollo freight leads")
 def get_apollo_stats(
     authorization: str | None = Header(None, description="Optional bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization, "Apollo stats")
+    require_auth(authorization, "Apollo stats", x_device_fingerprint=x_device_fingerprint)
     con = get_db_connection()
     data_source = get_data_source(con, dataset="apollo")
     try:
@@ -823,8 +825,9 @@ def list_company_contacts(
     has_email_only: bool | None = Query(default=None, description="Require direct business email"),
     search: str | None = Query(default=None, min_length=1, max_length=100, description="Search by name, title, or email"),
     authorization: str | None = Header(None, description="Bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization, "Apollo contacts")
+    require_auth(authorization, "Apollo contacts", x_device_fingerprint=x_device_fingerprint)
 
     page = normalize_query(page, 1)
     page_size = normalize_query(page_size, 20)
@@ -948,8 +951,9 @@ def search_apollo_contacts(
     industries: list[str] | None = Query(default=None, description="Multi-select company cargo industries"),
     search: str | None = Query(default=None, min_length=1, max_length=100, description="Search name, title, company, email"),
     authorization: str | None = Header(None, description="Bearer token for authenticated session"),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
-    require_auth(authorization, "Apollo contacts")
+    require_auth(authorization, "Apollo contacts", x_device_fingerprint=x_device_fingerprint)
 
     page = normalize_query(page, 1)
     page_size = normalize_query(page_size, 25)

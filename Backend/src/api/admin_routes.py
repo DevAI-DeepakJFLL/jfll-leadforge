@@ -1,6 +1,6 @@
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from src.api.access_control import (
@@ -31,12 +31,15 @@ require_admin_portal = require_permission(Permission.ADMIN_PORTAL)
 require_manage_users = require_permission(Permission.MANAGE_USERS)
 
 
-def require_admin(authorization: str | None = Header(None)) -> dict[str, Any]:
+def require_admin(
+    authorization: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
+) -> dict[str, Any]:
     """
     Enforces that the caller has an active authenticated session
     AND administrative privileges (Permission.ADMIN_PORTAL).
     """
-    return require_admin_portal(authorization)
+    return require_admin_portal(authorization, x_device_fingerprint=x_device_fingerprint)
 
 
 @admin_router.get(
@@ -44,10 +47,9 @@ def require_admin(authorization: str | None = Header(None)) -> dict[str, Any]:
     summary="Get access portal telemetry (pending requests, active allowlist)",
 )
 def get_admin_stats(
-    authorization: str | None = Header(None),
+    _admin: dict[str, Any] = Depends(require_admin),
 ) -> dict[str, Any]:
     """Returns quick telemetry counts for the admin notification badge and header."""
-    require_admin(authorization)
     all_requests = get_access_requests()
     pending = [r for r in all_requests if r.get("status") == "pending"]
     active_allowlist = get_allowlist(status="active")
@@ -66,10 +68,9 @@ def get_admin_stats(
 )
 def list_access_requests(
     status: str | None = Query(default=None, description="Filter by status: pending, approved, rejected, all"),
-    authorization: str | None = Header(None),
+    _admin: dict[str, Any] = Depends(require_admin),
 ):
     """Lists access requests submitted from the login screen for administrative review."""
-    require_admin(authorization)
     return get_access_requests(status=status)
 
 
@@ -81,13 +82,12 @@ def list_access_requests(
 def approve_request(
     request_id: str,
     payload: AccessRequestApproval = AccessRequestApproval(),
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ):
     """
     Approves a pending access request, assigns the specified functional role,
     and automatically enrolls the user in the active allowlist.
     """
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
 
     try:
@@ -121,10 +121,9 @@ def approve_request(
 def reject_request(
     request_id: str,
     payload: AccessRequestRejection = AccessRequestRejection(),
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ):
     """Rejects a pending access request with optional explanatory notes."""
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
 
     try:
@@ -154,10 +153,9 @@ def reject_request(
 def list_allowlist(
     status: str | None = Query(default=None, description="Filter by status: active, revoked, all"),
     search: str | None = Query(default=None, description="Filter by email, name or role"),
-    authorization: str | None = Header(None),
+    _admin: dict[str, Any] = Depends(require_admin),
 ):
     """Lists current authorized personnel on the email allowlist."""
-    require_admin(authorization)
     return get_allowlist(status=status, search=search)
 
 
@@ -168,10 +166,9 @@ def list_allowlist(
 )
 def create_allowlist_entry(
     payload: AllowlistEntryCreate,
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ):
     """Adds a new employee email directly to the allowlist without waiting for a request."""
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
 
     try:
@@ -200,14 +197,13 @@ def create_allowlist_entry(
 )
 def revoke_allowlist_entry(
     email: str,
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ):
     """
     Revokes access for an email address.
     Invalidates any active session for that user immediately.
     Self-lockout and root administrator revocation are strictly prevented.
     """
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
 
     try:
@@ -233,10 +229,9 @@ def revoke_allowlist_entry(
 )
 def list_blocked_entities(
     status: str = Query(default="active", description="active, unblocked, all"),
-    authorization: str | None = Header(None),
+    _admin: dict[str, Any] = Depends(require_admin),
 ) -> list[dict[str, Any]]:
     """Returns directory of machines permanently blocked for automated bot activity."""
-    require_admin(authorization)
     return get_blocked_devices(status=status)
 
 
@@ -252,10 +247,9 @@ class BlockDevicePayload(BaseModel):
 )
 def create_blocked_device(
     payload: BlockDevicePayload,
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ) -> dict[str, Any]:
     """Permanently blocks a device by its hardware fingerprint. Preserves employee email accounts."""
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
     try:
         entry = block_device(
@@ -283,10 +277,9 @@ def create_blocked_device(
 )
 def delete_blocked_entity(
     ban_id: str,
-    authorization: str | None = Header(None),
+    admin: dict[str, Any] = Depends(require_manage_users),
 ) -> dict[str, Any]:
     """Removes a permanent block from a previously banned machine or device."""
-    admin = require_manage_users(authorization)
     admin_email = admin.get("sub", "admin")
     try:
         entry = unblock_entity(ban_id=ban_id, unblocked_by=admin_email)

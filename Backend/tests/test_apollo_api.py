@@ -201,5 +201,68 @@ def test_search_apollo_contacts_with_two_stage_org_id_fallback():
         assert contact["person_id"] is not None
 
 
+def test_apollo_multi_tab_same_device_fingerprint_works_across_apollo_routes(tmp_path, monkeypatch):
+    """Tab 1 remains authorized across all 4 Apollo endpoints when Tab 2 logs in on the same device."""
+    from src.api.access_control import DEFAULT_INITIAL_PASSWORD
+    from src.api.session_store import clear_all_sessions
+
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(tmp_path / "apollo_tab_access.json"))
+    clear_all_sessions()
+    fp = "fp-apollo-multi-tab"
+
+    res1 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res1.status_code == 200
+    token_1 = res1.json()["token"]
+
+    res2 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res2.status_code == 200
+    token_2 = res2.json()["token"]
+    assert token_1 != token_2
+
+    tab1_headers = {
+        "Authorization": f"Bearer {token_1}",
+        "User-Agent": "Mozilla/5.0",
+        "X-Device-Fingerprint": fp,
+    }
+
+    assert client.get("/api/v1/apollo/leads?page=1&page_size=2", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/apollo/stats", headers=tab1_headers).status_code == 200
+    assert (
+        client.get(
+            "/api/v1/apollo/companies/54a1229169702d9a8b695403/contacts?page=1&page_size=2",
+            headers=tab1_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.get(
+            "/api/v1/apollo/contacts?organization_id=54a1229169702d9a8b695403&page_size=2",
+            headers=tab1_headers,
+        ).status_code
+        == 200
+    )
+
+    # Wrong device fingerprint on Apollo endpoint is rejected
+    bad_res = client.get(
+        "/api/v1/apollo/stats",
+        headers={
+            "Authorization": f"Bearer {token_2}",
+            "User-Agent": "Mozilla/5.0",
+            "X-Device-Fingerprint": "fp-wrong-device",
+        },
+    )
+    assert bad_res.status_code == 401
+    assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
+
+
+
 
 

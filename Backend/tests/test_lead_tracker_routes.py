@@ -629,3 +629,91 @@ def test_duplicate_check_and_assignable_reps_endpoints():
     assert len(reps) >= 5
     assert all(r.get("role", "").lower() != "viewer" for r in reps)
 
+
+def test_lead_tracker_multi_tab_same_device_fingerprint_works_across_all_routes(tmp_path, monkeypatch):
+    """Tab 1 remains authorized across all 11 Lead Tracker routes after Tab 2 logs in on the same device."""
+    from unittest.mock import patch
+
+    from src.api.access_control import DEFAULT_INITIAL_PASSWORD
+    from src.api.session_store import clear_all_sessions
+
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(tmp_path / "tracker_tab_access.json"))
+    clear_all_sessions()
+    fp = "fp-tracker-multi-tab"
+
+    res1 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res1.status_code == 200
+    token_1 = res1.json()["token"]
+
+    res2 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res2.status_code == 200
+    token_2 = res2.json()["token"]
+    assert token_1 != token_2
+
+    tab1_headers = {
+        "Authorization": f"Bearer {token_1}",
+        "User-Agent": "Mozilla/5.0",
+        "X-Device-Fingerprint": fp,
+    }
+
+    assert client.get("/api/v1/lead-tracker/kpis", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/lead-tracker/reps", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/lead-tracker/check-duplicate?company_name=Royal", headers=tab1_headers).status_code == 200
+    assert client.get("/api/v1/lead-tracker", headers=tab1_headers).status_code == 200
+
+    create_res = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "MultiTab Freight Co", "assigned_to": "Deepak Naidu"},
+        headers=tab1_headers,
+    )
+    assert create_res.status_code == 201
+    lead_id = create_res.json()["id"]
+
+    assert client.get(f"/api/v1/lead-tracker/{lead_id}", headers=tab1_headers).status_code == 200
+    assert (
+        client.patch(
+            f"/api/v1/lead-tracker/{lead_id}",
+            json={"feedback_notes": "Multi-tab update"},
+            headers=tab1_headers,
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/api/v1/lead-tracker/{lead_id}/activity",
+            json={"action": "Call", "notes": "Multi-tab call"},
+            headers=tab1_headers,
+        ).status_code
+        == 200
+    )
+
+    with (
+        patch("src.api.lead_tracker_routes.backup_db_to_s3", return_value=False),
+        patch("src.api.lead_tracker_routes.restore_db_from_s3", return_value=False),
+    ):
+        assert client.post("/api/v1/lead-tracker/sync-s3", headers=tab1_headers).status_code == 200
+        assert client.post("/api/v1/lead-tracker/restore-s3", headers=tab1_headers).status_code == 200
+
+    assert client.delete(f"/api/v1/lead-tracker/{lead_id}", headers=tab1_headers).status_code == 200
+
+    # Wrong device fingerprint on Lead Tracker route must be rejected
+    bad_res = client.get(
+        "/api/v1/lead-tracker/kpis",
+        headers={
+            "Authorization": f"Bearer {token_2}",
+            "User-Agent": "Mozilla/5.0",
+            "X-Device-Fingerprint": "fp-wrong-tracker-device",
+        },
+    )
+    assert bad_res.status_code == 401
+    assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
+
+

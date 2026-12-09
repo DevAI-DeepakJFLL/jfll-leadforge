@@ -15,7 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
 from src.api.access_control import (
     ROOT_ADMIN_EMAILS,
@@ -317,10 +317,9 @@ def require_lead_tracker_auth(
     summary="Get Lead Status Tracker high-level executive KPIs",
 )
 def get_tracker_kpis(
-    authorization: str | None = Header(None),
+    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> TrackerKPIs:
     """Returns aggregated executive metrics across all tracked leads."""
-    require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
     kpi_dict = get_kpis(db_path=db_path)
     return TrackerKPIs(**kpi_dict)
@@ -331,10 +330,9 @@ def get_tracker_kpis(
     summary="List active assignable sales representatives for Lead Tracker",
 )
 def get_assignable_reps(
-    authorization: str | None = Header(None),
+    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> list[dict[str, str]]:
     """Returns deduplicated sales team roster merged from allowlist and standard reps."""
-    require_lead_tracker_auth(authorization)
     by_email: dict[str, dict[str, str]] = {}
 
     for name, email in SALES_REP_EMAILS.items():
@@ -369,10 +367,9 @@ def get_assignable_reps(
 )
 def check_duplicate_lead(
     company_name: str = Query(..., min_length=2, description="Candidate company name"),
-    authorization: str | None = Header(None),
+    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> DuplicateCheckResponse:
     """Checks for active tracked leads matching candidate company_name."""
-    require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
     raw_matches = find_potential_duplicates(company_name, db_path=db_path)
     matches = [DuplicateLeadMatch(**m) for m in raw_matches]
@@ -392,10 +389,9 @@ def list_tracked_leads(
     search: str | None = Query(default=None, description="Free-text search across company, contact, notes, action"),
     sort_by: str = Query(default="updated_at", description="Field to sort by: updated_at, next_followup_date, company_name"),
     order: str = Query(default="desc", description="Sort order: asc or desc"),
-    authorization: str | None = Header(None),
+    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> list[LeadTrackerItem]:
     """Lists tracked leads with indexed SQLite queries and O(N log N) ordering."""
-    require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
 
     leads = get_all_leads(
@@ -419,10 +415,9 @@ def list_tracked_leads(
 )
 def get_tracked_lead(
     id: str,
-    authorization: str | None = Header(None),
+    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> LeadTrackerItem:
     """Returns single LeadTrackerItem with full chronological history."""
-    require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
 
     lead = get_lead_by_id(id, db_path=db_path)
@@ -443,10 +438,9 @@ def get_tracked_lead(
 )
 def create_tracked_lead(
     payload: LeadTrackerCreate,
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> LeadTrackerItem:
     """Creates a new lead entry with JWT-enforced ownership, attribution, and DSQL durability."""
-    user = require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
 
     caller_email = (user.get("sub") or "sales@jfll.com").strip().lower()
@@ -488,10 +482,9 @@ def create_tracked_lead(
 def update_tracked_lead(
     id: str,
     payload: LeadTrackerUpdate,
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> LeadTrackerItem:
     """Updates lead attributes and records automatic audit history entries."""
-    user = require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
 
     existing = get_lead_by_id(id, db_path=db_path)
@@ -572,10 +565,9 @@ def update_tracked_lead(
 def append_tracker_activity(
     id: str,
     payload: TrackerActivityCreate,
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> LeadTrackerItem:
     """Appends an interaction log entry to history and optionally updates stage/followup date."""
-    user = require_lead_tracker_auth(authorization)
     db_path = _ensure_db_initialized()
 
     existing = get_lead_by_id(id, db_path=db_path)
@@ -631,10 +623,9 @@ def append_tracker_activity(
 )
 def delete_tracked_lead(
     id: str,
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> dict[str, Any]:
     """Deletes or archives a tracked lead record by ID."""
-    user = require_lead_tracker_auth(authorization)
     if not is_tracker_coordinator_or_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -677,10 +668,9 @@ def _require_tracker_admin(user: dict[str, Any]) -> None:
     summary="Manually trigger synchronization of Lead Tracker database to AWS S3",
 )
 def sync_tracker_to_s3(
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> dict[str, Any]:
     """Flushes active SQLite database snapshot to AWS S3 bucket."""
-    user = require_lead_tracker_auth(authorization)
     _require_tracker_admin(user)
     db_path = _ensure_db_initialized()
     ok = backup_db_to_s3(db_path)
@@ -695,10 +685,9 @@ def sync_tracker_to_s3(
     summary="Manually trigger restoration of Lead Tracker database from AWS S3",
 )
 def restore_tracker_from_s3(
-    authorization: str | None = Header(None),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> dict[str, Any]:
     """Fetches SQLite database snapshot from AWS S3 and replaces local file."""
-    user = require_lead_tracker_auth(authorization)
     _require_tracker_admin(user)
     db_path = get_db_path()
     ok = restore_db_from_s3(db_path)

@@ -685,3 +685,226 @@ def test_report_bot_rejects_omitted_fingerprint_without_artifacts_or_auth(monkey
     assert not any(e.get("fingerprint") in ("fp_fallback", "unknown") for e in get_blocked_entities(status="all"))
 
 
+def test_unknown_session_id_not_auto_registered_when_active_session_missing(monkeypatch):
+    """Cold worker with no active session must reject unknown session_ids without auto-registering them."""
+    from src.api.config import settings
+    from src.api.session_store import (
+        clear_active_session,
+        clear_all_sessions,
+        get_active_session,
+        is_session_valid_on_device,
+        set_active_session,
+    )
+
+    clear_all_sessions()
+    email = "deepak@jfll.com"
+
+    # 1. Unknown session_id on cold worker (even in local mode) must return False and NOT auto-register
+    assert is_session_valid_on_device(email, "sess_unknown_cold_worker", device_fingerprint="fp_cold") is False
+    assert get_active_session(email) is None
+
+    # 2. Strict/production mode also rejects unknown session_id without auto-registering
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "allow_dev_auth_bypass", False)
+    assert is_session_valid_on_device(email, "sess_unknown_prod", device_fingerprint="fp_prod") is False
+    assert get_active_session(email) is None
+
+    # 3. Cleared/displaced session remains rejected
+    set_active_session(email, "sess_live", device_fingerprint="fp_live")
+    clear_active_session(email)
+    assert is_session_valid_on_device(email, "sess_live", device_fingerprint="fp_live") is False
+
+
+def test_active_session_checks_device_fingerprint_consistency_even_for_latest_session():
+    """Even if session_id == active_sess, mismatched or missing fingerprint fails when login bound one."""
+    from src.api.session_store import (
+        clear_all_sessions,
+        is_session_valid_on_device,
+        set_active_session,
+    )
+
+    clear_all_sessions()
+    email = "deepak@jfll.com"
+    set_active_session(email, "sess_latest", device_fingerprint="fp_macbook_owner")
+
+    assert is_session_valid_on_device(email, "sess_latest", device_fingerprint="fp_macbook_owner") is True
+    assert is_session_valid_on_device(email, "sess_latest", device_fingerprint="fp_stolen_device") is False
+    assert is_session_valid_on_device(email, "sess_latest", device_fingerprint=None) is False
+
+
+def test_redis_session_store_atomic_multi_tab_displacement_and_clear(monkeypatch):
+    """Redis store uses atomic per-device sets, preserves multi-tab across workers, and clears cleanly."""
+    import fnmatch
+
+    import src.api.session_store as store
+
+    redis_kv: dict[str, str] = {}
+    redis_sets: dict[str, set[str]] = {}
+    recorded_ops: list[str] = []
+
+    class MockPipeline:
+        def __init__(self, parent):
+            self.parent = parent
+            self.ops = []
+
+        def delete(self, key):
+            self.ops.append(("delete", (key,)))
+            return self
+
+        def set(self, key, value, ex=None):
+            self.ops.append(("set", (key, value, ex)))
+            return self
+
+        def sadd(self, key, *values):
+            self.ops.append(("sadd", (key, *values)))
+            return self
+
+        def expire(self, key, ttl):
+            self.ops.append(("expire", (key, ttl)))
+            return self
+
+        def execute(self):
+            results = []
+            for name, args in self.ops:
+                results.append(getattr(self.parent, name)(*args))
+            self.ops.clear()
+            return results
+
+    class AtomicMockRedis:
+        def get(self, key):
+            return redis_kv.get(key)
+
+        def set(self, key, value, ex=None):
+            recorded_ops.append("set")
+            redis_kv[key] = value
+            return True
+
+        def delete(self, *keys):
+            recorded_ops.append("delete")
+            removed = 0
+            for k in keys:
+                if k in redis_kv:
+                    redis_kv.pop(k, None)
+                    removed += 1
+                if k in redis_sets:
+                    redis_sets.pop(k, None)
+                    removed += 1
+            return removed
+
+        def sadd(self, key, *values):
+            recorded_ops.append("sadd")
+            s = redis_sets.setdefault(key, set())
+            before = len(s)
+            s.update(values)
+            return len(s) - before
+
+        def sismember(self, key, value):
+            return value in redis_sets.get(key, set())
+
+        def expire(self, key, ttl):
+            recorded_ops.append("expire")
+            return key in redis_kv or key in redis_sets
+
+        def scan_iter(self, match="*"):
+            all_keys = list(redis_kv.keys()) + list(redis_sets.keys())
+            for k in all_keys:
+                if fnmatch.fnmatch(k, match):
+                    yield k
+
+        def pipeline(self):
+            return MockPipeline(self)
+
+    monkeypatch.setattr(store, "_REDIS_CLIENT", AtomicMockRedis())
+    email = "redis_multitab@jfll.com"
+    fp_mac = "fp_mac_1"
+    fp_win = "fp_win_2"
+
+    # Cold worker with empty Redis rejects unknown session without auto-registering
+    assert store.is_session_valid_on_device(email, "sess_unknown", device_fingerprint=fp_mac) is False
+    assert redis_kv == {}
+
+    # Tab 1 & Tab 2 on same device
+    store.set_active_session(email, "sess_tab1", device_fingerprint=fp_mac)
+    store.set_active_session(email, "sess_tab2", device_fingerprint=fp_mac)
+    assert "sadd" in recorded_ops
+    assert "expire" in recorded_ops
+    assert f"session_dev:{email}:{fp_mac}" in redis_sets
+    assert redis_sets[f"session_dev:{email}:{fp_mac}"] == {"sess_tab1", "sess_tab2"}
+
+    # Simulate cold Worker 2 (empty in-memory dicts) validating both tabs via Redis
+    store.ACTIVE_USER_SESSIONS.clear()
+    store.ACTIVE_USER_DEVICES.clear()
+    assert store.is_session_valid_on_device(email, "sess_tab1", device_fingerprint=fp_mac) is True
+    assert store.is_session_valid_on_device(email, "sess_tab2", device_fingerprint=fp_mac) is True
+    assert store.is_session_valid_on_device(email, "sess_tab2", device_fingerprint=fp_win) is False
+    assert store.is_session_valid_on_device(email, "sess_tab2", device_fingerprint=None) is False
+
+    # Different device logs in -> old device tabs displaced immediately
+    store.set_active_session(email, "sess_win1", device_fingerprint=fp_win)
+    assert store.is_session_valid_on_device(email, "sess_tab1", device_fingerprint=fp_mac) is False
+    assert store.is_session_valid_on_device(email, "sess_tab2", device_fingerprint=fp_mac) is False
+    assert store.is_session_valid_on_device(email, "sess_win1", device_fingerprint=fp_win) is True
+
+    # Re-logging in on Mac must NOT resurrect pre-displacement sess_tab1
+    store.set_active_session(email, "sess_mac_relogin", device_fingerprint=fp_mac)
+    assert store.is_session_valid_on_device(email, "sess_tab1", device_fingerprint=fp_mac) is False
+    assert store.is_session_valid_on_device(email, "sess_mac_relogin", device_fingerprint=fp_mac) is True
+
+    # clear_all_sessions clears Redis keys as well as in-memory state
+    store.clear_all_sessions()
+    assert redis_kv == {}
+    assert redis_sets == {}
+
+
+def test_dsql_user_sessions_cross_worker_persistence_and_displacement(tmp_path, monkeypatch):
+    """When DSQL is enabled (no Redis), user_sessions table persists sessions across cold workers."""
+    import src.api.session_store as store
+    from src.api.config import settings
+    from src.api.dsql_client import reset_connection_manager
+
+    monkeypatch.setattr(store, "_REDIS_CLIENT", None)
+    monkeypatch.setenv("DSQL_ENDPOINT", "test-sessions.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setattr(settings, "dsql_endpoint", "test-sessions.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(tmp_path / "dsql_sessions.db"))
+    reset_connection_manager()
+
+    email = "dsql_worker@jfll.com"
+    fp_a = "fp_laptop_a"
+    fp_b = "fp_phone_b"
+
+    store.clear_all_sessions()
+
+    # Unknown session on cold worker fails
+    assert store.is_session_valid_on_device(email, "sess_forged", device_fingerprint=fp_a) is False
+
+    # Worker 1 logs in two tabs on device A
+    store.set_active_session(email, "sess_dsql_1", device_fingerprint=fp_a)
+    store.set_active_session(email, "sess_dsql_2", device_fingerprint=fp_a)
+
+    # Simulate cold Worker 2 (in-memory state completely wiped)
+    store.ACTIVE_USER_SESSIONS.clear()
+    store.ACTIVE_USER_DEVICES.clear()
+    store._CLEARED_SESSIONS.clear()
+
+    assert store.get_active_session(email) == "sess_dsql_2"
+    assert store.is_session_valid_on_device(email, "sess_dsql_1", device_fingerprint=fp_a) is True
+    assert store.is_session_valid_on_device(email, "sess_dsql_2", device_fingerprint=fp_a) is True
+    assert store.is_session_valid_on_device(email, "sess_dsql_2", device_fingerprint=fp_b) is False
+    assert store.is_session_valid_on_device(email, "sess_dsql_2", device_fingerprint=None) is False
+
+    # Device B displaces Device A across workers
+    store.set_active_session(email, "sess_dsql_b", device_fingerprint=fp_b)
+    store.ACTIVE_USER_SESSIONS.clear()
+    store.ACTIVE_USER_DEVICES.clear()
+    assert store.is_session_valid_on_device(email, "sess_dsql_1", device_fingerprint=fp_a) is False
+    assert store.is_session_valid_on_device(email, "sess_dsql_b", device_fingerprint=fp_b) is True
+
+    # Clear active session invalidates across workers
+    store.clear_active_session(email)
+    store.ACTIVE_USER_SESSIONS.clear()
+    store.ACTIVE_USER_DEVICES.clear()
+    assert store.is_session_valid_on_device(email, "sess_dsql_b", device_fingerprint=fp_b) is False
+    reset_connection_manager()
+
+
+
