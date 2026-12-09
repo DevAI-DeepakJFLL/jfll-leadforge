@@ -13,7 +13,7 @@ from src.api.access_control import (
     has_permission,
 )
 from src.api.auth import create_token
-from src.api.helpers import require_role
+from src.api.helpers import require_permission
 from src.api.main import app
 
 client = TestClient(app)
@@ -454,9 +454,9 @@ def test_root_admin_has_all_permissions(valid_report_payload):
     assert client.get("/api/v1/admin/access-requests", headers=root_headers).status_code == 200
 
 
-def test_require_role_dependency():
-    """Unit test the require_role helper factory."""
-    dep = require_role(["Commercial", "Operations"])
+def test_require_permission_dependency():
+    """Unit test the require_permission helper factory."""
+    dep = require_permission(Permission.EXPORT_CSV)
 
     # Permitted role
     comm_token = _token_headers("Commercial")["Authorization"]
@@ -468,4 +468,33 @@ def test_require_role_dependency():
     with pytest.raises(HTTPException) as exc_info:
         dep(authorization=viewer_token)
     assert exc_info.value.status_code == 403
-    assert "FORBIDDEN_ROLE" in exc_info.value.detail
+    assert "PERMISSION_DENIED" in exc_info.value.detail
+
+
+def test_demoted_user_jwt_loses_permission_immediately(tmp_path, monkeypatch):
+    """Role demotion in allowlist immediately revokes elevated permission even with an existing JWT."""
+    from src.api.session_store import set_active_session
+
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(tmp_path / "rbac_demote_access.json"))
+
+    email = "demotable.user@jfll.com"
+    add_to_allowlist(email=email, name="Demotable User", role="Tech Lead", added_by="admin")
+
+    session_id = "sess_before_demotion"
+    token, _ = create_token({"sub": email, "name": "Demotable User", "role": "Tech Lead", "session_id": session_id})
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
+
+    # Before demotion: admin endpoint succeeds
+    assert client.get("/api/v1/admin/stats", headers=headers).status_code == 200
+
+    # Admin demotes user to Viewer
+    add_to_allowlist(email=email, name="Demotable User", role="Viewer", added_by="admin")
+
+    # Existing session was cleared on role change (401)
+    assert client.get("/api/v1/admin/stats", headers=headers).status_code == 401
+
+    # Even if session check passes for the stale JWT claiming Tech Lead, live role is Viewer -> 403
+    set_active_session(email, session_id)
+    demoted_res = client.get("/api/v1/admin/stats", headers=headers)
+    assert demoted_res.status_code == 403
+    assert "PERMISSION_DENIED" in demoted_res.json()["detail"]

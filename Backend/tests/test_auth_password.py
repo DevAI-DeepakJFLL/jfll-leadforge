@@ -413,16 +413,15 @@ def test_different_device_displaces_previous_device_sessions():
     assert check_session_active(payload_office, device_fingerprint=device_office) is False
 
 
-def test_legacy_password_auto_upgrade_to_jet123():
-    """Verifies that an account holding the legacy JetFreight@2026! password auto-upgrades to Jet@123 on login."""
+def test_legacy_and_unstored_default_passwords_rejected():
+    """Verifies that legacy JetFreight@2026! auto-upgrade and unstored Jet@123 acceptance are disabled."""
     from src.api.access_control import (
-        LEGACY_INITIAL_PASSWORD,
         load_access_data,
         save_access_data,
     )
 
     data = load_access_data()
-    leg_h, leg_s = hash_password(LEGACY_INITIAL_PASSWORD)
+    leg_h, leg_s = hash_password("JetFreight@2026!")
     user_email = "tyra.theknath@jfll.com"
 
     for u in data.get("allowlist", []):
@@ -433,22 +432,18 @@ def test_legacy_password_auto_upgrade_to_jet123():
             break
     save_access_data(data)
 
-    # Login with Jet@123 must succeed and auto-upgrade
+    # Login with Jet@123 must NOT auto-upgrade from legacy JetFreight@2026!
     res = client.post(
         "/api/v1/auth/login",
         json={"email": user_email, "password": DEFAULT_INITIAL_PASSWORD},
         headers={"User-Agent": "Mozilla/5.0"},
     )
-    assert res.status_code == 200
-    assert res.json()["email"] == user_email
+    assert res.status_code == 401
 
-    # Subsequent login with Jet@123 still succeeds
-    res2 = client.post(
-        "/api/v1/auth/login",
-        json={"email": user_email, "password": DEFAULT_INITIAL_PASSWORD},
-        headers={"User-Agent": "Mozilla/5.0"},
-    )
-    assert res2.status_code == 200
+    # Unstored root-admin alias must NOT accept runtime DEFAULT_INITIAL_PASSWORD
+    ok, reason = verify_user_credentials("tyra@jfll.com", DEFAULT_INITIAL_PASSWORD)
+    assert ok is False
+    assert reason == "USER_NOT_FOUND"
 
 
 def test_sec_01_onboarding_token_cannot_access_data_endpoints():
@@ -512,5 +507,129 @@ def test_sec_03_ip_ban_cannot_be_bypassed_with_arbitrary_device_fingerprint():
     )
     assert bypass_attempt.status_code == 403
     assert "DEVICE_BLOCKED" in bypass_attempt.json()["detail"]
+
+
+def test_onboarding_jwt_cannot_set_password_in_production_without_setup_token(monkeypatch):
+    """Production passwordless /login must not authorize /set-password; valid one-time setup_token is required."""
+    from src.api.access_control import load_access_data
+    from src.api.auth import create_token
+    from src.api.config import settings
+
+    user_email = "prod.invite@jfll.com"
+    enrolled = add_to_allowlist(email=user_email, name="Prod Invite", role="Commercial", added_by="admin")
+    setup_token = enrolled.get("setup_token")
+    assert setup_token and len(setup_token) >= 24
+
+    # Plaintext setup_token must never be persisted on disk
+    persisted = next(e for e in load_access_data()["allowlist"] if e["email"] == user_email)
+    assert "setup_token" not in persisted
+    assert persisted.get("setup_token_hash")
+
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "allow_dev_auth_bypass", False)
+
+    # 1. Passwordless /login must NOT mint an unconstrained token in production
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": user_email},
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    assert login_res.status_code == 401
+
+    # 2. Even if an onboarding JWT exists, /set-password must reject it without a valid setup_token
+    onboarding_token, _ = create_token(
+        {
+            "sub": user_email,
+            "name": "Prod Invite",
+            "role": "Commercial",
+            "requires_password_setup": True,
+        }
+    )
+    bad_set_res = client.post(
+        "/api/v1/auth/set-password",
+        json={"email": user_email, "new_password": "StrongPassword#2026"},
+        headers={"User-Agent": "Mozilla/5.0", "Authorization": f"Bearer {onboarding_token}"},
+    )
+    assert bad_set_res.status_code == 401
+
+    # 3. Wrong setup_token is rejected
+    wrong_tok_res = client.post(
+        "/api/v1/auth/set-password",
+        json={"email": user_email, "new_password": "StrongPassword#2026", "setup_token": "invalid-token"},
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    assert wrong_tok_res.status_code == 401
+
+    # 4. Valid one-time setup_token succeeds and issues full session
+    ok_res = client.post(
+        "/api/v1/auth/set-password",
+        json={"email": user_email, "new_password": "StrongPassword#2026", "setup_token": setup_token},
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    assert ok_res.status_code == 200
+    assert ok_res.json()["requires_password_setup"] is False
+
+    # 5. Reusing the same setup_token must fail
+    reuse_res = client.post(
+        "/api/v1/auth/set-password",
+        json={"email": user_email, "new_password": "AnotherPassword#2026", "setup_token": setup_token},
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    assert reuse_res.status_code == 401
+
+
+def test_verify_token_rejects_non_hs256_and_boolean_claims():
+    import hashlib
+    import hmac
+    import json
+    from datetime import UTC, datetime
+
+    from src.api.auth import _base64url_encode, verify_token
+    from src.api.config import settings
+
+    def make_custom_jwt(header_dict, payload_dict):
+        h_b64 = _base64url_encode(json.dumps(header_dict).encode())
+        p_b64 = _base64url_encode(json.dumps(payload_dict).encode())
+        sig = hmac.new(
+            settings.auth_secret_key.encode("utf-8"),
+            f"{h_b64}.{p_b64}".encode(),
+            hashlib.sha256,
+        ).digest()
+        return f"{h_b64}.{p_b64}.{_base64url_encode(sig)}"
+
+    now_ts = int(datetime.now(UTC).timestamp())
+    assert verify_token(make_custom_jwt({"alg": "none", "typ": "JWT"}, {"sub": "deepak@jfll.com", "exp": now_ts + 3600})) is None
+    assert verify_token(make_custom_jwt({"alg": "RS256", "typ": "JWT"}, {"sub": "deepak@jfll.com", "exp": now_ts + 3600})) is None
+    assert verify_token(make_custom_jwt({"alg": "HS256", "typ": "JWT"}, {"sub": "deepak@jfll.com", "exp": True})) is None
+
+
+def test_check_session_active_requires_session_id_and_email_in_local():
+    from src.api.auth import check_session_active
+    from src.api.config import settings
+
+    assert settings.env != "production"
+    assert check_session_active({"sub": "deepak@jfll.com"}) is False
+    assert check_session_active({"sub": "deepak@jfll.com", "session_id": ""}) is False
+    assert check_session_active({"session_id": "sess_abc"}) is False
+
+
+def test_report_bot_rejects_omitted_fingerprint_without_artifacts_or_auth():
+    res_no_fp = client.post(
+        "/api/v1/auth/report-bot",
+        json={"reason": "Malicious spoof attempt", "artifacts": []},
+        headers={"User-Agent": "Mozilla/5.0", "X-Forwarded-For": "198.51.100.230"},
+    )
+    assert res_no_fp.status_code in (400, 403)
+
+    res_header_only_no_artifacts = client.post(
+        "/api/v1/auth/report-bot",
+        json={"reason": "Missing artifacts", "artifacts": []},
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "X-Forwarded-For": "198.51.100.231",
+            "X-Device-Fingerprint": "fp_only_in_header",
+        },
+    )
+    assert res_header_only_no_artifacts.status_code in (400, 403)
 
 

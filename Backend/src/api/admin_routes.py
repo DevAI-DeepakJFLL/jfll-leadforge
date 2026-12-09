@@ -97,11 +97,14 @@ def approve_request(
             reviewed_by=admin_email,
             notes=payload.notes,
         )
-        return {
+        resp = {
             "success": True,
             "message": f"Access granted to {req['email']} with role '{payload.role}'.",
             "request": req,
         }
+        if req.get("setup_token"):
+            resp["setup_token"] = req["setup_token"]
+        return resp
     except KeyError:
         raise HTTPException(status_code=404, detail=f"Access request '{request_id}' not found.")
     except ValueError as err:
@@ -178,11 +181,14 @@ def create_allowlist_entry(
             role=payload.role,
             added_by=admin_email,
         )
-        return {
+        resp = {
             "success": True,
             "message": f"Added {entry['email']} ({entry['role']}) to allowlist.",
             "entry": entry,
         }
+        if entry.get("setup_token"):
+            resp["setup_token"] = entry["setup_token"]
+        return resp
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
 

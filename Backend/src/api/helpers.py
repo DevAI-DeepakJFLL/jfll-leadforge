@@ -1,18 +1,20 @@
 import ipaddress
+import os
 import re
+import secrets
 from typing import Any
 
 from fastapi import Header, HTTPException, Request
 from fastapi.params import Header as HeaderType
 from fastapi.params import Query as QueryType
 
+import src.api.auth as auth_module
 from src.api.access_control import (
     ROOT_ADMIN_EMAILS,
     Permission,
     has_permission,
     is_email_active,
 )
-from src.api.auth import check_session_active, verify_token
 from src.api.config import settings
 from src.api.logger import logger
 
@@ -22,10 +24,31 @@ _IP_FORMAT_RE = re.compile(r"^[0-9a-fA-F:\.]+$")
 def _clean_ip_header(val: str | None) -> str | None:
     if not val:
         return None
-    candidate = val.split(",")[0].strip()
+    candidate = val.split(",")[-1].strip()
     if candidate and len(candidate) <= 45 and _IP_FORMAT_RE.match(candidate):
-        return candidate
+        try:
+            ipaddress.ip_address(candidate)
+            return candidate
+        except ValueError:
+            return None
     return None
+
+
+def _extract_xff_ip(val: str | None) -> str | None:
+    """Extracts the rightmost valid non-private IP from X-Forwarded-For (falls back to rightmost valid IP)."""
+    if not val:
+        return None
+    candidates: list[str] = []
+    for part in val.split(","):
+        cleaned = _clean_ip_header(part)
+        if cleaned:
+            candidates.append(cleaned)
+    if not candidates:
+        return None
+    for candidate in reversed(candidates):
+        if not _is_private_or_loopback_ip(candidate):
+            return candidate
+    return candidates[-1]
 
 
 def _is_private_or_loopback_ip(host: str) -> bool:
@@ -45,34 +68,47 @@ def _is_private_or_loopback_ip(host: str) -> bool:
 
 
 def get_client_ip(request: Request) -> str:
-    """Safely extracts client public IP address considering trusted proxies, CloudFront, and Lambda URL."""
-    # 1. AWS CloudFront edge viewer IP (trusted edge header set by AWS CloudFront)
-    cf_viewer = request.headers.get("cloudfront-viewer-address")
-    if cf_viewer:
-        raw_cf = cf_viewer.split(",")[0].strip()
-        candidate = raw_cf
-        try:
-            ipaddress.ip_address(raw_cf)
-        except ValueError:
-            if "]:" in raw_cf:
-                candidate = raw_cf.split("]:", 1)[0].lstrip("[")
-            elif raw_cf.count(":") == 1:
-                candidate = raw_cf.rsplit(":", 1)[0]
-        cleaned = _clean_ip_header(candidate)
-        if cleaned:
-            return cleaned
+    """Safely extracts client public IP considering ORIGIN_VERIFY_SECRET and trusted proxies."""
+    origin_secret = (os.getenv("ORIGIN_VERIFY_SECRET") or "").strip()
+    provided_origin = (request.headers.get("x-origin-verify") or "").strip()
+    origin_verified = bool(
+        origin_secret
+        and provided_origin
+        and secrets.compare_digest(origin_secret, provided_origin)
+    )
+    client_host = request.client.host.strip() if (request.client and request.client.host) else ""
+    is_trusted_proxy = origin_verified or (
+        not origin_secret and (not client_host or _is_private_or_loopback_ip(client_host))
+    )
 
-    # 2. Cloudflare edge header if routed through Cloudflare
-    cf_connecting_ip = _clean_ip_header(request.headers.get("cf-connecting-ip"))
-    if cf_connecting_ip:
-        return cf_connecting_ip
+    if is_trusted_proxy:
+        # 1. AWS CloudFront edge viewer IP (trusted only with valid origin secret or trusted proxy)
+        cf_viewer = request.headers.get("cloudfront-viewer-address")
+        if cf_viewer:
+            raw_cf = cf_viewer.split(",")[-1].strip()
+            candidate = raw_cf
+            try:
+                ipaddress.ip_address(raw_cf)
+            except ValueError:
+                if "]:" in raw_cf:
+                    candidate = raw_cf.split("]:", 1)[0].lstrip("[")
+                elif raw_cf.count(":") == 1:
+                    candidate = raw_cf.rsplit(":", 1)[0]
+            cleaned = _clean_ip_header(candidate)
+            if cleaned:
+                return cleaned
+
+        # 2. Cloudflare edge header (trusted only with valid origin secret or trusted proxy)
+        cf_connecting_ip = _clean_ip_header(request.headers.get("cf-connecting-ip"))
+        if cf_connecting_ip:
+            return cf_connecting_ip
 
     # 3. Direct socket connection for genuine public clients
-    if request.client and request.client.host and not _is_private_or_loopback_ip(request.client.host):
-        return request.client.host.strip()
+    if client_host and not _is_private_or_loopback_ip(client_host):
+        return client_host
 
     # 4. Reverse proxy / Load Balancer forwarding fallback (ALB, Nginx, Docker)
-    x_forwarded_for = _clean_ip_header(request.headers.get("x-forwarded-for"))
+    x_forwarded_for = _extract_xff_ip(request.headers.get("x-forwarded-for"))
     if x_forwarded_for:
         return x_forwarded_for
 
@@ -80,8 +116,8 @@ def get_client_ip(request: Request) -> str:
     if x_real_ip:
         return x_real_ip
 
-    if request.client and request.client.host:
-        return request.client.host.strip()
+    if client_host:
+        return client_host
 
     return "unknown"
 
@@ -95,7 +131,7 @@ def _validate_bearer_session(
 ) -> dict[str, Any] | None:
     """
     Validates Bearer token from authorization header, checks active account status,
-    single-device session consistency, and optional password setup requirement.
+    single-device session consistency, password setup state, and live allowlist profile.
     Returns user dict on success, or None if authorization header is absent/non-Bearer.
     Raises HTTPException 401/403 on invalid tokens, revoked access, superseded sessions,
     or required password setup.
@@ -104,7 +140,7 @@ def _validate_bearer_session(
         return None
 
     token = authorization.split("Bearer ", 1)[1].strip()
-    user = verify_token(token)
+    user = auth_module.verify_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
@@ -126,7 +162,7 @@ def _validate_bearer_session(
         )
 
     effective_fp = x_device_fingerprint
-    if not check_session_active(user, device_fingerprint=effective_fp):
+    if not auth_module.check_session_active(user, device_fingerprint=effective_fp):
         audit_extra = {"event": "SESSION_SUPERSEDED", "user_email": user_email}
         if permission:
             audit_extra["permission"] = permission.value
@@ -146,6 +182,10 @@ def _validate_bearer_session(
             status_code=403,
             detail="PASSWORD_SETUP_REQUIRED: You must configure an account password before accessing application data.",
         )
+
+    if user_email:
+        live_name, live_role = auth_module.get_user_profile(user_email)
+        return {**user, "name": live_name, "role": live_role}
 
     return user
 
@@ -225,57 +265,6 @@ def require_permission(perm: Permission):
             or perm in (Permission.ADMIN_PORTAL, Permission.MANAGE_USERS)
         ):
             raise HTTPException(status_code=401, detail=f"Authentication required to access {perm.value}")
-        return {
-            "sub": "dev@jfll.com",
-            "name": "Dev User",
-            "role": "Tech Lead",
-        }
-
-    return dependency
-
-
-def require_role(allowed_roles: set[str] | list[str]):
-    """
-    FastAPI dependency that extracts user session and validates that caller's
-    role is in allowed_roles.
-    """
-    allowed_set = {r.strip().lower() for r in allowed_roles}
-
-    def dependency(
-        authorization: str | None = Header(None),
-        x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
-    ) -> dict[str, Any]:
-        if isinstance(authorization, HeaderType):
-            authorization = None
-        if isinstance(x_device_fingerprint, HeaderType):
-            x_device_fingerprint = None
-        user = _validate_bearer_session(
-            authorization,
-            x_device_fingerprint=x_device_fingerprint,
-            resource_name="role-protected-resource",
-            check_password_setup=True,
-        )
-        if user is not None:
-            user_email = user.get("sub", "").strip().lower()
-            if user_email in ROOT_ADMIN_EMAILS:
-                return user
-
-            user_role = user.get("role", "").strip()
-            if user_role.lower() not in allowed_set:
-                logger.warning(
-                    "Security: User '%s' with role '%s' not in allowed roles: %s",
-                    user_email,
-                    user_role,
-                    allowed_set,
-                    extra={"event": "ROLE_FORBIDDEN", "user_email": user_email, "role": user_role},
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=f"FORBIDDEN_ROLE: Role '{user_role}' requires elevated role privileges",
-                )
-            return user
-        elif settings.env == "production" or not settings.allow_dev_auth_bypass:
-            raise HTTPException(status_code=401, detail="Authentication required")
         return {
             "sub": "dev@jfll.com",
             "name": "Dev User",
@@ -551,11 +540,8 @@ def extract_domain_from_email(email: str | None) -> str | None:
         return None
     if ":" in domain:
         domain = domain.split(":")[0]
-    if domain in FREE_WEBMAIL_DOMAINS:
+    if domain in FREE_WEBMAIL_DOMAINS or any(domain.endswith(f".{free_domain}") for free_domain in FREE_WEBMAIL_DOMAINS):
         return None
-    for free_domain in FREE_WEBMAIL_DOMAINS:
-        if domain == free_domain or domain.endswith(f".{free_domain}"):
-            return None
     return domain
 
 

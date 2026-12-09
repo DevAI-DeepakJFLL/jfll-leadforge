@@ -220,9 +220,13 @@ def test_approach_s3_restore_and_backup(tmp_path, monkeypatch):
     assert "entities" in data
 
 
-def test_convert_to_active_unauthorized_role_rejected():
+def test_convert_to_active_unauthorized_role_rejected(tmp_path, monkeypatch):
     """Users without commercial or leadership clearance cannot convert leads to active."""
-    headers = _auth_header(email="deepak@jfll.com", name="Deepak Naidu", role="Viewer")
+    from src.api.access_control import add_to_allowlist
+
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(tmp_path / "approach_viewer_access.json"))
+    add_to_allowlist(email="viewer.convert@jfll.com", name="Viewer Convert", role="Viewer", added_by="test")
+    headers = _auth_header(email="viewer.convert@jfll.com", name="Viewer Convert", role="Viewer")
     payload = {
         "start_date": "2026-11-01",
         "note": "Attempted conversion by viewer role.",
@@ -233,7 +237,8 @@ def test_convert_to_active_unauthorized_role_rejected():
         headers=headers,
     )
     assert res.status_code == 403
-    assert "FORBIDDEN_CONVERSION" in res.json()["detail"]
+    detail = res.json()["detail"]
+    assert "PERMISSION_DENIED" in detail or "FORBIDDEN_CONVERSION" in detail
 
 
 def test_lambda_warm_container_s3_periodic_refresh(tmp_path, monkeypatch):

@@ -35,3 +35,22 @@ def test_local_environment_allows_default_secret():
     local_settings = Settings(env="local")
     assert local_settings.auth_secret_key == Settings.DEFAULT_INSECURE_SECRET
 
+
+def test_settings_rejects_short_secret_in_production_and_lambda(monkeypatch):
+    with pytest.raises(ValueError, match="CRITICAL SECURITY CONFIGURATION ERROR"):
+        Settings(env="production", auth_secret_key="short-secret")
+
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "leadforge-api-prod")
+    with pytest.raises(ValueError, match="CRITICAL SECURITY CONFIGURATION ERROR"):
+        Settings(env="local", auth_secret_key="short-secret")
+
+    with pytest.raises(ValueError, match="CRITICAL SECURITY CONFIGURATION ERROR"):
+        Settings(env="local")
+
+    lambda_settings = Settings(
+        env="local",
+        auth_secret_key="lambda-high-entropy-secret-key-32-chars-ok",
+        allow_dev_auth_bypass=True,
+    )
+    assert lambda_settings.allow_dev_auth_bypass is False
+

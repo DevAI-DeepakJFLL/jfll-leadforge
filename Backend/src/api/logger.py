@@ -91,15 +91,16 @@ def setup_logger(name: str = "jfll.backend") -> logging.Logger:
 
 logger = setup_logger()
 
-_verify_token_fn = None
-
-
 def _get_verify_token():
-    global _verify_token_fn
-    if _verify_token_fn is None:
-        from src.api.auth import verify_token
-        _verify_token_fn = verify_token
-    return _verify_token_fn
+    from src.api.auth import verify_token
+
+    return verify_token
+
+
+def _get_client_ip_fn():
+    from src.api.helpers import get_client_ip
+
+    return get_client_ip
 
 
 class CloudWatchLoggingMiddleware(BaseHTTPMiddleware):
@@ -111,12 +112,8 @@ class CloudWatchLoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:
         start_time = time.perf_counter()
 
-        # Capture CloudFront edge viewer IP or X-Forwarded-For
-        client_ip = (
-            request.headers.get("cloudfront-viewer-address")
-            or request.headers.get("x-forwarded-for")
-            or (request.client.host if request.client else "unknown")
-        ).split(",")[0].strip()
+        # Reuse hardened IP extraction (respects ORIGIN_VERIFY_SECRET & trusted proxies)
+        client_ip = _get_client_ip_fn()(request)
 
         # Capture AWS X-Ray Trace ID or generate unique correlation ID
         trace_id = (
@@ -125,7 +122,7 @@ class CloudWatchLoggingMiddleware(BaseHTTPMiddleware):
             or str(uuid.uuid4())
         )
 
-        # Extract authenticated user identity from Bearer session token
+        # Extract authenticated user identity from Bearer session token and cache on request.state
         auth_header = request.headers.get("authorization")
         user_email: str | None = None
         if auth_header and auth_header.startswith("Bearer "):
@@ -133,6 +130,8 @@ class CloudWatchLoggingMiddleware(BaseHTTPMiddleware):
                 verify_token = _get_verify_token()
                 token = auth_header.split("Bearer ", 1)[1].strip()
                 payload = verify_token(token)
+                request.state.verified_user = payload
+                request.state.verified_token = token
                 if payload:
                     user_email = payload.get("sub")
             except Exception as err:

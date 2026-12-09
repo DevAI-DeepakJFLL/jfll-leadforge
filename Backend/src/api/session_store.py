@@ -120,8 +120,8 @@ def is_session_valid_on_device(
        and has not been superseded by a different device.
     Returns False when superseded by a genuinely different device or subsequent session.
     """
-    if not email or not session_id:
-        return True
+    if not email or not isinstance(session_id, str) or not session_id.strip():
+        return False
     clean = email.strip().lower()
     
     active_sess = get_active_session(clean)

@@ -1,3 +1,4 @@
+import asyncio
 import os
 import threading
 import time
@@ -9,10 +10,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
+import src.api.auth as auth_module
 from src.api.access_control import (
     ROOT_ADMIN_EMAILS,
     Permission,
     block_entity,
+    is_email_active,
     is_ip_or_fingerprint_blocked,
 )
 from src.api.admin_routes import admin_router
@@ -22,7 +25,6 @@ from src.api.approach_routes import (
     approach_router,
     post_direct_approach_log,
 )
-from src.api.auth import is_headless_user_agent, verify_token
 from src.api.auth import router as auth_router
 from src.api.config import settings
 from src.api.helpers import get_client_ip, require_permission
@@ -57,21 +59,32 @@ class AntiBotMiddleware(BaseHTTPMiddleware):
             ip = get_client_ip(request)
             fingerprint = request.headers.get("x-device-fingerprint")
 
-            # Root Administrator bypass: never lock out root administrators
+            # Root Administrator bypass: require valid token, active account, and active session
             auth_header = request.headers.get("authorization")
             is_root = False
             if auth_header and auth_header.startswith("Bearer "):
                 try:
                     token = auth_header.split("Bearer ", 1)[1].strip()
-                    payload = verify_token(token)
-                    if payload and payload.get("sub", "").strip().lower() in ROOT_ADMIN_EMAILS:
-                        is_root = True
+                    if getattr(request.state, "verified_token", None) == token:
+                        payload = getattr(request.state, "verified_user", None)
+                    else:
+                        payload = auth_module.verify_token(token)
+                        request.state.verified_user = payload
+                        request.state.verified_token = token
+                    if payload:
+                        user_email = payload.get("sub", "").strip().lower()
+                        if (
+                            user_email in ROOT_ADMIN_EMAILS
+                            and await asyncio.to_thread(is_email_active, user_email)
+                            and await asyncio.to_thread(auth_module.check_session_active, payload, fingerprint)
+                        ):
+                            is_root = True
                 except Exception as err:
                     logger.debug("Non-critical token inspection notice: %s", err)
 
             if not is_root:
                 # 1. Immediate check: Is this device permanently banned?
-                if is_ip_or_fingerprint_blocked(ip, fingerprint):
+                if await asyncio.to_thread(is_ip_or_fingerprint_blocked, ip, fingerprint):
                     return JSONResponse(
                         status_code=403,
                         content={
@@ -82,7 +95,7 @@ class AntiBotMiddleware(BaseHTTPMiddleware):
 
                 # 2. Check for automated headless signature
                 ua = request.headers.get("user-agent")
-                if is_headless_user_agent(ua):
+                if auth_module.is_headless_user_agent(ua):
                     # Auto-ban this IP and device fingerprint permanently
                     is_internal_test = (
                         request.client
@@ -91,7 +104,8 @@ class AntiBotMiddleware(BaseHTTPMiddleware):
                     )
                     if ip and ip != "unknown" and ip != "127.0.0.1" and not is_internal_test:
                         try:
-                            block_entity(
+                            await asyncio.to_thread(
+                                block_entity,
                                 ip=ip,
                                 fingerprint=fingerprint if fingerprint and fingerprint not in ("unknown", "fp_fallback") else None,
                                 reason=f"Automated headless bot detected: {ua}",
@@ -173,6 +187,7 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
                                 "detail": "RATE_LIMIT_EXCEEDED: Too many authentication attempts. Please wait a minute before retrying.",
                                 "code": "RATE_LIMIT_EXCEEDED",
                             },
+                            headers={"Retry-After": str(self.window_seconds)},
                         )
                     self.requests[ip].append(now)
 
@@ -188,7 +203,8 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
-        if is_production or request.url.scheme == "https":
+        forwarded_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
+        if is_production or request.url.scheme == "https" or forwarded_proto == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
@@ -205,7 +221,10 @@ app.add_middleware(CloudWatchLoggingMiddleware)
 def get_allowed_origins() -> list[str]:
     configured = os.getenv("CORS_ALLOWED_ORIGINS", "")
     if configured:
-        return [origin.strip() for origin in configured.split(",") if origin.strip()]
+        origins = [origin.strip() for origin in configured.split(",") if origin.strip() and origin.strip() != "*"]
+        if origins:
+            return origins
+        logger.warning("Security: Wildcard '*' in CORS_ALLOWED_ORIGINS rejected with allow_credentials=True; using safe defaults")
     if is_production:
         return ["https://d3c4bsffw7tf7s.cloudfront.net"]
     return [
@@ -276,26 +295,13 @@ def api_leads_export_alias(
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     import uuid
+
     incident_id = str(uuid.uuid4())[:8]
     logger.error(f"[Incident {incident_id}] Unhandled error on {request.method} {request.url.path}: {exc}", exc_info=True)
-    origin = request.headers.get("origin", "")
-    allowed_origins = get_allowed_origins()
-
-    headers = {}
-    if origin and (origin in allowed_origins or "*" in allowed_origins):
-        headers["Access-Control-Allow-Origin"] = origin
-        headers["Access-Control-Allow-Credentials"] = "true"
-        headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
-        headers["Access-Control-Allow-Headers"] = (
-            "Authorization, Content-Type, Accept, Origin, User-Agent, "
-            "X-Request-ID, X-Amzn-Trace-Id, X-Device-Fingerprint"
-        )
-
     detail = "Internal server error" if is_production else str(exc)
     return JSONResponse(
         status_code=500,
         content={"detail": detail, "incident_id": incident_id},
-        headers=headers,
     )
 
 

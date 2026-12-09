@@ -82,12 +82,15 @@ class Settings(BaseModel):
 
     @model_validator(mode="after")
     def validate_production_security(self):
-        if self.env == "production":
+        is_lambda = bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+        if self.env == "production" or is_lambda:
             self.allow_dev_auth_bypass = False
-            if not self.auth_secret_key or self.auth_secret_key == self.DEFAULT_INSECURE_SECRET:
+            secret = (self.auth_secret_key or "").strip()
+            if not secret or secret == self.DEFAULT_INSECURE_SECRET or len(secret) < 32:
                 raise ValueError(
                     "CRITICAL SECURITY CONFIGURATION ERROR: AUTH_SECRET_KEY must be set to a secure, "
-                    "high-entropy secret in production environments. Using the default placeholder is disallowed."
+                    "high-entropy secret (>=32 chars) in production and AWS Lambda environments. "
+                    "Using the default placeholder or a short secret is disallowed."
                 )
         return self
 

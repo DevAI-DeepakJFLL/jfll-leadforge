@@ -50,16 +50,26 @@ def is_headless_user_agent(user_agent: str | None) -> bool:
 
 def check_session_active(payload: dict[str, Any], device_fingerprint: str | None = None) -> bool:
     """Verifies that the session_id in the token is still active and not displaced by a different device."""
-    email = payload.get("sub", "").strip().lower()
+    email = (payload.get("sub") or "").strip().lower()
     token_session_id = payload.get("session_id")
-    if not token_session_id or not email:
-        return settings.env != "production"
+    if not isinstance(token_session_id, str) or not token_session_id.strip() or not email:
+        return False
 
     if not is_email_active(email):
         return False
 
-    effective_fp = device_fingerprint
-    return is_session_valid_on_device(email, token_session_id, effective_fp)
+    return is_session_valid_on_device(email, token_session_id.strip(), device_fingerprint)
+
+
+def _get_cached_or_verify_token(request: Request | None, token: str) -> dict[str, Any] | None:
+    """Reuses request.state.verified_user when already verified for the same Bearer token."""
+    if request is not None and getattr(request.state, "verified_token", None) == token:
+        return getattr(request.state, "verified_user", None)
+    payload = verify_token(token)
+    if request is not None:
+        request.state.verified_user = payload
+        request.state.verified_token = token
+    return payload
 
 
 def _base64url_encode(data: bytes) -> str:
@@ -109,53 +119,68 @@ def create_token(payload: dict[str, Any], expires_in_hours: int = 24) -> tuple[s
 
 
 def verify_token(token: str) -> dict[str, Any] | None:
-    """Verifies HS256 JWT signature and expiration timestamp in constant time."""
+    """Verifies HS256 JWT header, signature, and expiration timestamp in constant time."""
+    if not token or not isinstance(token, str):
+        return None
     parts = token.split(".")
     if len(parts) != 3:
         return None
-    
+
     header_b64, payload_b64, sig_b64 = parts
+
+    try:
+        header_bytes = _base64url_decode(header_b64)
+        header = json.loads(header_bytes.decode("utf-8"))
+    except (binascii.Error, ValueError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+
+    if not isinstance(header, dict) or header.get("alg") != "HS256":
+        return None
+
     signing_input = f"{header_b64}.{payload_b64}".encode()
-    
+
     expected_sig = hmac.new(
         settings.auth_secret_key.encode("utf-8"),
         signing_input,
         hashlib.sha256,
     ).digest()
-    
+
     try:
         actual_sig = _base64url_decode(sig_b64)
     except (binascii.Error, ValueError):
         return None
-    
+
     if not secrets.compare_digest(expected_sig, actual_sig):
         return None
-    
+
     try:
         payload_bytes = _base64url_decode(payload_b64)
         payload = json.loads(payload_bytes.decode("utf-8"))
     except (binascii.Error, ValueError, UnicodeDecodeError, json.JSONDecodeError):
         return None
-    
+
     if not isinstance(payload, dict):
         return None
 
     exp = payload.get("exp")
-    if exp is None or not isinstance(exp, (int, float)):
-        return None  # Numeric exp claim is strictly required
+    if exp is None or isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return None  # Numeric exp claim is strictly required (booleans rejected)
 
     now_ts = datetime.now(UTC).timestamp()
     if now_ts > exp:
         return None  # Token expired
 
     iat = payload.get("iat")
-    if iat is not None and isinstance(iat, (int, float)) and iat > (now_ts + 300):
-        return None  # Rejection: token future-dated beyond clock skew allowance
+    if iat is not None:
+        if isinstance(iat, bool) or not isinstance(iat, (int, float)):
+            return None
+        if iat > (now_ts + 300):
+            return None  # Rejection: token future-dated beyond clock skew allowance
 
     return payload
 
 
-# DEFAULT_AUTHORIZED_DIGESTS and DEFAULT_INITIAL_PASSWORD imported from access_control
+# DEFAULT_AUTHORIZED_DIGESTS imported from access_control
 
 
 def is_email_authorized(email: str) -> bool:
@@ -342,17 +367,25 @@ def login(
             )
         requires_password_setup = False
     else:
+        if settings.env == "production" or not settings.allow_dev_auth_bypass:
+            logger.warning(
+                f"Audit: Passwordless login rejected in hardened mode for {input_email}",
+                extra={"event": "LOGIN_REJECTED_PASSWORD_SETUP_REQUIRED", "attempted_email": input_email},
+            )
+            raise HTTPException(
+                status_code=401,
+                detail="PASSWORD_SETUP_REQUIRED: Account password is not configured. Please use your administrator-issued setup token on /api/v1/auth/set-password.",
+            )
         logger.info(
-            f"Audit: User logged in requiring password setup: {input_email}",
+            f"Audit: User logged in requiring password setup (dev bypass): {input_email}",
             extra={"event": "LOGIN_REQUIRES_PASSWORD_SETUP", "attempted_email": input_email},
         )
         requires_password_setup = True
 
     name, role = get_user_profile(input_email)
 
-    # Issue unique session ID keyed to device fingerprint
+    # Issue unique session ID keyed to device fingerprint (create_token persists active session)
     session_id = f"sess_{secrets.token_hex(16)}"
-    set_active_session(input_email, session_id, device_fingerprint=x_device_fingerprint)
 
     token, expires_at = create_token(
         {
@@ -396,14 +429,16 @@ def login(
 )
 def set_password(
     payload: SetPasswordRequest,
+    request: Request,
     authorization: str | None = Header(None),
     user_agent: str | None = Header(None),
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """
     Sets or updates an account password using scrypt hashing.
-    Enforces authorization: initial setup allowed for unset accounts;
-    updates require valid current_password or authenticated session.
+    Enforces authorization: initial setup in production/hardened mode requires
+    a valid single-use setup_token or full authenticated session; dev mode allows
+    passwordless onboarding bypass when allow_dev_auth_bypass=True.
     """
     if is_headless_user_agent(user_agent):
         raise HTTPException(
@@ -422,6 +457,7 @@ def set_password(
         is_email_active,
         is_user_password_set,
         set_user_password,
+        verify_setup_token,
         verify_user_credentials,
     )
 
@@ -438,11 +474,15 @@ def set_password(
         if valid:
             authenticated = True
 
+    if not authenticated and payload.setup_token and verify_setup_token(clean_email, payload.setup_token):
+        authenticated = True
+
     if not authenticated and authorization and authorization.startswith("Bearer "):
         token = authorization.split("Bearer ", 1)[1].strip()
-        user_payload = verify_token(token)
+        user_payload = _get_cached_or_verify_token(request, token)
         if (
             user_payload
+            and not user_payload.get("requires_password_setup")
             and user_payload.get("sub", "").strip().lower() == clean_email
             and check_session_active(user_payload, device_fingerprint=x_device_fingerprint)
         ):
@@ -457,7 +497,7 @@ def set_password(
         elif settings.env == "production" or not settings.allow_dev_auth_bypass:
             raise HTTPException(
                 status_code=401,
-                detail="Authentication required to initialize account password. Active session token or initial credential required.",
+                detail="Authentication required to initialize account password. Valid setup token or active session required.",
             )
 
     new_pwd = payload.new_password
@@ -479,7 +519,6 @@ def set_password(
 
     name, role = get_user_profile(clean_email)
     session_id = f"sess_{secrets.token_hex(16)}"
-    set_active_session(clean_email, session_id, device_fingerprint=x_device_fingerprint)
 
     token, expires_at = create_token(
         {
@@ -513,14 +552,14 @@ def set_password(
     )
 
 
-@router.get("/me", response_model=UserSessionResponse, summary="Verify active bearer session token")
-def get_current_user(
-    authorization: str | None = Header(None),
-    user_agent: str | None = Header(None),
-    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
-):
-    """Verifies active Bearer session token and returns authenticated user profile."""
-    from src.api.access_control import ROOT_ADMIN_EMAILS, is_email_active, is_user_password_set
+def _authenticate_bearer_endpoint(
+    request: Request,
+    authorization: str | None,
+    user_agent: str | None,
+    x_device_fingerprint: str | None,
+    endpoint_label: str,
+) -> tuple[str, dict[str, Any]]:
+    from src.api.access_control import ROOT_ADMIN_EMAILS, is_email_active
 
     if not authorization or not authorization.startswith("Bearer "):
         if is_headless_user_agent(user_agent):
@@ -531,7 +570,7 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
 
     token = authorization.split("Bearer ", 1)[1].strip()
-    payload = verify_token(token)
+    payload = _get_cached_or_verify_token(request, token)
     if not payload:
         if is_headless_user_agent(user_agent):
             raise HTTPException(
@@ -554,20 +593,36 @@ def get_current_user(
         )
 
     if not check_session_active(payload, device_fingerprint=x_device_fingerprint):
-        user_email = payload.get("sub", "unknown")
+        displaced_email = payload.get("sub", "unknown")
         logger.warning(
-            f"Audit: Session displaced on /me for {user_email}",
-            extra={"event": "SESSION_SUPERSEDED", "user_email": user_email},
+            f"Audit: Session displaced on {endpoint_label} for {displaced_email}",
+            extra={"event": "SESSION_SUPERSEDED", "user_email": displaced_email},
         )
         raise HTTPException(
             status_code=401,
             detail="SESSION_SUPERSEDED: Your account was signed in from another device.",
         )
 
-    user_email = payload.get("sub", settings.default_user_email)
-    fallback_name, fallback_role = get_user_profile(user_email)
-    user_name = payload.get("name") or fallback_name
-    user_role = payload.get("role") or fallback_role
+    return token, payload
+
+
+@router.get("/me", response_model=UserSessionResponse, summary="Verify active bearer session token")
+def get_current_user(
+    request: Request,
+    authorization: str | None = Header(None),
+    user_agent: str | None = Header(None),
+    x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
+):
+    """Verifies active Bearer session token and returns live authenticated user profile."""
+    from src.api.access_control import is_user_password_set
+
+    token, payload = _authenticate_bearer_endpoint(
+        request, authorization, user_agent, x_device_fingerprint, "/me"
+    )
+    user_email = payload.get("sub", settings.default_user_email).strip().lower()
+    live_name, live_role = get_user_profile(user_email)
+    user_name = live_name or payload.get("name") or settings.default_user_name
+    user_role = live_role or payload.get("role") or settings.default_user_role
 
     return UserSessionResponse(
         email=user_email,
@@ -582,54 +637,15 @@ def get_current_user(
 
 @router.get("/heartbeat", summary="Check if active single-device session is still valid")
 def session_heartbeat(
+    request: Request,
     authorization: str | None = Header(None),
     user_agent: str | None = Header(None),
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     """Validates whether caller's session_id is still the active session for the account."""
-    from src.api.access_control import ROOT_ADMIN_EMAILS, is_email_active
-
-    if not authorization or not authorization.startswith("Bearer "):
-        if is_headless_user_agent(user_agent):
-            raise HTTPException(
-                status_code=403,
-                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
-            )
-        raise HTTPException(status_code=401, detail="Missing or malformed Authorization header")
-
-    token = authorization.split("Bearer ", 1)[1].strip()
-    payload = verify_token(token)
-    if not payload:
-        if is_headless_user_agent(user_agent):
-            raise HTTPException(
-                status_code=403,
-                detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
-            )
-        raise HTTPException(status_code=401, detail="Invalid or expired session token")
-
-    user_email = payload.get("sub", "").strip().lower()
-    if is_headless_user_agent(user_agent) and user_email not in ROOT_ADMIN_EMAILS:
-        raise HTTPException(
-            status_code=403,
-            detail="AUTOMATED_AGENT_BLOCKED: Automated headless browser access is prohibited.",
-        )
-
-    if user_email and not is_email_active(user_email):
-        raise HTTPException(
-            status_code=401,
-            detail="ACCESS_REVOKED: Your account access has been revoked by an administrator.",
-        )
-
-    if not check_session_active(payload, device_fingerprint=x_device_fingerprint):
-        logger.warning(
-            f"Audit: Session displaced on heartbeat for {user_email}",
-            extra={"event": "SESSION_SUPERSEDED", "user_email": user_email},
-        )
-        raise HTTPException(
-            status_code=401,
-            detail="SESSION_SUPERSEDED: Your account was signed in from another device.",
-        )
-
+    _, payload = _authenticate_bearer_endpoint(
+        request, authorization, user_agent, x_device_fingerprint, "heartbeat"
+    )
     return {"active": True, "session_id": payload.get("session_id")}
 
 
@@ -643,11 +659,13 @@ class BotReportRequest(BaseModel):
 def report_bot_activity(
     payload: BotReportRequest,
     request: Request,
+    authorization: str | None = Header(None),
     user_agent: str | None = Header(None, alias="User-Agent"),
 ):
     """
     Called by client AntiBotGuard when automation artifacts (Playwright, Puppeteer, Selenium)
-    are discovered. Permanently registers the machine's IP and hardware fingerprint into the ban list.
+    are discovered. Requires an authenticated session, valid X-Origin-Verify header, or
+    valid device fingerprint with detection artifacts before registering a permanent ban.
     """
     from src.api.access_control import block_entity
     from src.api.helpers import get_client_ip
@@ -657,15 +675,44 @@ def report_bot_activity(
     payload_fp = (payload.fingerprint or "").strip()
     if header_fp and payload_fp and header_fp != payload_fp:
         raise HTTPException(status_code=403, detail="Fingerprint mismatch rejected.")
-    if payload_fp and not payload.artifacts:
-        raise HTTPException(status_code=422, detail="Bot detection artifacts required.")
     fp = payload_fp or header_fp or None
+
+    has_auth = False
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization.split("Bearer ", 1)[1].strip()
+        user_payload = _get_cached_or_verify_token(request, token)
+        if user_payload and check_session_active(user_payload, device_fingerprint=fp):
+            has_auth = True
+
+    origin_secret = (os.getenv("ORIGIN_VERIFY_SECRET") or "").strip()
+    origin_header = (request.headers.get("x-origin-verify") or "").strip()
+    has_origin_verify = bool(
+        origin_secret and origin_header and secrets.compare_digest(origin_secret, origin_header)
+    )
+
+    if not has_auth and not has_origin_verify:
+        if not fp or fp.lower() in ("unknown", "fp_fallback"):
+            raise HTTPException(
+                status_code=400,
+                detail="Device fingerprint or authenticated session required to report bot activity.",
+            )
+        has_artifacts = any(isinstance(a, str) and a.strip() for a in payload.artifacts)
+        if not has_artifacts:
+            raise HTTPException(
+                status_code=403,
+                detail="Bot detection artifacts required for unauthenticated reports.",
+            )
+
+    target_ip = ip if ip and ip not in ("unknown", "127.0.0.1", "testclient") else None
+    if not target_ip and not fp:
+        raise HTTPException(status_code=400, detail="Valid IP or device fingerprint required.")
+
     reason_detail = f"Client AntiBot detection: {payload.reason}"
     if payload.artifacts:
         reason_detail += f" ({', '.join(payload.artifacts)})"
 
     entry = block_entity(
-        ip=ip,
+        ip=target_ip,
         fingerprint=fp,
         reason=reason_detail,
         user_agent=user_agent,
