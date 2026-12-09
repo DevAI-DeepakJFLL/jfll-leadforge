@@ -21,6 +21,7 @@ _S3_CLIENT: Any = None
 _S3_CLIENT_FACTORY: Any = None
 _S3_CLIENT_LOCK = threading.Lock()
 _LAST_S3_ETAG: str | None = None
+_S3_SYNC_STATE: str = "unknown"  # "unknown" | "not_found" | "restored" | "error"
 _CACHED_DATA: dict[str, Any] | None = None
 _CACHED_MTIME: float = 0.0
 _CACHED_STORAGE_KEY: str = ""
@@ -292,6 +293,51 @@ def get_storage_path() -> Path:
 S3_ACCESS_CONTROL_KEY = "config/access_control.json"
 
 
+def _is_s3_not_found(err: Exception) -> bool:
+    resp = getattr(err, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("Error", {}).get("Code", ""))
+    http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "404", "NotFound") or http_status == 404
+
+
+def _is_s3_conflict(err: Exception) -> bool:
+    resp = getattr(err, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("Error", {}).get("Code", ""))
+    http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in ("PreconditionFailed", "ConditionalRequestConflict") or http_status in (412, 409)
+
+
+def _swap_restored_s3_bytes(storage_path: Path, body_bytes: bytes | bytearray, etag: str | None) -> None:
+    """Atomically writes downloaded S3 bytes into storage_path and updates ETag/sync metadata."""
+    global _CACHED_DATA, _CACHED_MTIME, _LAST_S3_ETAG, _S3_SYNC_STATE, _LAST_S3_SYNC_AT
+    tmp_path = storage_path.with_suffix(".s3tmp")
+    storage_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(tmp_path, "wb") as f:
+        f.write(body_bytes)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+
+    with _ACCESS_LOCK:
+        os.replace(tmp_path, storage_path)
+        try:
+            os.chmod(storage_path, 0o600)
+        except OSError:
+            pass
+        _CACHED_DATA = None
+        _CACHED_MTIME = 0.0
+        _LAST_S3_ETAG = etag
+        _S3_SYNC_STATE = "restored"
+        _LAST_S3_SYNC_AT = time.monotonic()
+
+
 def _restore_from_s3(storage_path: Path) -> str:
     """Restores access_control.json from S3 atomically.
 
@@ -300,34 +346,16 @@ def _restore_from_s3(storage_path: Path) -> str:
         "not_found" when S3 returned NoSuchKey / 404 (safe to seed initial defaults),
         "error" on transient or authorization failures (must NOT overwrite S3).
     """
-    global _CACHED_DATA, _CACHED_MTIME, _LAST_S3_ETAG
+    global _LAST_S3_ETAG, _S3_SYNC_STATE, _LAST_S3_SYNC_AT
     tmp_path = storage_path.with_suffix(".s3tmp")
     try:
         s3 = _get_s3_client()
-        storage_path.parent.mkdir(parents=True, exist_ok=True)
         resp = s3.get_object(Bucket=settings.s3_bucket, Key=S3_ACCESS_CONTROL_KEY)
         body_bytes = resp["Body"].read()
         if not isinstance(body_bytes, (bytes, bytearray)):
             raise TypeError("Unexpected S3 get_object Body type")
 
-        with open(tmp_path, "wb") as f:
-            f.write(body_bytes)
-            f.flush()
-            os.fsync(f.fileno())
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-
-        with _ACCESS_LOCK:
-            os.replace(tmp_path, storage_path)
-            try:
-                os.chmod(storage_path, 0o600)
-            except OSError:
-                pass
-            _CACHED_DATA = None
-            _CACHED_MTIME = 0.0
-            _LAST_S3_ETAG = resp.get("ETag")
+        _swap_restored_s3_bytes(storage_path, body_bytes, resp.get("ETag"))
 
         logger.info(
             "Access Control: Restored access_control.json from s3://%s/%s",
@@ -341,42 +369,82 @@ def _restore_from_s3(storage_path: Path) -> str:
                 tmp_path.unlink()
         except OSError:
             pass
-        resp = getattr(err, "response", None)
-        if isinstance(resp, dict):
-            code = str(resp.get("Error", {}).get("Code", ""))
-            http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
-            if code in ("NoSuchKey", "404", "NotFound") or http_status == 404:
-                with _ACCESS_LOCK:
-                    _LAST_S3_ETAG = None
-                logger.info("Access Control: S3 key missing (%s); initial seed allowed", S3_ACCESS_CONTROL_KEY)
-                return "not_found"
+        if _is_s3_not_found(err):
+            with _ACCESS_LOCK:
+                _LAST_S3_ETAG = None
+                _S3_SYNC_STATE = "not_found"
+                _LAST_S3_SYNC_AT = time.monotonic()
+            logger.info("Access Control: S3 key missing (%s); initial seed allowed", S3_ACCESS_CONTROL_KEY)
+            return "not_found"
+        with _ACCESS_LOCK:
+            _S3_SYNC_STATE = "error"
+            _LAST_S3_SYNC_AT = 0.0
         logger.warning("Access Control: S3 restore failed (preserving remote state): %s", err)
         return "error"
 
 
-def _backup_to_s3(
-    storage_path: Path,
-    payload_bytes: bytes | None = None,
-    expected_etag: str | None = None,
-) -> None:
-    """Uploads access_control.json to S3 with optimistic ETag concurrency when available."""
-    global _LAST_S3_ETAG
+def _backup_to_s3(storage_path: Path) -> None:
+    """Uploads latest access_control.json to S3 under _S3_IO_LOCK with strict state/ETag guards."""
+    global _CACHED_DATA, _CACHED_MTIME, _LAST_S3_ETAG, _S3_SYNC_STATE, _LAST_S3_SYNC_AT
     try:
         s3 = _get_s3_client()
-        raw_bytes = payload_bytes if payload_bytes is not None else storage_path.read_bytes()
+        with _ACCESS_LOCK:
+            sync_state = _S3_SYNC_STATE
+            etag = _LAST_S3_ETAG
+
+        if sync_state in ("unknown", "error"):
+            try:
+                probe_resp = s3.get_object(Bucket=settings.s3_bucket, Key=S3_ACCESS_CONTROL_KEY)
+                probe_bytes = probe_resp["Body"].read()
+                if not isinstance(probe_bytes, (bytes, bytearray)):
+                    raise TypeError("Unexpected S3 get_object Body type")
+                _swap_restored_s3_bytes(storage_path, probe_bytes, probe_resp.get("ETag"))
+                logger.warning(
+                    "Access Control: Restored existing remote S3 state before backup (sync_state=%s); skipping un-synced overwrite",
+                    sync_state,
+                )
+                return
+            except Exception as probe_err:
+                if _is_s3_not_found(probe_err):
+                    with _ACCESS_LOCK:
+                        _LAST_S3_ETAG = None
+                        _S3_SYNC_STATE = "not_found"
+                        _LAST_S3_SYNC_AT = time.monotonic()
+                        sync_state = "not_found"
+                        etag = None
+                else:
+                    with _ACCESS_LOCK:
+                        _S3_SYNC_STATE = "error"
+                        _LAST_S3_SYNC_AT = 0.0
+                    logger.warning(
+                        "Access Control: S3 state unverified (%s); skipping S3 backup to avoid overwrite: %s",
+                        sync_state,
+                        probe_err,
+                    )
+                    return
+
+        with _ACCESS_LOCK:
+            raw_bytes = storage_path.read_bytes()
+            if _S3_SYNC_STATE in ("restored", "not_found"):
+                sync_state = _S3_SYNC_STATE
+            etag = _LAST_S3_ETAG
+
         put_kwargs: dict[str, Any] = {
             "Bucket": settings.s3_bucket,
             "Key": S3_ACCESS_CONTROL_KEY,
             "Body": raw_bytes,
             "ContentType": "application/json",
         }
-        etag = expected_etag if expected_etag is not None else _LAST_S3_ETAG
-        if etag:
+        if sync_state == "not_found":
+            put_kwargs["IfNoneMatch"] = "*"
+        elif etag:
             put_kwargs["IfMatch"] = etag
 
         resp = s3.put_object(**put_kwargs)
-        if isinstance(resp, dict) and resp.get("ETag"):
-            with _ACCESS_LOCK:
+        with _ACCESS_LOCK:
+            _S3_SYNC_STATE = "restored"
+            _LAST_S3_SYNC_AT = time.monotonic()
+            if isinstance(resp, dict) and resp.get("ETag"):
                 _LAST_S3_ETAG = resp["ETag"]
         logger.info(
             "Access Control: Persisted access_control.json to s3://%s/%s",
@@ -384,11 +452,13 @@ def _backup_to_s3(
             S3_ACCESS_CONTROL_KEY,
         )
     except Exception as err:
-        resp = getattr(err, "response", None)
-        code = str(resp.get("Error", {}).get("Code", "")) if isinstance(resp, dict) else ""
-        http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode") if isinstance(resp, dict) else None
-        if code == "PreconditionFailed" or http_status == 412:
-            logger.warning("Access Control: S3 ETag conflict (PreconditionFailed); skipping stale overwrite")
+        if _is_s3_conflict(err):
+            with _ACCESS_LOCK:
+                _LAST_S3_SYNC_AT = 0.0
+                _CACHED_DATA = None
+                _CACHED_MTIME = 0.0
+                _S3_SYNC_STATE = "unknown"
+            logger.warning("Access Control: S3 ETag/conditional conflict; reset sync state for re-fetch")
         else:
             logger.warning("Access Control: S3 backup skipped or failed: %s", err)
 
@@ -456,7 +526,7 @@ def _seed_initial_data() -> dict[str, Any]:
     }
 
 
-def _persist_local_access_data(data: dict[str, Any]) -> tuple[Path, bytes, str | None]:
+def _persist_local_access_data(data: dict[str, Any]) -> Path:
     """Atomically writes access control state to local disk and refreshes memory cache."""
     storage_path = get_storage_path()
     storage_path.parent.mkdir(parents=True, exist_ok=True)
@@ -484,7 +554,7 @@ def _persist_local_access_data(data: dict[str, Any]) -> tuple[Path, bytes, str |
     except OSError:
         mtime = 0.0
     _rebuild_cache(data, storage_path, mtime)
-    return storage_path, payload_bytes, _LAST_S3_ETAG
+    return storage_path
 
 
 def _read_local_access_data(storage_path: Path) -> dict[str, Any]:
@@ -519,6 +589,8 @@ def _needs_s3_sync(storage_path: Path) -> bool:
         return False
     if not storage_path.exists():
         return True
+    if _S3_SYNC_STATE in ("unknown", "error"):
+        return True
     is_lambda = bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
     return bool(
         is_lambda
@@ -528,7 +600,6 @@ def _needs_s3_sync(storage_path: Path) -> bool:
 
 def load_access_data() -> dict[str, Any]:
     """Loads access control state from memory/disk, syncing with S3 safely outside _ACCESS_LOCK."""
-    global _LAST_S3_SYNC_AT
     storage_path = get_storage_path()
 
     with _ACCESS_LOCK:
@@ -545,16 +616,13 @@ def load_access_data() -> dict[str, Any]:
         with _S3_IO_LOCK:
             if _needs_s3_sync(storage_path):
                 restore_status = _restore_from_s3(storage_path)
-                if restore_status == "restored":
-                    _LAST_S3_SYNC_AT = time.monotonic()
-                elif restore_status == "not_found":
-                    _LAST_S3_SYNC_AT = time.monotonic()
+                if restore_status == "not_found":
                     if not storage_path.exists():
                         initial_data = _seed_initial_data()
                         try:
                             with _ACCESS_LOCK:
-                                s_path, payload_bytes, expected_etag = _persist_local_access_data(initial_data)
-                            _backup_to_s3(s_path, payload_bytes=payload_bytes, expected_etag=expected_etag)
+                                s_path = _persist_local_access_data(initial_data)
+                            _backup_to_s3(s_path)
                         except OSError as save_err:
                             logger.warning(
                                 "Access Control: Unable to persist initial data (%s), keeping in-memory cache",
@@ -563,15 +631,14 @@ def load_access_data() -> dict[str, Any]:
                             with _ACCESS_LOCK:
                                 _rebuild_cache(initial_data, storage_path, 0.0)
                         return initial_data
-                else:
+                elif restore_status == "error" and not storage_path.exists():
                     # Transient/auth S3 error: NEVER overwrite S3 with seeded defaults.
-                    if not storage_path.exists():
-                        with _ACCESS_LOCK:
-                            if _CACHED_DATA is not None and _CACHED_STORAGE_KEY == str(storage_path):
-                                return _CACHED_DATA
-                            initial_data = _seed_initial_data()
-                            _rebuild_cache(initial_data, storage_path, 0.0)
-                            return initial_data
+                    with _ACCESS_LOCK:
+                        if _CACHED_DATA is not None and _CACHED_STORAGE_KEY == str(storage_path):
+                            return _CACHED_DATA
+                        initial_data = _seed_initial_data()
+                        _rebuild_cache(initial_data, storage_path, 0.0)
+                        return initial_data
 
     with _ACCESS_LOCK:
         if not storage_path.exists():
@@ -600,11 +667,11 @@ def save_access_data(data: dict[str, Any]) -> None:
     Atomically writes access control state to disk and backs up to S3 outside _ACCESS_LOCK.
     """
     with _ACCESS_LOCK:
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
 
     if _is_s3_enabled():
         with _S3_IO_LOCK:
-            _backup_to_s3(storage_path, payload_bytes=payload_bytes, expected_etag=expected_etag)
+            _backup_to_s3(storage_path)
 
 
 def _load_or_init_in_lock() -> dict[str, Any]:
@@ -622,10 +689,10 @@ def _load_or_init_in_lock() -> dict[str, Any]:
     return fallback
 
 
-def _sync_s3_backup(storage_path: Path, payload_bytes: bytes, expected_etag: str | None) -> None:
+def _sync_s3_backup(storage_path: Path) -> None:
     if _is_s3_enabled():
         with _S3_IO_LOCK:
-            _backup_to_s3(storage_path, payload_bytes=payload_bytes, expected_etag=expected_etag)
+            _backup_to_s3(storage_path)
 
 
 def _public_allowlist_entry(entry: dict[str, Any], setup_token: str | None = None) -> dict[str, Any]:
@@ -778,10 +845,10 @@ def add_to_allowlist(
             target_entry = new_entry
 
         data["allowlist"] = allowlist
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
         result_entry = _public_allowlist_entry(target_entry, setup_token=raw_setup_token)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
     if role_changed:
         try:
             clear_active_session(clean_email)
@@ -853,9 +920,9 @@ def set_user_password(email: str, password: str) -> bool:
             allowlist.append(target_entry)
 
         data["allowlist"] = allowlist
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
 
     logger.info(
         "Access Control: Password set for %s",
@@ -981,10 +1048,10 @@ def remove_from_allowlist(email: str, removed_by: str = "admin") -> dict[str, An
             raise KeyError(f"Email '{clean_email}' not found in allowlist.")
 
         data["allowlist"] = allowlist
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
         result_entry = _public_allowlist_entry(updated_entry)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
 
     # Invalidate active session immediately in a thread-safe manner
     try:
@@ -1057,9 +1124,9 @@ def create_access_request(email: str, name: str, reason: str) -> dict[str, Any]:
         }
 
         data.setdefault("access_requests", []).append(new_request)
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
 
     logger.info(
         "Access Control: New access request received for %s (%s)",
@@ -1142,12 +1209,12 @@ def approve_access_request(
                 "setup_token_expires_at": expires_at,
             })
 
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
         result_request = dict(target_request)
         if raw_setup_token:
             result_request["setup_token"] = raw_setup_token
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
     if role_changed:
         try:
             clear_active_session(clean_email)
@@ -1194,9 +1261,9 @@ def reject_access_request(
         target_request["reviewed_at"] = datetime.now(UTC).isoformat()
         target_request["reviewed_by"] = reviewed_by
         target_request["review_notes"] = notes or "Declined by administrator"
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
 
     logger.info(
         "Access Control: Rejected access request %s for %s",
@@ -1326,10 +1393,10 @@ def block_entity(
             entities.append(target_entity)
             data["blocked_entities"] = entities
 
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
         result_entity = dict(target_entity)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
 
     if is_new:
         logger.warning(
@@ -1364,10 +1431,10 @@ def unblock_entity(ban_id: str, unblocked_by: str = "admin") -> dict[str, Any]:
             raise KeyError(f"Ban record '{ban_id}' not found.")
 
         data["blocked_entities"] = entities
-        storage_path, payload_bytes, expected_etag = _persist_local_access_data(data)
+        storage_path = _persist_local_access_data(data)
         result_target = dict(target)
 
-    _sync_s3_backup(storage_path, payload_bytes, expected_etag)
+    _sync_s3_backup(storage_path)
     logger.info("Security Guard: Unblocked entity %s by %s", ban_id, unblocked_by)
     return result_target
 

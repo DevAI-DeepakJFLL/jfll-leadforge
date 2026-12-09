@@ -664,8 +664,8 @@ def report_bot_activity(
 ):
     """
     Called by client AntiBotGuard when automation artifacts (Playwright, Puppeteer, Selenium)
-    are discovered. Requires an authenticated session, valid X-Origin-Verify header, or
-    valid device fingerprint with detection artifacts before registering a permanent ban.
+    are discovered. Requires an authenticated session or a valid non-fallback device fingerprint
+    with detection artifacts before registering a permanent ban.
     """
     from src.api.access_control import block_entity
     from src.api.helpers import get_client_ip
@@ -675,7 +675,8 @@ def report_bot_activity(
     payload_fp = (payload.fingerprint or "").strip()
     if header_fp and payload_fp and header_fp != payload_fp:
         raise HTTPException(status_code=403, detail="Fingerprint mismatch rejected.")
-    fp = payload_fp or header_fp or None
+    raw_fp = payload_fp or header_fp or None
+    fp = None if (raw_fp and raw_fp.lower() in ("unknown", "fp_fallback")) else raw_fp
 
     has_auth = False
     if authorization and authorization.startswith("Bearer "):
@@ -684,14 +685,8 @@ def report_bot_activity(
         if user_payload and check_session_active(user_payload, device_fingerprint=fp):
             has_auth = True
 
-    origin_secret = (os.getenv("ORIGIN_VERIFY_SECRET") or "").strip()
-    origin_header = (request.headers.get("x-origin-verify") or "").strip()
-    has_origin_verify = bool(
-        origin_secret and origin_header and secrets.compare_digest(origin_secret, origin_header)
-    )
-
-    if not has_auth and not has_origin_verify:
-        if not fp or fp.lower() in ("unknown", "fp_fallback"):
+    if not has_auth:
+        if not fp:
             raise HTTPException(
                 status_code=400,
                 detail="Device fingerprint or authenticated session required to report bot activity.",

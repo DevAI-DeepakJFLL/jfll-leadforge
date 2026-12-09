@@ -613,7 +613,10 @@ def test_check_session_active_requires_session_id_and_email_in_local():
     assert check_session_active({"session_id": "sess_abc"}) is False
 
 
-def test_report_bot_rejects_omitted_fingerprint_without_artifacts_or_auth():
+def test_report_bot_rejects_omitted_fingerprint_without_artifacts_or_auth(monkeypatch):
+    from src.api.access_control import get_blocked_entities
+    from src.api.auth import create_token
+
     res_no_fp = client.post(
         "/api/v1/auth/report-bot",
         json={"reason": "Malicious spoof attempt", "artifacts": []},
@@ -631,5 +634,54 @@ def test_report_bot_rejects_omitted_fingerprint_without_artifacts_or_auth():
         },
     )
     assert res_header_only_no_artifacts.status_code in (400, 403)
+
+    # Valid X-Origin-Verify (injected by CloudFront for all public traffic) MUST NOT bypass fingerprint/artifacts check
+    monkeypatch.setenv("ORIGIN_VERIFY_SECRET", "cf-edge-secret-2026")
+    res_origin_no_fp = client.post(
+        "/api/v1/auth/report-bot",
+        json={"reason": "Spoofed behind CloudFront", "artifacts": []},
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "X-Origin-Verify": "cf-edge-secret-2026",
+            "CloudFront-Viewer-Address": "198.51.100.232:443",
+        },
+    )
+    assert res_origin_no_fp.status_code == 400
+
+    res_origin_no_artifacts = client.post(
+        "/api/v1/auth/report-bot",
+        json={"fingerprint": "fp_valid_client_99", "reason": "No artifacts", "artifacts": []},
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "X-Origin-Verify": "cf-edge-secret-2026",
+            "CloudFront-Viewer-Address": "198.51.100.233:443",
+        },
+    )
+    assert res_origin_no_artifacts.status_code == 403
+
+    res_origin_fallback_fp = client.post(
+        "/api/v1/auth/report-bot",
+        json={"fingerprint": "fp_fallback", "reason": "Fallback fp", "artifacts": ["navigator.webdriver=true"]},
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "X-Origin-Verify": "cf-edge-secret-2026",
+            "CloudFront-Viewer-Address": "198.51.100.234:443",
+        },
+    )
+    assert res_origin_fallback_fp.status_code == 400
+
+    # Even authenticated report must normalize unknown/fp_fallback to None before block_entity
+    auth_token, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak Naidu", "role": "Tech Lead"})
+    res_auth_fallback = client.post(
+        "/api/v1/auth/report-bot",
+        json={"fingerprint": "fp_fallback", "reason": "Auth report with fallback fp", "artifacts": []},
+        headers={
+            "User-Agent": "Mozilla/5.0",
+            "Authorization": f"Bearer {auth_token}",
+            "X-Forwarded-For": "198.51.100.235",
+        },
+    )
+    assert res_auth_fallback.status_code == 200
+    assert not any(e.get("fingerprint") in ("fp_fallback", "unknown") for e in get_blocked_entities(status="all"))
 
 

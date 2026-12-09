@@ -298,10 +298,20 @@ async def global_exception_handler(request: Request, exc: Exception):
 
     incident_id = str(uuid.uuid4())[:8]
     logger.error(f"[Incident {incident_id}] Unhandled error on {request.method} {request.url.path}: {exc}", exc_info=True)
+    origin = (request.headers.get("origin") or "").strip()
+    headers: dict[str, str] = {}
+    if origin and origin != "*" and origin in get_allowed_origins():
+        headers = {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+
     detail = "Internal server error" if is_production else str(exc)
     return JSONResponse(
         status_code=500,
         content={"detail": detail, "incident_id": incident_id},
+        headers=headers,
     )
 
 

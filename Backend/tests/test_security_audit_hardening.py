@@ -179,6 +179,7 @@ def test_load_access_data_transient_s3_error_does_not_wipe_s3(tmp_path, monkeypa
         ac._CACHED_STORAGE_KEY = ""
         ac._LAST_S3_SYNC_AT = 0.0
         ac._LAST_S3_ETAG = None
+        ac._S3_SYNC_STATE = "unknown"
         ac._S3_CLIENT = None
 
     reset_ac_state()
@@ -224,6 +225,8 @@ def test_load_access_data_transient_s3_error_does_not_wipe_s3(tmp_path, monkeypa
     monkeypatch.setitem(sys.modules, "boto3", mock_boto3_2)
 
     ac.load_access_data()
+    assert mock_s3_2.put_object.call_args.kwargs.get("IfMatch") is None
+    assert mock_s3_2.put_object.call_args.kwargs.get("IfNoneMatch") == "*"
     mock_s3_2.put_object.assert_called_once()
 
     # Subsequent restore fetches ETag and save passes IfMatch
@@ -234,6 +237,80 @@ def test_load_access_data_transient_s3_error_does_not_wipe_s3(tmp_path, monkeypa
     assert mock_s3_2.put_object.call_args.kwargs.get("IfMatch") == '"etag-v1"'
     # Lazy S3 client reused across operations
     assert mock_boto3_2.client.call_count == 1
+
+
+def test_s3_cold_start_error_write_guard_and_412_reset(tmp_path, monkeypatch):
+    """Cold-start S3 error followed by write must not overwrite S3; 412 conflict must reset _LAST_S3_SYNC_AT."""
+    import io
+    import json
+    import sys
+    from unittest.mock import MagicMock
+
+    import src.api.access_control as ac
+    from src.api.config import settings
+
+    target_file = tmp_path / "err_guard_access.json"
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(target_file))
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "leadforge-api-prod")
+    monkeypatch.setattr(settings, "env", "production")
+
+    def reset_ac_state():
+        ac._CACHED_DATA = None
+        ac._CACHED_MTIME = 0.0
+        ac._CACHED_STORAGE_KEY = ""
+        ac._LAST_S3_SYNC_AT = 0.0
+        ac._LAST_S3_ETAG = None
+        ac._S3_SYNC_STATE = "unknown"
+        ac._S3_CLIENT = None
+        if hasattr(ac, "_S3_SYNC_STATE"):
+            ac._S3_SYNC_STATE = "unknown"
+
+    reset_ac_state()
+
+    class TransientS3Error(Exception):
+        def __init__(self):
+            super().__init__("Timeout")
+            self.response = {"Error": {"Code": "RequestTimeout"}, "ResponseMetadata": {"HTTPStatusCode": 503}}
+
+    mock_s3 = MagicMock()
+    mock_s3.get_object.side_effect = TransientS3Error()
+    mock_boto3 = MagicMock()
+    mock_boto3.client.return_value = mock_s3
+    monkeypatch.setitem(sys.modules, "boto3", mock_boto3)
+
+    # 1. Cold start fails transiently -> write while still in error must NOT put_object blindly
+    ac.load_access_data()
+    ac.add_to_allowlist(email="blocked.overwrite@jfll.com", name="Blocked", role="Commercial", added_by="admin")
+    mock_s3.put_object.assert_not_called()
+
+    # 2. Restored state -> 412 PreconditionFailed on put_object must reset _LAST_S3_SYNC_AT to 0.0
+    reset_ac_state()
+    if target_file.exists():
+        target_file.unlink()
+
+    class PreconditionError(Exception):
+        def __init__(self):
+            super().__init__("PreconditionFailed")
+            self.response = {"Error": {"Code": "PreconditionFailed"}, "ResponseMetadata": {"HTTPStatusCode": 412}}
+
+    existing_payload = json.dumps({"version": 1, "allowlist": [], "access_requests": [], "blocked_entities": []}).encode()
+    mock_s3_412 = MagicMock()
+    mock_s3_412.get_object.side_effect = [
+        {"Body": io.BytesIO(existing_payload), "ETag": '"etag-initial"'},
+        {"Body": io.BytesIO(existing_payload), "ETag": '"etag-newer"'},
+    ]
+    mock_s3_412.put_object.side_effect = PreconditionError()
+    mock_boto3_412 = MagicMock()
+    mock_boto3_412.client.return_value = mock_s3_412
+    monkeypatch.setitem(sys.modules, "boto3", mock_boto3_412)
+
+    ac.load_access_data()
+    assert ac._LAST_S3_SYNC_AT > 0.0
+    ac.add_to_allowlist(email="etag.race@jfll.com", name="Race", role="Commercial", added_by="admin")
+    assert ac._LAST_S3_SYNC_AT == 0.0
+    # Next load immediately re-syncs from S3 because _LAST_S3_SYNC_AT was reset
+    ac.load_access_data()
+    assert mock_s3_412.get_object.call_count == 2
 
 
 def test_unblock_entity_updates_only_active_records(tmp_path, monkeypatch):
@@ -331,3 +408,25 @@ def test_logging_middleware_caches_verified_user_and_safe_cors_500(monkeypatch):
     exc_res = asyncio.run(global_exception_handler(Request(scope), RuntimeError("boom")))
     assert exc_res.status_code == 500
     assert exc_res.headers.get("access-control-allow-origin") is None
+
+
+def test_global_exception_handler_500_cors_headers_integration(monkeypatch):
+    """Real unhandled 500 responses must emit CORS + Vary: Origin only for explicitly allowed origins."""
+    from src.api import dsql_client
+
+    monkeypatch.delenv("CORS_ALLOWED_ORIGINS", raising=False)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+
+    err_client = TestClient(app, raise_server_exceptions=False)
+
+    for allowed_origin in ("https://d3c4bsffw7tf7s.cloudfront.net", "http://localhost:5173"):
+        res_ok = err_client.get("/health", headers={"Origin": allowed_origin})
+        assert res_ok.status_code == 500
+        assert res_ok.headers.get("access-control-allow-origin") == allowed_origin
+        assert res_ok.headers.get("access-control-allow-credentials") == "true"
+        assert "Origin" in res_ok.headers.get("vary", "")
+
+    for blocked_origin in ("https://evil-attacker.example", "*"):
+        res_bad = err_client.get("/health", headers={"Origin": blocked_origin})
+        assert res_bad.status_code == 500
+        assert res_bad.headers.get("access-control-allow-origin") is None
