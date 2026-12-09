@@ -121,6 +121,7 @@ coverage.xml
 .hypothesis/
 
 # Agent & Scratch Artifacts
+.worktrees/
 .superpowers/
 docs/superpowers/
 .gemini/
