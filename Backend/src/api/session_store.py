@@ -41,7 +41,7 @@ _USER_SESSIONS_DDL = """
 CREATE TABLE IF NOT EXISTS user_sessions (
     email VARCHAR(255) PRIMARY KEY,
     active_session_id VARCHAR(128) NOT NULL,
-    device_fingerprint VARCHAR(255),
+    device_fingerprint TEXT,
     session_ids_json TEXT NOT NULL,
     expires_at BIGINT NOT NULL,
     updated_at BIGINT NOT NULL
@@ -227,6 +227,7 @@ def set_active_session(
                                 session_ids = [s for s in prev_ids if isinstance(s, str) and s]
                                 if clean_sid not in session_ids:
                                     session_ids.append(clean_sid)
+                                session_ids = session_ids[-50:]
                         except (json.JSONDecodeError, TypeError, ValueError):
                             session_ids = [clean_sid]
 

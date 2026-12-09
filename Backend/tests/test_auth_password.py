@@ -907,4 +907,47 @@ def test_dsql_user_sessions_cross_worker_persistence_and_displacement(tmp_path, 
     reset_connection_manager()
 
 
+def test_dsql_user_sessions_supports_long_fingerprints_and_caps_session_ids(tmp_path, monkeypatch):
+    """_USER_SESSIONS_DDL uses TEXT for device_fingerprint (>300 chars) and caps DSQL session_ids at 50."""
+    import json
+
+    import src.api.session_store as store
+    from src.api.config import settings
+    from src.api.dsql_client import execute_dsql_query, reset_connection_manager
+
+    assert "device_fingerprint TEXT" in store._USER_SESSIONS_DDL
+
+    monkeypatch.setattr(store, "_REDIS_CLIENT", None)
+    monkeypatch.setenv("DSQL_ENDPOINT", "test-sessions-long.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setattr(settings, "dsql_endpoint", "test-sessions-long.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(tmp_path / "dsql_long_fp.db"))
+    reset_connection_manager()
+
+    email = "long_fp_user@jfll.com"
+    long_fp = "fp_" + ("a" * 310)
+    assert len(long_fp) > 300
+
+    store.clear_all_sessions()
+
+    for idx in range(55):
+        store.set_active_session(email, f"sess_cap_{idx}", device_fingerprint=long_fp)
+
+    rows = execute_dsql_query(
+        "SELECT device_fingerprint, session_ids_json FROM user_sessions WHERE email = ?",
+        (email,),
+        fetch_all=False,
+    )
+    assert len(rows) == 1
+    assert rows[0]["device_fingerprint"] == long_fp
+    stored_ids = json.loads(rows[0]["session_ids_json"])
+    assert len(stored_ids) == 50
+    assert stored_ids == [f"sess_cap_{i}" for i in range(5, 55)]
+
+    assert store.is_session_valid_on_device(email, "sess_cap_54", device_fingerprint=long_fp) is True
+    assert store.is_session_valid_on_device(email, "sess_cap_5", device_fingerprint=long_fp) is True
+    assert store.is_session_valid_on_device(email, "sess_cap_0", device_fingerprint=long_fp) is False
+    reset_connection_manager()
+
+
+
 
