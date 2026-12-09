@@ -188,19 +188,25 @@ def _ensure_sqlite_tracker_columns(conn: Any) -> None:
     """Safely adds newer lead_tracker_items columns when upgrading existing SQLite DBs."""
     try:
         import sqlite3
-        if not isinstance(conn, sqlite3.Connection):
+
+        target_conn = conn.connection if isinstance(conn, sqlite3.Cursor) else conn
+        if not isinstance(target_conn, sqlite3.Connection):
             return
-        cur = conn.execute("PRAGMA table_info(lead_tracker_items)")
+        cur = target_conn.execute("PRAGMA table_info(lead_tracker_items)")
         existing = {row[1] for row in cur.fetchall()}
         if "lead_source" not in existing:
-            conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN lead_source TEXT;")
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN lead_source TEXT;")
         if "created_by_email" not in existing:
-            conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN created_by_email TEXT;")
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN created_by_email TEXT;")
     except Exception as err:
         logger.debug("Non-critical SQLite column upgrade skipped: %s", err)
 
 
-def _ensure_pg_tracker_columns(execute_fn: Any) -> None:
+def _ensure_pg_tracker_columns(
+    execute_fn: Any,
+    commit_fn: Any | None = None,
+    rollback_fn: Any | None = None,
+) -> None:
     """Adds newer lead_tracker_items columns idempotently on PostgreSQL / Aurora DSQL."""
     alter_statements = (
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS lead_source VARCHAR(100);",
@@ -209,7 +215,14 @@ def _ensure_pg_tracker_columns(execute_fn: Any) -> None:
     for stmt in alter_statements:
         try:
             execute_fn(stmt)
+            if commit_fn is not None:
+                commit_fn()
         except Exception as err:
+            if rollback_fn is not None:
+                try:
+                    rollback_fn()
+                except Exception as rb_err:
+                    logger.debug("Non-critical DSQL rollback notice: %s", rb_err)
             logger.debug("Non-critical DSQL column upgrade skipped (%s): %s", stmt, err)
 
 
@@ -217,40 +230,56 @@ def init_dsql_tables(conn: Any) -> None:
     """Initializes tables and indexes on Aurora DSQL (PostgreSQL) or SQLite.
 
     Accepts connection objects (sqlite3.Connection, psycopg/psycopg2 Connection)
-    or cursor objects, executing all table and index DDLs.
+    or cursor objects, committing after each individual DDL statement and using
+    CREATE INDEX ASYNC IF NOT EXISTS on non-SQLite connections.
     """
     import sqlite3
-    is_sqlite = isinstance(conn, sqlite3.Connection)
+
+    is_sqlite = isinstance(conn, (sqlite3.Connection, sqlite3.Cursor)) or (
+        "sqlite" in type(conn).__module__.lower()
+    )
+    commit_fn = conn.commit if hasattr(conn, "commit") and callable(conn.commit) else None
+    rollback_fn = conn.rollback if hasattr(conn, "rollback") and callable(conn.rollback) else None
+    if commit_fn is None and isinstance(conn, sqlite3.Cursor):
+        commit_fn = conn.connection.commit
+        rollback_fn = conn.connection.rollback
+
+    def _run_ddl_statements(exec_fn: Any, sqlite_mode: bool) -> None:
+        for stmt in ALL_DDL_STATEMENTS:
+            exec_stmt = (
+                stmt.replace("CREATE INDEX IF NOT EXISTS ", "CREATE INDEX ASYNC IF NOT EXISTS ")
+                if not sqlite_mode
+                else stmt
+            )
+            exec_fn(exec_stmt)
+            if commit_fn is not None:
+                commit_fn()
+        if not sqlite_mode:
+            _ensure_pg_tracker_columns(exec_fn, commit_fn=commit_fn, rollback_fn=rollback_fn)
+
+    sqlite_target: Any = conn
     if hasattr(conn, "cursor") and callable(conn.cursor):
         cursor_obj = conn.cursor()
+        if isinstance(cursor_obj, sqlite3.Cursor) or (
+            "sqlite" in type(cursor_obj).__module__.lower()
+        ):
+            is_sqlite = True
+            sqlite_target = cursor_obj
         if hasattr(cursor_obj, "__enter__") and hasattr(cursor_obj, "__exit__"):
             with cursor_obj as cur:
-                for stmt in ALL_DDL_STATEMENTS:
-                    cur.execute(stmt)
-                if not is_sqlite:
-                    _ensure_pg_tracker_columns(cur.execute)
+                _run_ddl_statements(cur.execute, is_sqlite)
         else:
             try:
-                for stmt in ALL_DDL_STATEMENTS:
-                    cursor_obj.execute(stmt)
-                if not is_sqlite:
-                    _ensure_pg_tracker_columns(cursor_obj.execute)
+                _run_ddl_statements(cursor_obj.execute, is_sqlite)
             finally:
                 if hasattr(cursor_obj, "close") and callable(cursor_obj.close):
                     cursor_obj.close()
     elif hasattr(conn, "execute") and callable(conn.execute):
-        for stmt in ALL_DDL_STATEMENTS:
-            conn.execute(stmt)
-        if not is_sqlite:
-            _ensure_pg_tracker_columns(conn.execute)
+        _run_ddl_statements(conn.execute, is_sqlite)
     else:
         raise TypeError(f"Unsupported connection/cursor object: {type(conn)}")
 
     if is_sqlite:
-        _ensure_sqlite_tracker_columns(conn)
-
-    if hasattr(conn, "commit") and callable(conn.commit):
-        try:
-            conn.commit()
-        except Exception as err:
-            logger.debug("Non-critical commit exception during schema initialization: %s", err)
+        _ensure_sqlite_tracker_columns(sqlite_target)
+        if commit_fn is not None:
+            commit_fn()

@@ -174,7 +174,12 @@ def _execute_batch(conn: Any, sql: str, params_list: list[tuple[Any, ...]]) -> i
         try:
             conn.commit()
         except Exception:
-            pass
+            if hasattr(conn, "rollback") and callable(conn.rollback):
+                try:
+                    conn.rollback()
+                except Exception as rb_err:
+                    logger.debug("Non-critical rollback notice: %s", rb_err)
+            raise
 
     return len(params_list)
 
@@ -213,12 +218,10 @@ def migrate_sqlite_and_json_to_dsql(
         dict[str, int]: Migrated entity counts:
             {"leads": X, "activities": Y, "approach_logs": Z, "hot_lead_contacts": W}
     """
+    owns_target_conn = target_conn is None
     if target_conn is None:
         from src.api.dsql_client import get_connection
         target_conn = get_connection()
-
-    # Ensure all target tables and indexes exist
-    init_dsql_tables(target_conn)
 
     sqlite_file = _resolve_sqlite_path(sqlite_db_path)
     json_file = _resolve_json_path(json_path)
@@ -228,198 +231,215 @@ def migrate_sqlite_and_json_to_dsql(
     migrated_hot_leads = 0
     migrated_approach_logs = 0
 
-    # 1. Migrate leads, activities, and hot lead contacts from SQLite source
-    if sqlite_file.exists() and sqlite_file.is_file():
-        logger.info("Migrating from SQLite database: %s", sqlite_file)
-        src_conn = sqlite3.connect(str(sqlite_file))
-        src_conn.row_factory = sqlite3.Row
-        try:
-            cur = src_conn.cursor()
-            existing_tables = {
-                r[0]
-                for r in cur.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table';"
-                ).fetchall()
-            }
+    try:
+        # Ensure all target tables and indexes exist
+        init_dsql_tables(target_conn)
 
-            # 1a. Migrate lead_tracker_items
-            if "lead_tracker_items" in existing_tables:
-                cur.execute("SELECT * FROM lead_tracker_items;")
-                rows = cur.fetchall()
-                lead_params: list[tuple[Any, ...]] = []
+        # 1. Migrate leads, activities, and hot lead contacts from SQLite source
+        if sqlite_file.exists() and sqlite_file.is_file():
+            logger.info("Migrating from SQLite database: %s", sqlite_file)
+            src_conn = sqlite3.connect(str(sqlite_file))
+            src_conn.row_factory = sqlite3.Row
+            try:
+                cur = src_conn.cursor()
+                existing_tables = {
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table';"
+                    ).fetchall()
+                }
+
+                # 1a. Migrate lead_tracker_items
+                if "lead_tracker_items" in existing_tables:
+                    cur.execute("SELECT * FROM lead_tracker_items;")
+                    rows = cur.fetchall()
+                    lead_params: list[tuple[Any, ...]] = []
+                    now_iso = datetime.now(UTC).isoformat()
+                    today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+
+                    for r in rows:
+                        d = dict(r)
+                        lead_params.append((
+                            d.get("id"),
+                            d.get("company_name"),
+                            d.get("contact_person"),
+                            d.get("contact_phone"),
+                            d.get("contact_email"),
+                            d.get("branch") or "Mumbai",
+                            d.get("assigned_to") or "Tyra Theknath",
+                            d.get("assigned_to_email"),
+                            d.get("assigned_by") or "Tyra Theknath",
+                            d.get("assigned_date") or today_str,
+                            d.get("status") or "Contacted",
+                            d.get("transport_mode") or "Air Freight",
+                            d.get("routing_type") or "Freehand",
+                            d.get("feedback_notes"),
+                            d.get("next_followup_date"),
+                            d.get("next_action"),
+                            d.get("quote_date"),
+                            d.get("rate_validity_date"),
+                            d.get("rate_validity_days") if d.get("rate_validity_days") is not None else 14,
+                            d.get("target_shipment_date"),
+                            d.get("linked_entity_type") or "custom",
+                            d.get("linked_entity_id"),
+                            d.get("lead_source"),
+                            d.get("created_at") or now_iso,
+                            d.get("updated_at") or now_iso,
+                            d.get("created_by") or "Tyra Theknath",
+                            d.get("created_by_email"),
+                            bool(d.get("is_archived", 0)),
+                        ))
+
+                    migrated_leads = _execute_batch(target_conn, INSERT_LEAD_ITEM_SQL, lead_params)
+                    logger.info("Migrated %d lead_tracker_items records", migrated_leads)
+
+                # 1b. Migrate lead_tracker_activities
+                if "lead_tracker_activities" in existing_tables:
+                    cur.execute("SELECT * FROM lead_tracker_activities;")
+                    rows = cur.fetchall()
+                    now_iso = datetime.now(UTC).isoformat()
+                    act_params: list[tuple[Any, ...]] = []
+
+                    for r in rows:
+                        d = dict(r)
+                        act_params.append((
+                            d.get("id"),
+                            d.get("lead_id"),
+                            d.get("timestamp") or now_iso,
+                            d.get("author_name") or "Sales Coordinator",
+                            d.get("author_email") or "sales.coordinator@jfll.com",
+                            d.get("action") or "Other",
+                            d.get("old_status"),
+                            d.get("new_status"),
+                            d.get("notes"),
+                        ))
+
+                    migrated_activities = _execute_batch(target_conn, INSERT_ACTIVITY_SQL, act_params)
+                    logger.info("Migrated %d lead_tracker_activities records", migrated_activities)
+
+                # 1c. Migrate hot_lead_contacts
+                if "hot_lead_contacts" in existing_tables:
+                    cur.execute("SELECT * FROM hot_lead_contacts;")
+                    rows = cur.fetchall()
+                    now_iso = datetime.now(UTC).isoformat()
+                    hot_params: list[tuple[Any, ...]] = []
+
+                    for r in rows:
+                        d = dict(r)
+                        hot_params.append((
+                            d.get("sr_no"),
+                            d.get("customer_name"),
+                            d.get("gstin"),
+                            d.get("phone"),
+                            d.get("contact_person"),
+                            d.get("email"),
+                            d.get("notes"),
+                            d.get("updated_at") or now_iso,
+                            d.get("updated_by"),
+                        ))
+
+                    migrated_hot_leads = _execute_batch(
+                        target_conn, INSERT_HOT_LEAD_CONTACT_SQL, hot_params
+                    )
+                    logger.info("Migrated %d hot_lead_contacts records", migrated_hot_leads)
+
+            finally:
+                src_conn.close()
+        else:
+            logger.warning("Source SQLite file does not exist: %s. Skipping SQLite migration.", sqlite_file)
+
+        # 2. Migrate prospect approach logs from JSON source
+        if json_file.exists() and json_file.is_file():
+            logger.info("Migrating approach logs from JSON: %s", json_file)
+            raw_data: Any = None
+            try:
+                with open(json_file, "r", encoding="utf-8") as f:
+                    raw_data = json.load(f)
+            except (OSError, json.JSONDecodeError) as exc:
+                logger.error("Failed to parse approach logs JSON: %s", exc)
+
+            if raw_data is not None:
+                entities = raw_data.get("entities", {}) if isinstance(raw_data, dict) else {}
+                approach_params: list[tuple[Any, ...]] = []
                 now_iso = datetime.now(UTC).isoformat()
-                today_str = datetime.now(UTC).strftime("%Y-%m-%d")
 
-                for r in rows:
-                    d = dict(r)
-                    lead_params.append((
-                        d.get("id"),
-                        d.get("company_name"),
-                        d.get("contact_person"),
-                        d.get("contact_phone"),
-                        d.get("contact_email"),
-                        d.get("branch") or "Mumbai",
-                        d.get("assigned_to") or "Tyra Theknath",
-                        d.get("assigned_to_email"),
-                        d.get("assigned_by") or "Tyra Theknath",
-                        d.get("assigned_date") or today_str,
-                        d.get("status") or "Contacted",
-                        d.get("transport_mode") or "Air Export",
-                        d.get("routing_type") or "Free Hand",
-                        d.get("feedback_notes"),
-                        d.get("next_followup_date"),
-                        d.get("next_action"),
-                        d.get("quote_date"),
-                        d.get("rate_validity_date"),
-                        d.get("rate_validity_days") if d.get("rate_validity_days") is not None else 14,
-                        d.get("target_shipment_date"),
-                        d.get("linked_entity_type") or "custom",
-                        d.get("linked_entity_id"),
-                        d.get("lead_source"),
-                        d.get("created_at") or now_iso,
-                        d.get("updated_at") or now_iso,
-                        d.get("created_by") or "Tyra Theknath",
-                        d.get("created_by_email"),
-                        bool(d.get("is_archived", 0)),
-                    ))
-
-                migrated_leads = _execute_batch(target_conn, INSERT_LEAD_ITEM_SQL, lead_params)
-                logger.info("Migrated %d lead_tracker_items records", migrated_leads)
-
-            # 1b. Migrate lead_tracker_activities
-            if "lead_tracker_activities" in existing_tables:
-                cur.execute("SELECT * FROM lead_tracker_activities;")
-                rows = cur.fetchall()
-                now_iso = datetime.now(UTC).isoformat()
-                act_params: list[tuple[Any, ...]] = []
-
-                for r in rows:
-                    d = dict(r)
-                    act_params.append((
-                        d.get("id"),
-                        d.get("lead_id"),
-                        d.get("timestamp") or now_iso,
-                        d.get("author_name") or "Sales Coordinator",
-                        d.get("author_email") or "sales.coordinator@jfll.com",
-                        d.get("action") or "Other",
-                        d.get("old_status"),
-                        d.get("new_status"),
-                        d.get("notes"),
-                    ))
-
-                migrated_activities = _execute_batch(target_conn, INSERT_ACTIVITY_SQL, act_params)
-                logger.info("Migrated %d lead_tracker_activities records", migrated_activities)
-
-            # 1c. Migrate hot_lead_contacts
-            if "hot_lead_contacts" in existing_tables:
-                cur.execute("SELECT * FROM hot_lead_contacts;")
-                rows = cur.fetchall()
-                now_iso = datetime.now(UTC).isoformat()
-                hot_params: list[tuple[Any, ...]] = []
-
-                for r in rows:
-                    d = dict(r)
-                    hot_params.append((
-                        d.get("sr_no"),
-                        d.get("customer_name"),
-                        d.get("gstin"),
-                        d.get("phone"),
-                        d.get("contact_person"),
-                        d.get("email"),
-                        d.get("notes"),
-                        d.get("updated_at") or now_iso,
-                        d.get("updated_by"),
-                    ))
-
-                migrated_hot_leads = _execute_batch(
-                    target_conn, INSERT_HOT_LEAD_CONTACT_SQL, hot_params
-                )
-                logger.info("Migrated %d hot_lead_contacts records", migrated_hot_leads)
-
-        finally:
-            src_conn.close()
-    else:
-        logger.warning("Source SQLite file does not exist: %s. Skipping SQLite migration.", sqlite_file)
-
-    # 2. Migrate prospect approach logs from JSON source
-    if json_file.exists() and json_file.is_file():
-        logger.info("Migrating approach logs from JSON: %s", json_file)
-        try:
-            with open(json_file, "r", encoding="utf-8") as f:
-                raw_data = json.load(f)
-
-            entities = raw_data.get("entities", {}) if isinstance(raw_data, dict) else {}
-            approach_params: list[tuple[Any, ...]] = []
-            now_iso = datetime.now(UTC).isoformat()
-
-            for key, entity in entities.items():
-                if not isinstance(entity, dict):
-                    continue
-
-                entity_type = entity.get("entity_type") or (
-                    key.split(":", 1)[0] if ":" in key else "datamyne"
-                )
-                entity_id = entity.get("entity_id") or (
-                    key.split(":", 1)[1] if ":" in key else key
-                )
-                entity_company = entity.get("company_name")
-                logs = entity.get("logs", [])
-
-                for log in logs:
-                    if not isinstance(log, dict):
+                for key, entity in entities.items():
+                    if not isinstance(entity, dict):
                         continue
-                    log_id = log.get("id") or str(uuid.uuid4())
-                    action = log.get("action") or "Other"
-                    status = (
-                        log.get("status")
-                        or entity.get("current_status")
-                        or "Contacted"
+
+                    entity_type = entity.get("entity_type") or (
+                        key.split(":", 1)[0] if ":" in key else "datamyne"
                     )
-                    note = log.get("note")
-                    company_name = log.get("company_name") or entity_company
-                    logged_by = (
-                        log.get("logged_by")
-                        or log.get("salesperson_name")
-                        or "Sales Coordinator"
+                    entity_id = entity.get("entity_id") or (
+                        key.split(":", 1)[1] if ":" in key else key
                     )
-                    logged_by_email = (
-                        log.get("logged_by_email")
-                        or log.get("salesperson_email")
-                        or "sales.coordinator@jfll.com"
-                    )
-                    created_at = log.get("created_at") or now_iso
+                    entity_company = entity.get("company_name")
+                    logs = entity.get("logs", [])
 
-                    approach_params.append((
-                        log_id,
-                        entity_type,
-                        entity_id,
-                        company_name,
-                        action,
-                        status,
-                        note,
-                        logged_by,
-                        logged_by_email,
-                        created_at,
-                    ))
+                    for log in logs:
+                        if not isinstance(log, dict):
+                            continue
+                        log_id = log.get("id") or str(uuid.uuid4())
+                        action = log.get("action") or "Other"
+                        status = (
+                            log.get("status")
+                            or entity.get("current_status")
+                            or "Contacted"
+                        )
+                        note = log.get("note")
+                        company_name = log.get("company_name") or entity_company
+                        logged_by = (
+                            log.get("logged_by")
+                            or log.get("salesperson_name")
+                            or "Sales Coordinator"
+                        )
+                        logged_by_email = (
+                            log.get("logged_by_email")
+                            or log.get("salesperson_email")
+                            or "sales.coordinator@jfll.com"
+                        )
+                        created_at = log.get("created_at") or now_iso
 
-            migrated_approach_logs = _execute_batch(
-                target_conn, INSERT_APPROACH_LOG_SQL, approach_params
-            )
-            logger.info("Migrated %d prospect_approach_logs records", migrated_approach_logs)
+                        approach_params.append((
+                            log_id,
+                            entity_type,
+                            entity_id,
+                            company_name,
+                            action,
+                            status,
+                            note,
+                            logged_by,
+                            logged_by_email,
+                            created_at,
+                        ))
 
-        except Exception as exc:
-            logger.error("Failed to parse or migrate approach logs JSON: %s", exc)
-    else:
-        logger.warning("Source JSON file does not exist: %s. Skipping JSON migration.", json_file)
+                migrated_approach_logs = _execute_batch(
+                    target_conn, INSERT_APPROACH_LOG_SQL, approach_params
+                )
+                logger.info("Migrated %d prospect_approach_logs records", migrated_approach_logs)
+        else:
+            logger.warning("Source JSON file does not exist: %s. Skipping JSON migration.", json_file)
 
-    results = {
-        "leads": migrated_leads,
-        "activities": migrated_activities,
-        "approach_logs": migrated_approach_logs,
-        "hot_lead_contacts": migrated_hot_leads,
-    }
-    logger.info("DSQL migration completed successfully: %s", results)
-    return results
+        results = {
+            "leads": migrated_leads,
+            "activities": migrated_activities,
+            "approach_logs": migrated_approach_logs,
+            "hot_lead_contacts": migrated_hot_leads,
+        }
+        logger.info("DSQL migration completed successfully: %s", results)
+        return results
+    finally:
+        if owns_target_conn and target_conn is not None:
+            try:
+                from src.api.dsql_client import get_connection_manager
+
+                mgr = get_connection_manager()
+                if target_conn is getattr(mgr, "_conn", None):
+                    mgr.close()
+                elif hasattr(target_conn, "close") and callable(target_conn.close):
+                    target_conn.close()
+            except Exception as close_err:
+                logger.debug("Non-critical error closing migration target connection: %s", close_err)
 
 
 # Plan alias for backward compatibility

@@ -428,3 +428,188 @@ def test_migration_cli_subprocess(mock_source_environment):
     assert "'activities': 3" in res.stdout
     assert "'approach_logs': 3" in res.stdout
     assert "'hot_lead_contacts': 1" in res.stdout
+
+
+def test_init_dsql_tables_uses_async_index_and_commits_each_ddl_on_postgres():
+    """On Postgres/Aurora DSQL, init_dsql_tables must use CREATE INDEX ASYNC and commit after each DDL."""
+    from src.api.dsql_schema import ALL_DDL_STATEMENTS
+
+    events: list[tuple[str, str]] = []
+
+    class FakePgCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def execute(self, sql, params=()):
+            events.append(("exec", sql))
+
+        def close(self):
+            pass
+
+    class FakePgConnection:
+        def cursor(self):
+            return FakePgCursor()
+
+        def commit(self):
+            events.append(("commit", ""))
+
+        def rollback(self):
+            events.append(("rollback", ""))
+
+    pg_conn = FakePgConnection()
+    init_dsql_tables(pg_conn)
+
+    exec_events = [sql for kind, sql in events if kind == "exec"]
+    # Expect all 9 ALL_DDL_STATEMENTS + 2 _ensure_pg_tracker_columns ALTER TABLE statements
+    assert len(exec_events) == len(ALL_DDL_STATEMENTS) + 2
+
+    # Every CREATE INDEX statement on Postgres must use CREATE INDEX ASYNC IF NOT EXISTS
+    idx_stmts = [sql for sql in exec_events if "CREATE INDEX" in sql]
+    assert len(idx_stmts) == 5
+    assert all("CREATE INDEX ASYNC IF NOT EXISTS " in sql for sql in idx_stmts)
+
+    # Every single DDL execution must be immediately followed by a commit
+    assert len(events) == 2 * len(exec_events)
+    for i in range(0, len(events), 2):
+        assert events[i][0] == "exec"
+        assert events[i + 1] == ("commit", "")
+
+
+def test_migrate_defaults_transport_mode_routing_type_closes_owned_conn_and_propagates_commit_error(
+    tmp_path: Path, monkeypatch
+):
+    """Migration defaults to Air Freight / Freehand, closes owned target_conn in finally, and propagates commit errors."""
+    src_db = tmp_path / "defaults_source.db"
+    conn = sqlite3.connect(str(src_db))
+    conn.execute("""
+        CREATE TABLE lead_tracker_items (
+            id TEXT PRIMARY KEY,
+            company_name TEXT NOT NULL,
+            branch TEXT,
+            assigned_to TEXT,
+            assigned_date TEXT,
+            status TEXT,
+            transport_mode TEXT,
+            routing_type TEXT,
+            created_at TEXT,
+            updated_at TEXT
+        );
+    """)
+    conn.execute("""
+        INSERT INTO lead_tracker_items (
+            id, company_name, branch, assigned_to, assigned_date, status,
+            transport_mode, routing_type, created_at, updated_at
+        ) VALUES (
+            'lead_defaults', 'Defaults Co', NULL, NULL, '2026-12-01', 'Assigned',
+            '', NULL, '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'
+        );
+    """)
+    conn.commit()
+    conn.close()
+
+    missing_json = tmp_path / "no_approach.json"
+    target_db = tmp_path / "owned_target.db"
+    owned_conn = sqlite3.connect(str(target_db))
+    owned_conn.row_factory = sqlite3.Row
+
+    # 1. Owned target_conn (target_conn=None -> fetched via get_connection) must be closed in finally
+    close_calls = {"count": 0}
+    orig_close = owned_conn.close
+
+    class ClosingSpyConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self):
+            return self._inner.cursor()
+
+        def execute(self, *args, **kwargs):
+            return self._inner.execute(*args, **kwargs)
+
+        def executemany(self, *args, **kwargs):
+            return self._inner.executemany(*args, **kwargs)
+
+        def commit(self):
+            return self._inner.commit()
+
+        def rollback(self):
+            return self._inner.rollback()
+
+        def close(self):
+            close_calls["count"] += 1
+            return orig_close()
+
+        @property
+        def row_factory(self):
+            return self._inner.row_factory
+
+    spy_conn = ClosingSpyConn(owned_conn)
+    monkeypatch.setattr("src.api.dsql_client.get_connection", lambda: spy_conn)
+
+    counts = migrate_sqlite_and_json_to_dsql(
+        sqlite_db_path=src_db,
+        json_path=missing_json,
+        target_conn=None,
+    )
+    assert counts["leads"] == 1
+    assert close_calls["count"] == 1
+
+    # Verify normalized freight defaults in target DB
+    verify_conn = sqlite3.connect(str(target_db))
+    verify_conn.row_factory = sqlite3.Row
+    row = dict(verify_conn.execute("SELECT transport_mode, routing_type FROM lead_tracker_items WHERE id='lead_defaults'").fetchone())
+    verify_conn.close()
+    assert row["transport_mode"] == "Air Freight"
+    assert row["routing_type"] == "Freehand"
+
+    # 2. Commit failure during batch migration must propagate AND still close owned target_conn
+    target_db_2 = tmp_path / "owned_target_fail.db"
+    owned_conn_2 = sqlite3.connect(str(target_db_2))
+    close_calls_2 = {"count": 0}
+    commit_attempts = {"count": 0}
+
+    class FailingCommitConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self):
+            return self._inner.cursor()
+
+        def execute(self, *args, **kwargs):
+            return self._inner.execute(*args, **kwargs)
+
+        def executemany(self, *args, **kwargs):
+            return self._inner.executemany(*args, **kwargs)
+
+        def commit(self):
+            commit_attempts["count"] += 1
+            # Let DDL commits succeed; fail on data batch commit
+            if commit_attempts["count"] > 9:
+                raise RuntimeError("OCC commit rejected")
+            return self._inner.commit()
+
+        def rollback(self):
+            return self._inner.rollback()
+
+        def close(self):
+            close_calls_2["count"] += 1
+            return self._inner.close()
+
+        @property
+        def row_factory(self):
+            return self._inner.row_factory
+
+    failing_spy = FailingCommitConn(owned_conn_2)
+    monkeypatch.setattr("src.api.dsql_client.get_connection", lambda: failing_spy)
+
+    with pytest.raises(RuntimeError, match="OCC commit rejected"):
+        migrate_sqlite_and_json_to_dsql(
+            sqlite_db_path=src_db,
+            json_path=missing_json,
+            target_conn=None,
+        )
+    assert close_calls_2["count"] == 1
+
