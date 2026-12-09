@@ -717,3 +717,145 @@ def test_lead_tracker_multi_tab_same_device_fingerprint_works_across_all_routes(
     assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
 
 
+def test_lambda_sqlite_backup_failure_returns_503_and_vacuum_quotes_paths(tmp_path, monkeypatch):
+    """On Lambda SQLite fallback, backup_db_to_s3 returning False must surface HTTP 503, and VACUUM INTO escapes single quotes."""
+    import sys
+    from unittest.mock import MagicMock, patch
+
+    from src.api.lead_tracker_db import backup_db_to_s3, create_lead, init_db
+
+    # 1. VACUUM INTO safely handles single quotes in path
+    quoted_dir = tmp_path / "O'Brien Logistics"
+    quoted_dir.mkdir(parents=True)
+    quoted_db = quoted_dir / "lead's_tracker.db"
+    init_db(quoted_db)
+    create_lead({"company_name": "Quote Escape Co", "assigned_to": "Edward"}, db_path=quoted_db)
+
+    mock_s3 = MagicMock()
+    mock_boto3 = MagicMock()
+    mock_boto3.client.return_value = mock_s3
+    monkeypatch.setitem(sys.modules, "boto3", mock_boto3)
+
+    assert backup_db_to_s3(quoted_db) is True
+    mock_s3.upload_file.assert_called_once()
+
+    # 2. On Lambda SQLite fallback, S3 backup returning False must surface 503 on writes
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "leadforge-api-prod")
+    headers = _auth_header(email="deepak@jfll.com", name="Deepak Naidu", role="Tech Lead")
+
+    with patch("src.api.lead_tracker_routes.backup_db_to_s3", return_value=False):
+        res_create = client.post(
+            "/api/v1/lead-tracker",
+            json={"company_name": "S3 Fail Co", "assigned_to": "Edward"},
+            headers=headers,
+        )
+        assert res_create.status_code == 503
+
+
+def test_dsql_mutations_atomic_and_routes_avoid_double_update_and_batch_in(tmp_path, monkeypatch):
+    """Multi-step DSQL mutations execute in one transaction, routes avoid double update_lead, and get_all_leads chunks IN params."""
+    import sqlite3
+    from unittest.mock import patch
+
+    from src.api import dsql_client
+    from src.api.dsql_schema import init_dsql_tables
+    from src.api.lead_tracker_db import create_lead, get_all_leads, init_db
+
+    # 1. Routes avoid redundant double update_lead inside append_tracker_activity and update_tracked_lead
+    headers = _auth_header(email="deepak@jfll.com", name="Deepak Naidu", role="Tech Lead")
+    res_list = client.get("/api/v1/lead-tracker", headers=headers)
+    target_id = res_list.json()[0]["id"]
+
+    with patch("src.api.lead_tracker_routes.update_lead") as spy_update:
+        act_res = client.post(
+            f"/api/v1/lead-tracker/{target_id}/activity",
+            json={"action": "Call", "notes": "  Single update check  ", "status": "Quoted"},
+            headers=headers,
+        )
+        assert act_res.status_code == 200
+        assert act_res.json()["feedback_notes"] == "Single update check"
+        spy_update.assert_not_called()
+
+    # PATCH with reassignment + status change must NOT issue separate add_activity + update_lead writes on parent row
+    with patch("src.api.lead_tracker_routes.add_activity") as spy_add_act:
+        patch_res = client.patch(
+            f"/api/v1/lead-tracker/{target_id}",
+            json={"assigned_to": "Tasneem", "status": "Won", "feedback_notes": "Closed deal"},
+            headers=headers,
+        )
+        assert patch_res.status_code == 200
+        patch_body = patch_res.json()
+        assert patch_body["assigned_to"] == "Tasneem"
+        assert patch_body["status"] == "Won"
+        actions = [h["action"] for h in patch_body["history"]]
+        assert "Reassignment" in actions
+        assert "Status Change" in actions
+        spy_add_act.assert_not_called()
+
+    # 2. get_all_leads chunks activity IN clauses for >500 leads without exceeding SQLite bind limits
+    big_db = tmp_path / "big_tracker.db"
+    init_db(big_db)
+    conn_big = sqlite3.connect(str(big_db))
+    for i in range(600):
+        conn_big.execute(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, branch, assigned_to, assigned_date, status, transport_mode, routing_type,
+                created_at, updated_at, is_archived
+            ) VALUES (?, ?, 'Mumbai', 'Edward', '2026-12-01', 'Assigned', 'Air Freight', 'Freehand', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', 0)
+            """,
+            (f"trk_big_{i:04d}", f"Big Co {i}"),
+        )
+    conn_big.commit()
+    conn_big.close()
+
+    all_big = get_all_leads(db_path=big_db)
+    assert len(all_big) == 600
+
+    # 3. DSQL create_lead rolls back & retries whole transaction on OCC 40001 during activity insert (no orphan lead)
+    dsql_file = tmp_path / "tx_dsql.db"
+    dsql_conn = sqlite3.connect(str(dsql_file), check_same_thread=False)
+    dsql_conn.row_factory = sqlite3.Row
+    init_dsql_tables(dsql_conn)
+
+    monkeypatch.delenv("LEAD_TRACKER_PATH", raising=False)
+    monkeypatch.delenv("LEAD_TRACKER_DB_PATH", raising=False)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: dsql_conn)
+
+    tx_calls = {"count": 0}
+    orig_run_tx = dsql_client.run_dsql_transaction
+
+    class OccConflict(Exception):
+        sqlstate = "40001"
+
+    def occ_once_run_tx(fn, max_retries=3):
+        tx_calls["count"] += 1
+        injected = {"done": False}
+
+        def wrapped(tx):
+            orig_tx_exec = tx.execute
+
+            def flaky_exec(sql, params=None, fetch_all=True):
+                if not injected["done"] and "INSERT INTO lead_tracker_activities" in sql:
+                    injected["done"] = True
+                    raise OccConflict("could not serialize access")
+                return orig_tx_exec(sql, params=params, fetch_all=fetch_all)
+
+            tx.execute = flaky_exec
+            return fn(tx)
+
+        return orig_run_tx(wrapped, max_retries=max_retries)
+
+    with (
+        patch("src.api.dsql_client.run_dsql_transaction", side_effect=occ_once_run_tx),
+        patch("src.api.dsql_client.time.sleep"),
+    ):
+        created = create_lead({"company_name": "Atomic TX Co", "assigned_to": "Edward"}, db_path=None)
+
+    assert tx_calls["count"] == 1
+    assert created["company_name"] == "Atomic TX Co"
+    assert len(created["history"]) == 1
+    dsql_conn.close()
+
+

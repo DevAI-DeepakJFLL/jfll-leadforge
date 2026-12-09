@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -9,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query, status
 from pydantic import BaseModel
 
 from src.api.access_control import ROOT_ADMIN_EMAILS, Permission, has_permission
@@ -36,17 +37,44 @@ _CACHED_DATA: dict[str, Any] | None = None
 _CACHED_MTIME: float | None = None
 _CACHED_STORAGE_KEY: str | None = None
 _LAST_S3_SYNC: float = 0.0
+_S3_SYNC_STATE: str = "unknown"
 
 S3_APPROACH_LOGS_KEY = "data/approach_logs.json"
 
 
+def _is_s3_not_found(err: Exception) -> bool:
+    if isinstance(err, FileNotFoundError):
+        return True
+    resp = getattr(err, "response", None)
+    if not isinstance(resp, dict):
+        return False
+    code = str(resp.get("Error", {}).get("Code", ""))
+    http_status = resp.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "404", "NotFound") or http_status == 404
+
+
+def _is_s3_backup_enabled(force_s3: bool = False) -> bool:
+    return bool(
+        force_s3
+        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        or settings.env != "local"
+        or os.getenv("ENABLE_S3_APPROACH_BACKUP")
+    )
+
+
 def _restore_from_s3(storage_path: Path) -> bool:
-    """Restores approach_logs.json from S3 if available (e.g. AWS Lambda cold start)."""
+    """Restores approach_logs.json from S3 if available, distinguishing 404 from transient errors."""
+    global _LAST_S3_SYNC, _S3_SYNC_STATE
+    tmp_path = storage_path.with_suffix(".s3tmp")
     try:
         import boto3
+
         s3 = boto3.client("s3", region_name=settings.aws_region)
         storage_path.parent.mkdir(parents=True, exist_ok=True)
-        s3.download_file(settings.s3_bucket, S3_APPROACH_LOGS_KEY, str(storage_path))
+        s3.download_file(settings.s3_bucket, S3_APPROACH_LOGS_KEY, str(tmp_path))
+        if tmp_path.exists():
+            os.replace(tmp_path, storage_path)
+        _S3_SYNC_STATE = "restored"
         logger.info(
             "Approach Logs: Restored approach_logs.json from s3://%s/%s",
             settings.s3_bucket,
@@ -54,16 +82,47 @@ def _restore_from_s3(storage_path: Path) -> bool:
         )
         return True
     except Exception as err:
-        logger.debug("Approach Logs: S3 restore skipped or unavailable: %s", err)
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        if _is_s3_not_found(err):
+            _S3_SYNC_STATE = "not_found"
+            logger.info("Approach Logs: S3 key missing (%s); initial seed allowed", S3_APPROACH_LOGS_KEY)
+        else:
+            _S3_SYNC_STATE = "error"
+            _LAST_S3_SYNC = 0.0
+            logger.warning("Approach Logs: S3 restore failed (preserving remote state): %s", err)
         return False
 
 
 def _backup_to_s3(storage_path: Path) -> None:
     """Uploads approach_logs.json to S3 so approach records persist across Lambda cold starts."""
+    global _S3_SYNC_STATE
     try:
         import boto3
+
         s3 = boto3.client("s3", region_name=settings.aws_region)
+        if _S3_SYNC_STATE == "error":
+            try:
+                s3.head_object(Bucket=settings.s3_bucket, Key=S3_APPROACH_LOGS_KEY)
+                logger.warning(
+                    "Approach Logs: Remote S3 object exists while local sync is in error state; skipping overwrite."
+                )
+                return
+            except Exception as probe_err:
+                if _is_s3_not_found(probe_err):
+                    _S3_SYNC_STATE = "not_found"
+                else:
+                    logger.warning(
+                        "Approach Logs: S3 state unverified during backup; skipping overwrite: %s",
+                        probe_err,
+                    )
+                    return
+
         s3.upload_file(str(storage_path), settings.s3_bucket, S3_APPROACH_LOGS_KEY)
+        _S3_SYNC_STATE = "restored"
         logger.info(
             "Approach Logs: Persisted approach_logs.json to s3://%s/%s",
             settings.s3_bucket,
@@ -93,8 +152,10 @@ def _build_empty_store() -> dict[str, Any]:
 
 def load_approach_data() -> dict[str, Any]:
     """Loads approach logs state from memory cache or disk, restoring from S3 if missing or periodically on Lambda."""
-    global _CACHED_DATA, _CACHED_MTIME, _CACHED_STORAGE_KEY, _LAST_S3_SYNC
+    global _CACHED_DATA, _CACHED_MTIME, _CACHED_STORAGE_KEY, _LAST_S3_SYNC, _S3_SYNC_STATE
     storage_path = get_storage_path()
+    if _CACHED_STORAGE_KEY != str(storage_path):
+        _S3_SYNC_STATE = "unknown"
     is_lambda = bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
     now = time.time()
 
@@ -103,8 +164,11 @@ def load_approach_data() -> dict[str, Any]:
     if should_sync_s3:
         storage_path.parent.mkdir(parents=True, exist_ok=True)
         restored = _restore_from_s3(storage_path)
-        _LAST_S3_SYNC = now
+        if restored or _S3_SYNC_STATE == "not_found":
+            _LAST_S3_SYNC = now
         if not storage_path.exists():
+            if _S3_SYNC_STATE == "error" and _is_s3_backup_enabled():
+                return _build_empty_store()
             initial_data = _build_empty_store()
             save_approach_data(initial_data)
             return initial_data
@@ -176,12 +240,7 @@ def save_approach_data(
     except OSError:
         pass
 
-    should_backup = (
-        force_s3
-        or os.getenv("AWS_LAMBDA_FUNCTION_NAME")
-        or settings.env != "local"
-        or os.getenv("ENABLE_S3_APPROACH_BACKUP")
-    )
+    should_backup = _is_s3_backup_enabled(force_s3=force_s3)
     if should_backup:
         if background_tasks is not None:
             background_tasks.add_task(_backup_to_s3, storage_path)
@@ -193,20 +252,10 @@ def save_approach_data(
 def get_converted_active_entity_ids(entity_type: str = "jfll_customer") -> set[str]:
     """Returns set of entity IDs that have been converted to Active."""
     converted: set[str] = set()
-    with _FILE_LOCK:
-        data = load_approach_data()
-        entities = dict(data.get("entities", {}))
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
-    prefix = f"{entity_type.lower()}:"
-    for key, entity_record in entities.items():
-        if key.startswith(prefix) and entity_record.get("is_active_converted"):
-            raw_id = entity_record.get("entity_id") or key.split(":", 1)[1]
-            converted.add(raw_id)
-
-    try:
-        from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
-
-        if is_dsql_enabled():
+    if is_dsql_enabled():
+        try:
             rows = execute_dsql_query(
                 """
                 SELECT DISTINCT entity_id
@@ -219,8 +268,19 @@ def get_converted_active_entity_ids(entity_type: str = "jfll_customer") -> set[s
             for r in rows or []:
                 if r.get("entity_id"):
                     converted.add(str(r["entity_id"]))
-    except Exception as err:
-        logger.debug("Non-critical DSQL converted active lookup error: %s", err)
+        except Exception as err:
+            logger.warning("DSQL converted active lookup error: %s", err)
+        return converted
+
+    with _FILE_LOCK:
+        data = load_approach_data()
+        entities = dict(data.get("entities", {}))
+
+    prefix = f"{entity_type.lower()}:"
+    for key, entity_record in entities.items():
+        if key.startswith(prefix) and entity_record.get("is_active_converted"):
+            raw_id = entity_record.get("entity_id") or key.split(":", 1)[1]
+            converted.add(raw_id)
 
     return converted
 
@@ -274,60 +334,26 @@ def get_bulk_statuses(
     """
     _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
 
-    with _FILE_LOCK:
-        data = load_approach_data()
-        entities_snapshot = dict(data.get("entities", {}))
-
     statuses: dict[str, SalesStatus] = {}
     notes: dict[str, str] = {}
     company_statuses: dict[str, SalesStatus] = {}
     company_notes: dict[str, str] = {}
 
-    prefix = f"{entity_type.lower()}:"
-    for key, entity_record in entities_snapshot.items():
-        if key.startswith(prefix):
-            raw_id = entity_record.get("entity_id") or key.split(":", 1)[1]
-            raw_status = entity_record.get("current_status", SalesStatus.NOT_CONTACTED.value)
-            try:
-                st = SalesStatus(raw_status)
-            except ValueError:
-                st = SalesStatus.NOT_CONTACTED
-            statuses[raw_id] = st
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
-            logs = entity_record.get("logs", [])
-            latest_note = ""
-            for log in reversed(logs):
-                n = (log.get("note") or "").strip()
-                if n:
-                    latest_note = n
-                    break
-            if latest_note:
-                notes[raw_id] = latest_note
-
-            comp_name = (entity_record.get("company_name") or "").strip()
-            if not comp_name:
-                for log in reversed(logs):
-                    c = (log.get("company_name") or "").strip()
-                    if c:
-                        comp_name = c
-                        break
-            if comp_name:
-                norm_c = comp_name.lower()
-                company_statuses[norm_c] = st
-                if latest_note:
-                    company_notes[norm_c] = latest_note
-
-    # Augment with Aurora DSQL prospect_approach_logs when enabled
-    try:
-        from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
-
-        if is_dsql_enabled():
+    if is_dsql_enabled():
+        try:
             rows = execute_dsql_query(
                 """
                 SELECT entity_id, company_name, status, note, created_at
-                FROM prospect_approach_logs
-                WHERE entity_type = ?
-                ORDER BY created_at ASC
+                FROM (
+                    SELECT entity_id, company_name, status, note, created_at,
+                           ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY created_at DESC) AS rn
+                    FROM prospect_approach_logs
+                    WHERE entity_type = ?
+                ) ranked
+                WHERE rn = 1
+                ORDER BY created_at DESC
                 """,
                 (entity_type,),
                 fetch_all=True,
@@ -341,29 +367,67 @@ def get_bulk_statuses(
                     st = SalesStatus(r_status)
                 except ValueError:
                     st = SalesStatus.CONTACTED
-                if eid:
+                if eid and eid not in statuses:
                     statuses[eid] = st
                     if note_val:
                         notes[eid] = note_val
                 if cname:
                     norm_c = cname.lower()
+                    if norm_c not in company_statuses:
+                        company_statuses[norm_c] = st
+                        if note_val:
+                            company_notes[norm_c] = note_val
+        except Exception as err:
+            logger.warning("Failed to query DSQL prospect_approach_logs for bulk statuses: %s", err)
+    else:
+        with _FILE_LOCK:
+            data = load_approach_data()
+            entities_snapshot = dict(data.get("entities", {}))
+
+        prefix = f"{entity_type.lower()}:"
+        for key, entity_record in entities_snapshot.items():
+            if key.startswith(prefix):
+                raw_id = entity_record.get("entity_id") or key.split(":", 1)[1]
+                raw_status = entity_record.get("current_status", SalesStatus.NOT_CONTACTED.value)
+                try:
+                    st = SalesStatus(raw_status)
+                except ValueError:
+                    st = SalesStatus.NOT_CONTACTED
+                statuses[raw_id] = st
+
+                logs = entity_record.get("logs", [])
+                latest_note = ""
+                for log in reversed(logs):
+                    n = (log.get("note") or "").strip()
+                    if n:
+                        latest_note = n
+                        break
+                if latest_note:
+                    notes[raw_id] = latest_note
+
+                comp_name = (entity_record.get("company_name") or "").strip()
+                if not comp_name:
+                    for log in reversed(logs):
+                        c = (log.get("company_name") or "").strip()
+                        if c:
+                            comp_name = c
+                            break
+                if comp_name:
+                    norm_c = comp_name.lower()
                     company_statuses[norm_c] = st
-                    if note_val:
-                        company_notes[norm_c] = note_val
-    except Exception as err:
-        logger.debug("Failed to query DSQL prospect_approach_logs for bulk statuses: %s", err)
+                    if latest_note:
+                        company_notes[norm_c] = latest_note
 
     # Augment with any synced leads from lead_tracker_db
     try:
-        from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
-        from src.api.lead_tracker_db import get_db_connection, is_sqlite_mode
+        from src.api.lead_tracker_db import _use_dsql_authoritative, get_db_connection
 
-        if is_dsql_enabled() and not is_sqlite_mode():
+        if _use_dsql_authoritative():
             tracker_rows = execute_dsql_query(
                 """
                 SELECT linked_entity_id, company_name, status, feedback_notes
                 FROM lead_tracker_items
-                WHERE linked_entity_type = ? AND is_archived = 0
+                WHERE linked_entity_type = ? AND is_archived = FALSE
                 """,
                 (entity_type,),
                 fetch_all=True,
@@ -418,6 +482,222 @@ def get_bulk_statuses(
     )
 
 
+def _serialize_dt(val: Any) -> str:
+    if hasattr(val, "isoformat"):
+        return val.isoformat()
+    return str(val or datetime.now(UTC).isoformat())
+
+
+def _extract_conversion_start_date(note: str | None) -> str | None:
+    if not note:
+        return None
+    m = re.search(r"Effective start date:\s*(\d{4}-\d{2}-\d{2})", note)
+    return m.group(1) if m else None
+
+
+def _build_dsql_entity_history(
+    entity_type: ApproachEntityType,
+    entity_id: str,
+    rows: list[dict[str, Any]],
+) -> tuple[EntityApproachHistory, str | None]:
+    sorted_rows = sorted(rows, key=lambda r: _serialize_dt(r.get("created_at")))
+    prev_status = SalesStatus.NOT_CONTACTED
+    is_conv = False
+    converted_at: str | None = None
+    conversion_start_date: str | None = None
+    latest_company: str | None = None
+    dsql_logs: list[ApproachLogEntry] = []
+
+    for r in sorted_rows:
+        try:
+            st_enum = SalesStatus(r.get("status"))
+        except ValueError:
+            st_enum = SalesStatus.CONTACTED
+        try:
+            act_enum = SalesAction(r.get("action"))
+        except ValueError:
+            act_enum = SalesAction.CALLED_CUSTOMER
+        created_str = _serialize_dt(r.get("created_at"))
+        note_val = r.get("note")
+        comp_val = (r.get("company_name") or "").strip()
+        if comp_val:
+            latest_company = comp_val
+
+        dsql_logs.append(
+            ApproachLogEntry(
+                id=str(r["id"]),
+                action=act_enum,
+                previous_status=prev_status,
+                status=st_enum,
+                note=note_val,
+                salesperson_name=r.get("logged_by") or "Sales Coordinator",
+                salesperson_email=r.get("logged_by_email") or "sales@jfll.com",
+                created_at=created_str,
+            )
+        )
+        if st_enum == SalesStatus.CONVERTED_TO_ACTIVE:
+            is_conv = True
+            converted_at = created_str
+            conversion_start_date = _extract_conversion_start_date(note_val) or conversion_start_date
+        prev_status = st_enum
+
+    dsql_logs.reverse()
+    return (
+        EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=prev_status,
+            is_active_converted=is_conv,
+            converted_at=converted_at,
+            conversion_start_date=conversion_start_date,
+            logs=dsql_logs,
+        ),
+        latest_company,
+    )
+
+
+def _load_entity_history_from_dsql(
+    entity_type: ApproachEntityType,
+    entity_id: str,
+    company_name: str | None = None,
+) -> tuple[EntityApproachHistory, str | None] | None:
+    from src.api.dsql_client import execute_dsql_query
+
+    rows = execute_dsql_query(
+        """
+        SELECT id, entity_type, entity_id, company_name, action, status, note,
+               logged_by, logged_by_email, created_at
+        FROM prospect_approach_logs
+        WHERE entity_type = ? AND entity_id = ?
+        ORDER BY created_at ASC
+        """.strip(),
+        (entity_type, entity_id),
+        fetch_all=True,
+    )
+    if not rows and company_name and company_name.strip():
+        match_rows = execute_dsql_query(
+            """
+            SELECT entity_id
+            FROM prospect_approach_logs
+            WHERE entity_type = ? AND LOWER(TRIM(company_name)) = LOWER(TRIM(?))
+            ORDER BY created_at DESC
+            LIMIT 1
+            """.strip(),
+            (entity_type, company_name.strip()),
+            fetch_all=False,
+        )
+        if match_rows:
+            matched_id = match_rows[0]["entity_id"]
+            rows = execute_dsql_query(
+                """
+                SELECT id, entity_type, entity_id, company_name, action, status, note,
+                       logged_by, logged_by_email, created_at
+                FROM prospect_approach_logs
+                WHERE entity_type = ? AND entity_id = ?
+                ORDER BY created_at ASC
+                """.strip(),
+                (entity_type, matched_id),
+                fetch_all=True,
+            )
+    if not rows:
+        return None
+    return _build_dsql_entity_history(entity_type, entity_id, rows)
+
+
+def _load_tracker_fallback_history(
+    entity_type: ApproachEntityType,
+    entity_id: str,
+    company_name: str,
+) -> EntityApproachHistory | None:
+    from src.api.dsql_client import execute_dsql_query
+    from src.api.lead_tracker_db import _use_dsql_authoritative, get_db_connection
+
+    row: dict[str, Any] | None = None
+    act_rows: list[dict[str, Any]] = []
+    if _use_dsql_authoritative():
+        rows = execute_dsql_query(
+            """
+            SELECT id, status, feedback_notes, assigned_to, updated_at
+            FROM lead_tracker_items
+            WHERE (linked_entity_type = ? AND linked_entity_id = ?)
+               OR LOWER(TRIM(company_name)) = LOWER(TRIM(?))
+            LIMIT 1
+            """,
+            (entity_type, entity_id, company_name.strip()),
+            fetch_all=False,
+        )
+        if rows:
+            row = rows[0]
+            act_rows = execute_dsql_query(
+                """
+                SELECT id, author_name, author_email, action, notes, new_status, timestamp
+                FROM lead_tracker_activities
+                WHERE lead_id = ?
+                ORDER BY timestamp DESC
+                """,
+                (row["id"],),
+                fetch_all=True,
+            )
+    else:
+        conn = get_db_connection()
+        try:
+            cur = conn.execute(
+                """
+                SELECT id, status, feedback_notes, assigned_to, updated_at
+                FROM lead_tracker_items
+                WHERE (linked_entity_type = ? AND linked_entity_id = ?)
+                   OR LOWER(TRIM(company_name)) = LOWER(TRIM(?))
+                LIMIT 1
+                """,
+                (entity_type, entity_id, company_name.strip()),
+            )
+            fetched = cur.fetchone()
+            if fetched:
+                row = dict(fetched)
+                cur_act = conn.execute(
+                    """
+                    SELECT id, author_name, author_email, action, notes, new_status, timestamp
+                    FROM lead_tracker_activities
+                    WHERE lead_id = ?
+                    ORDER BY timestamp DESC
+                    """,
+                    (row["id"],),
+                )
+                act_rows = [dict(a) for a in cur_act.fetchall()]
+        finally:
+            conn.close()
+
+    if not row or not act_rows:
+        return None
+
+    fallback_logs: list[ApproachLogEntry] = []
+    for act in act_rows:
+        raw_act = act.get("action") or SalesAction.CALLED_CUSTOMER.value
+        try:
+            act_enum = SalesAction(raw_act)
+        except ValueError:
+            act_enum = SalesAction.OTHER
+        fallback_logs.append(
+            ApproachLogEntry(
+                id=str(act["id"]),
+                action=act_enum,
+                previous_status=SalesStatus.NOT_CONTACTED,
+                status=SalesStatus.CONTACTED,
+                note=act.get("notes"),
+                salesperson_name=act.get("author_name") or row.get("assigned_to") or "Sales Coordinator",
+                salesperson_email=act.get("author_email") or "sales@jfll.com",
+                created_at=_serialize_dt(act.get("timestamp")),
+            )
+        )
+    return EntityApproachHistory(
+        entity_type=entity_type,
+        entity_id=entity_id,
+        current_status=SalesStatus.CONTACTED,
+        is_active_converted=False,
+        logs=fallback_logs,
+    )
+
+
 @approach_router.get(
     "/{entity_type}/{entity_id}",
     response_model=EntityApproachHistory,
@@ -435,6 +715,36 @@ def get_entity_approach_history(
     Defaults to 'Not Contacted' if no outreach has been logged yet.
     """
     _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+
+    from src.api.dsql_client import is_dsql_enabled
+
+    if is_dsql_enabled():
+        try:
+            dsql_res = _load_entity_history_from_dsql(entity_type, entity_id, company_name=company_name)
+            if dsql_res is not None:
+                return dsql_res[0]
+        except Exception as err:
+            logger.warning("Failed to query DSQL prospect_approach_logs history: %s", err)
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to load approach history from Aurora DSQL.",
+            ) from err
+
+        if company_name and company_name.strip():
+            try:
+                fallback = _load_tracker_fallback_history(entity_type, entity_id, company_name)
+                if fallback is not None:
+                    return fallback
+            except Exception as err:
+                logger.debug("Failed to query fallback approach history: %s", err)
+
+        return EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=SalesStatus.NOT_CONTACTED,
+            is_active_converted=False,
+            logs=[],
+        )
 
     record = None
     with _FILE_LOCK:
@@ -460,118 +770,11 @@ def get_entity_approach_history(
                         break
 
     if not record:
-        # Check Aurora DSQL prospect_approach_logs fallback if enabled
-        try:
-            from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
-            if is_dsql_enabled():
-                rows = execute_dsql_query(
-                    """
-                    SELECT id, entity_type, entity_id, company_name, action, status, note,
-                           logged_by, logged_by_email, created_at
-                    FROM prospect_approach_logs
-                    WHERE entity_type = ? AND entity_id = ?
-                    ORDER BY created_at DESC;
-                    """.strip(),
-                    (entity_type, entity_id),
-                    fetch_all=True,
-                )
-
-                if rows:
-                    dsql_logs = []
-                    for r in rows:
-                        st_val = r["status"]
-                        try:
-                            st_enum = SalesStatus(st_val)
-                        except ValueError:
-                            st_enum = SalesStatus.CONTACTED
-                        act_val = r["action"]
-                        try:
-                            act_enum = SalesAction(act_val)
-                        except ValueError:
-                            act_enum = SalesAction.CALLED_CUSTOMER
-                        dsql_logs.append(
-                            ApproachLogEntry(
-                                id=r["id"],
-                                action=act_enum,
-                                previous_status=SalesStatus.NOT_CONTACTED,
-                                status=st_enum,
-                                note=r.get("note"),
-                                company_name=r.get("company_name"),
-                                salesperson_name=r.get("logged_by") or "Sales Coordinator",
-                                salesperson_email=r.get("logged_by_email") or "sales@jfll.com",
-                                created_at=str(r.get("created_at") or datetime.now(UTC).isoformat()),
-                            )
-                        )
-                    latest_status = dsql_logs[0].status
-                    is_conv = any(l.status == SalesStatus.CONVERTED_TO_ACTIVE for l in dsql_logs)
-                    return EntityApproachHistory(
-                        entity_type=entity_type,
-                        entity_id=entity_id,
-                        current_status=latest_status,
-                        is_active_converted=is_conv,
-                        logs=dsql_logs,
-                    )
-        except Exception as err:
-            logger.debug("Failed to query DSQL prospect_approach_logs fallback: %s", err)
-
-        # Check SQLite lead_tracker_items fallback
         if company_name and company_name.strip():
             try:
-                from src.api.lead_tracker_db import get_db_connection
-                conn = get_db_connection()
-                try:
-                    cur = conn.execute(
-                        """
-                        SELECT id, status, feedback_notes, assigned_to, updated_at
-                        FROM lead_tracker_items
-                        WHERE (linked_entity_type = ? AND linked_entity_id = ?)
-                           OR LOWER(TRIM(company_name)) = LOWER(TRIM(?))
-                        LIMIT 1
-                        """,
-                        (entity_type, entity_id, company_name.strip()),
-                    )
-                    row = cur.fetchone()
-                    if row:
-                        cur_act = conn.execute(
-                            """
-                            SELECT id, author_name, author_email, action, notes, new_status, timestamp
-                            FROM lead_tracker_activities
-                            WHERE lead_id = ?
-                            ORDER BY timestamp DESC
-                            """,
-                            (row["id"],),
-                        )
-                        act_rows = cur_act.fetchall()
-                        fallback_logs = []
-                        for act in act_rows:
-                            raw_act = act["action"] or SalesAction.CALLED_CUSTOMER.value
-                            try:
-                                act_enum = SalesAction(raw_act)
-                            except ValueError:
-                                act_enum = SalesAction.OTHER
-                            fallback_logs.append(
-                                ApproachLogEntry(
-                                    id=act["id"],
-                                    action=act_enum,
-                                    previous_status=SalesStatus.NOT_CONTACTED,
-                                    status=SalesStatus.CONTACTED,
-                                    note=act["notes"],
-                                    company_name=company_name.strip(),
-                                    salesperson_name=act["author_name"] or row["assigned_to"] or "Sales Coordinator",
-                                    salesperson_email=act["author_email"] or "sales@jfll.com",
-                                    created_at=act["timestamp"] or datetime.now(UTC).isoformat(),
-                                )
-                            )
-                        if fallback_logs:
-                            return EntityApproachHistory(
-                                entity_type=entity_type,
-                                entity_id=entity_id,
-                                current_status=SalesStatus.CONTACTED,
-                                is_active_converted=False,
-                                logs=fallback_logs,
-                            )
-                finally:
-                    conn.close()
+                fallback = _load_tracker_fallback_history(entity_type, entity_id, company_name)
+                if fallback is not None:
+                    return fallback
             except Exception as err:
                 logger.debug(f"Failed to query fallback approach history: {err}")
 
@@ -759,10 +962,12 @@ def _write_approach_log_to_dsql(
     user_name: str,
     user_email: str,
     created_at: str | None = None,
+    *,
+    strict: bool = False,
 ) -> bool:
     """Writes a prospect approach log record to Aurora DSQL when enabled.
 
-    Returns True if successfully written to DSQL, False if DSQL is not enabled or on error.
+    Returns True if successfully written to DSQL, False if DSQL is not enabled or on non-strict error.
     """
     try:
         from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
@@ -805,6 +1010,8 @@ def _write_approach_log_to_dsql(
         return True
     except Exception as err:
         logger.warning("Approach Logs: Failed to write prospect approach log to DSQL: %s", err)
+        if strict:
+            raise
         return False
 
 
@@ -845,6 +1052,24 @@ def post_direct_approach_log(
     )
 
 
+def _validate_approach_transition(current_status: SalesStatus, payload: ApproachLogCreate) -> None:
+    target_status = payload.status
+    current_rank = FUNNEL_RANKS.get(current_status, 0)
+    target_rank = FUNNEL_RANKS.get(target_status, 0)
+
+    if target_rank < current_rank and not payload.note:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Moving status backward from '{current_status.value}' to '{target_status.value}' requires an explanatory note.",
+        )
+
+    if target_status in MANDATORY_NOTE_STATUSES and not payload.note:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Setting status to '{target_status.value}' requires an explanatory note.",
+        )
+
+
 @approach_router.post(
     "/{entity_type}/{entity_id}",
     response_model=EntityApproachHistory,
@@ -872,6 +1097,97 @@ def log_approach_activity(
             detail="Cannot select 'Converted to Active' directly. Use the dedicated Convert to Active button.",
         )
 
+    from src.api.dsql_client import is_dsql_enabled
+
+    target_status = payload.status
+    now_iso = datetime.now(UTC).isoformat()
+    log_id = str(uuid.uuid4())
+
+    if is_dsql_enabled():
+        try:
+            dsql_res = _load_entity_history_from_dsql(entity_type, entity_id, company_name=payload.company_name)
+        except Exception as err:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to load current approach status from Aurora DSQL.",
+            ) from err
+
+        existing_hist = dsql_res[0] if dsql_res else None
+        latest_company = dsql_res[1] if dsql_res else None
+        current_status = existing_hist.current_status if existing_hist else SalesStatus.NOT_CONTACTED
+        _validate_approach_transition(current_status, payload)
+
+        effective_company = payload.company_name or latest_company
+        try:
+            written = _write_approach_log_to_dsql(
+                log_id=log_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                company_name=effective_company,
+                action=payload.action.value,
+                status=target_status.value,
+                note=payload.note,
+                user_name=user_name,
+                user_email=user_email,
+                created_at=now_iso,
+                strict=True,
+            )
+            if not written:
+                raise RuntimeError("DSQL approach log write returned False")
+        except Exception as err:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to persist approach log to Aurora DSQL. Please retry.",
+            ) from err
+
+        _sync_to_lead_tracker(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            company_name=effective_company,
+            action=payload.action.value,
+            status=target_status,
+            note=payload.note,
+            user_name=user_name,
+            user_email=user_email,
+        )
+
+        logger.info(
+            "Sales Approach Logged: %s %s -> %s by %s",
+            entity_type,
+            entity_id,
+            target_status.value,
+            user_email,
+            extra={
+                "event": "SALES_APPROACH_LOGGED",
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "action": payload.action.value,
+                "status": target_status.value,
+                "user_email": user_email,
+            },
+        )
+
+        new_log_entry = ApproachLogEntry(
+            id=log_id,
+            action=payload.action,
+            previous_status=current_status,
+            status=target_status,
+            note=payload.note,
+            salesperson_name=user_name,
+            salesperson_email=user_email,
+            created_at=now_iso,
+        )
+        prior_logs = list(existing_hist.logs) if existing_hist else []
+        return EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=target_status,
+            is_active_converted=existing_hist.is_active_converted if existing_hist else False,
+            converted_at=existing_hist.converted_at if existing_hist else None,
+            conversion_start_date=existing_hist.conversion_start_date if existing_hist else None,
+            logs=[new_log_entry, *prior_logs],
+        )
+
     with _FILE_LOCK:
         data = load_approach_data()
         entity = _get_or_create_entity(data, entity_type, entity_id)
@@ -882,29 +1198,10 @@ def log_approach_activity(
         except ValueError:
             current_status = SalesStatus.NOT_CONTACTED
 
-        target_status = payload.status
-
-        # Evaluate funnel ranks
-        current_rank = FUNNEL_RANKS.get(current_status, 0)
-        target_rank = FUNNEL_RANKS.get(target_status, 0)
-
-        # Rule: Moving backward requires a note
-        is_backward = target_rank < current_rank
-        if is_backward and not payload.note:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Moving status backward from '{current_status.value}' to '{target_status.value}' requires an explanatory note.",
-            )
-
-        # Rule: Note required for On Hold, No Response, Not Interested
-        if target_status in MANDATORY_NOTE_STATUSES and not payload.note:
-            raise HTTPException(
-                status_code=422,
-                detail=f"Setting status to '{target_status.value}' requires an explanatory note.",
-            )
+        _validate_approach_transition(current_status, payload)
 
         new_entry = {
-            "id": str(uuid.uuid4()),
+            "id": log_id,
             "action": payload.action.value,
             "previous_status": current_status.value,
             "status": target_status.value,
@@ -912,7 +1209,7 @@ def log_approach_activity(
             "company_name": payload.company_name,
             "salesperson_name": user_name,
             "salesperson_email": user_email,
-            "created_at": datetime.now(UTC).isoformat(),
+            "created_at": now_iso,
         }
 
         entity["current_status"] = target_status.value
@@ -923,20 +1220,6 @@ def log_approach_activity(
         entity["logs"].append(new_entry)
 
         save_approach_data(data, background_tasks=background_tasks)
-
-    # Persist to Aurora DSQL when enabled
-    _write_approach_log_to_dsql(
-        log_id=new_entry["id"],
-        entity_type=entity_type,
-        entity_id=entity_id,
-        company_name=payload.company_name,
-        action=payload.action.value,
-        status=target_status.value,
-        note=payload.note,
-        user_name=user_name,
-        user_email=user_email,
-        created_at=new_entry["created_at"],
-    )
 
     # Sync touchpoint to Lead Status Tracker SQLite database
     _sync_to_lead_tracker(
@@ -1010,23 +1293,106 @@ def convert_client_to_active(
     user_email = user.get("sub", "sales.coordinator@jfll.com").strip().lower()
     user_name = user.get("name") or user_email.split("@")[0].replace(".", " ").title()
 
+    conversion_time = datetime.now(UTC).isoformat()
+    log_id = str(uuid.uuid4())
+    activation_note = f"Converted to Active. Effective start date: {payload.start_date}."
+    if payload.note:
+        activation_note += f" Handover Notes: {payload.note}"
+
+    from src.api.dsql_client import is_dsql_enabled
+
+    if is_dsql_enabled():
+        try:
+            dsql_res = _load_entity_history_from_dsql(entity_type, entity_id)
+        except Exception as err:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to load current approach status from Aurora DSQL.",
+            ) from err
+
+        existing_hist = dsql_res[0] if dsql_res else None
+        latest_company = dsql_res[1] if dsql_res else None
+        previous_status = existing_hist.current_status if existing_hist else SalesStatus.NOT_CONTACTED
+
+        try:
+            written = _write_approach_log_to_dsql(
+                log_id=log_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                company_name=latest_company,
+                action=SalesAction.OTHER.value,
+                status=SalesStatus.CONVERTED_TO_ACTIVE.value,
+                note=activation_note,
+                user_name=user_name,
+                user_email=user_email,
+                created_at=conversion_time,
+                strict=True,
+            )
+            if not written:
+                raise RuntimeError("DSQL approach conversion write returned False")
+        except Exception as err:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to persist active conversion to Aurora DSQL. Please retry.",
+            ) from err
+
+        _sync_to_lead_tracker(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            company_name=latest_company,
+            action=SalesAction.OTHER.value,
+            status=SalesStatus.CONVERTED_TO_ACTIVE,
+            note=activation_note,
+            user_name=user_name,
+            user_email=user_email,
+        )
+
+        logger.info(
+            "Client Converted to Active: %s %s by %s (Start Date: %s)",
+            entity_type,
+            entity_id,
+            user_email,
+            payload.start_date,
+            extra={
+                "event": "CLIENT_CONVERTED_ACTIVE",
+                "entity_type": entity_type,
+                "entity_id": entity_id,
+                "user_email": user_email,
+                "start_date": payload.start_date,
+            },
+        )
+
+        new_entry = ApproachLogEntry(
+            id=log_id,
+            action=SalesAction.OTHER,
+            previous_status=previous_status,
+            status=SalesStatus.CONVERTED_TO_ACTIVE,
+            note=activation_note,
+            salesperson_name=user_name,
+            salesperson_email=user_email,
+            created_at=conversion_time,
+        )
+        prior_logs = list(existing_hist.logs) if existing_hist else []
+        return EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=SalesStatus.CONVERTED_TO_ACTIVE,
+            is_active_converted=True,
+            converted_at=conversion_time,
+            conversion_start_date=payload.start_date,
+            logs=[new_entry, *prior_logs],
+        )
+
     with _FILE_LOCK:
         data = load_approach_data()
         entity = _get_or_create_entity(data, entity_type, entity_id)
 
-        previous_status = entity.get("current_status", SalesStatus.NOT_CONTACTED.value)
-        conversion_time = datetime.now(UTC).isoformat()
+        previous_status_str = entity.get("current_status", SalesStatus.NOT_CONTACTED.value)
 
-        activation_note = (
-            f"Converted to Active. Effective start date: {payload.start_date}."
-        )
-        if payload.note:
-            activation_note += f" Handover Notes: {payload.note}"
-
-        new_entry = {
-            "id": str(uuid.uuid4()),
+        new_entry_dict = {
+            "id": log_id,
             "action": SalesAction.OTHER.value,
-            "previous_status": previous_status,
+            "previous_status": previous_status_str,
             "status": SalesStatus.CONVERTED_TO_ACTIVE.value,
             "note": activation_note,
             "salesperson_name": user_name,
@@ -1040,23 +1406,9 @@ def convert_client_to_active(
         entity["conversion_start_date"] = payload.start_date
         if "logs" not in entity:
             entity["logs"] = []
-        entity["logs"].append(new_entry)
+        entity["logs"].append(new_entry_dict)
 
         save_approach_data(data, background_tasks=background_tasks)
-
-    # Persist conversion milestone to Aurora DSQL when enabled
-    _write_approach_log_to_dsql(
-        log_id=new_entry["id"],
-        entity_type=entity_type,
-        entity_id=entity_id,
-        company_name=entity.get("company_name"),
-        action=SalesAction.OTHER.value,
-        status=SalesStatus.CONVERTED_TO_ACTIVE.value,
-        note=activation_note,
-        user_name=user_name,
-        user_email=user_email,
-        created_at=conversion_time,
-    )
 
     # Sync touchpoint to Lead Status Tracker SQLite database
     _sync_to_lead_tracker(
@@ -1097,8 +1449,4 @@ def convert_client_to_active(
         conversion_start_date=payload.start_date,
         logs=[ApproachLogEntry(**item) for item in logs_sorted],
     )
-
-
-# Alias endpoints for backward compatibility / alternate naming
-update_entity_approach_status = log_approach_activity
 

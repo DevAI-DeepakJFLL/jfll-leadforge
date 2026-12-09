@@ -5,8 +5,7 @@ Prevents repeated full-table or S3 range scans for frequent company queries.
 import logging
 import threading
 import time
-from collections import OrderedDict
-from functools import lru_cache
+from collections import OrderedDict, namedtuple
 from typing import Any
 
 from src.api.database import get_db_connection
@@ -14,16 +13,75 @@ from src.api.helpers import build_company_search_sql
 
 logger = logging.getLogger(__name__)
 
+_CacheInfo = namedtuple("CacheInfo", ["hits", "misses", "maxsize", "currsize"])
+_COMPANY_LOOKUP_MAXSIZE = 1024
+_COMPANY_LOOKUP_TTL_SECONDS = 600
+_COMPANY_LOOKUP_CACHE: OrderedDict[tuple[str, str, bool], tuple[float, tuple[str, ...]]] = OrderedDict()
+_COMPANY_LOOKUP_LOCK = threading.Lock()
+_COMPANY_LOOKUP_HITS = 0
+_COMPANY_LOOKUP_MISSES = 0
 
-@lru_cache(maxsize=1024)
+
+def _store_company_lookup(key: tuple[str, str, bool], result: tuple[str, ...]) -> None:
+    now = time.time()
+    with _COMPANY_LOOKUP_LOCK:
+        if key in _COMPANY_LOOKUP_CACHE:
+            del _COMPANY_LOOKUP_CACHE[key]
+        elif len(_COMPANY_LOOKUP_CACHE) >= _COMPANY_LOOKUP_MAXSIZE:
+            _COMPANY_LOOKUP_CACHE.popitem(last=False)
+        _COMPANY_LOOKUP_CACHE[key] = (now, result)
+
+
+def _company_lookup_cache_info() -> _CacheInfo:
+    now = time.time()
+    with _COMPANY_LOOKUP_LOCK:
+        expired = [
+            k
+            for k, (ts, _) in _COMPANY_LOOKUP_CACHE.items()
+            if now - ts > _COMPANY_LOOKUP_TTL_SECONDS
+        ]
+        for k in expired:
+            del _COMPANY_LOOKUP_CACHE[k]
+        return _CacheInfo(
+            hits=_COMPANY_LOOKUP_HITS,
+            misses=_COMPANY_LOOKUP_MISSES,
+            maxsize=_COMPANY_LOOKUP_MAXSIZE,
+            currsize=len(_COMPANY_LOOKUP_CACHE),
+        )
+
+
+def _close_quietly(resource: Any) -> None:
+    if resource is not None and hasattr(resource, "close"):
+        try:
+            resource.close()
+        except Exception as close_err:
+            logger.debug("Non-critical DuckDB resource close notice: %s", close_err)
+
+
 def _cached_lookup(company_term: str, apollo_source: str, prioritize: bool = False) -> tuple[str, ...]:
-    """Execute parameterized query to resolve corporate search term to organization IDs."""
+    """Execute parameterized query to resolve corporate search term to organization IDs with 600s TTL."""
+    global _COMPANY_LOOKUP_HITS, _COMPANY_LOOKUP_MISSES
+    key = (company_term, apollo_source, bool(prioritize))
+    now = time.time()
+
+    with _COMPANY_LOOKUP_LOCK:
+        cached = _COMPANY_LOOKUP_CACHE.get(key)
+        if cached is not None:
+            ts, value = cached
+            if now - ts <= _COMPANY_LOOKUP_TTL_SECONDS:
+                _COMPANY_LOOKUP_CACHE.move_to_end(key)
+                _COMPANY_LOOKUP_HITS += 1
+                return value
+            del _COMPANY_LOOKUP_CACHE[key]
+        _COMPANY_LOOKUP_MISSES += 1
+
     con = get_db_connection()
+    cur = None
     try:
         comp_sql, comp_params = build_company_search_sql(company_term, col_prefix="a")
         if prioritize:
             try:
-                org_rows = con.execute(
+                cur = con.execute(
                     f"""
                     SELECT organization_id FROM '{apollo_source}' a
                     WHERE {comp_sql}
@@ -31,18 +89,30 @@ def _cached_lookup(company_term: str, apollo_source: str, prioritize: bool = Fal
                     LIMIT 100
                     """,
                     comp_params,
-                ).fetchall()
-                return tuple(r[0] for r in org_rows if r[0])
+                )
+                org_rows = cur.fetchall()
+                result = tuple(r[0] for r in org_rows if r[0])
+                _store_company_lookup(key, result)
+                return result
             except Exception as err:
                 logger.debug("Prioritized company lookup fallback: %s", err)
-        org_rows = con.execute(
+            finally:
+                if cur is not con:
+                    _close_quietly(cur)
+                cur = None
+
+        cur = con.execute(
             f"SELECT organization_id FROM '{apollo_source}' a WHERE {comp_sql} LIMIT 100",
             comp_params,
-        ).fetchall()
-        return tuple(r[0] for r in org_rows if r[0])
+        )
+        org_rows = cur.fetchall()
+        result = tuple(r[0] for r in org_rows if r[0])
+        _store_company_lookup(key, result)
+        return result
     finally:
-        if hasattr(con, "close"):
-            con.close()
+        if cur is not con:
+            _close_quietly(cur)
+        _close_quietly(con)
 
 
 def resolve_company_ids_cached(
@@ -51,7 +121,7 @@ def resolve_company_ids_cached(
     prioritize: bool = False,
 ) -> list[str]:
     """
-    Resolves corporate search term to matched organization IDs using in-memory LRU cache.
+    Resolves corporate search term to matched organization IDs using in-memory TTL/LRU cache.
     Normalizes input by stripping whitespace and converting to lowercase.
     """
     clean_term = (company_name or "").strip().lower()
@@ -64,8 +134,16 @@ def resolve_company_ids_cached(
 
 
 def clear_company_cache() -> None:
-    """Clears the LRU company search cache (useful for test resets)."""
-    _cached_lookup.cache_clear()
+    """Clears the TTL company search cache (useful for test resets)."""
+    global _COMPANY_LOOKUP_HITS, _COMPANY_LOOKUP_MISSES
+    with _COMPANY_LOOKUP_LOCK:
+        _COMPANY_LOOKUP_CACHE.clear()
+        _COMPANY_LOOKUP_HITS = 0
+        _COMPANY_LOOKUP_MISSES = 0
+
+
+_cached_lookup.cache_info = _company_lookup_cache_info  # type: ignore[attr-defined]
+_cached_lookup.cache_clear = clear_company_cache  # type: ignore[attr-defined]
 
 
 # In-memory query result cache with 10-minute TTL for complex analytical contact queries

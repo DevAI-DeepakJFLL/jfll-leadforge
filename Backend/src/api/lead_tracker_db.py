@@ -260,9 +260,41 @@ def init_db(db_path: Path | str | None = None) -> None:
             conn.close()
 
 
-def _row_to_lead_dict(row: sqlite3.Row, activities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Serializes a sqlite3.Row to a full LeadTrackerItem dict."""
-    return _normalize_lead_dict(row, activities)
+_ACTIVITY_IN_BATCH_SIZE = 500
+
+
+def _fetch_activities_by_lead_ids(
+    lead_ids: list[str],
+    *,
+    use_dsql: bool,
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Fetches activities for lead_ids in bounded IN-clause batches."""
+    activities_by_lead: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
+    if not lead_ids:
+        return activities_by_lead
+
+    if use_dsql:
+        from src.api.dsql_client import execute_dsql_query
+
+    for start in range(0, len(lead_ids), _ACTIVITY_IN_BATCH_SIZE):
+        batch = lead_ids[start : start + _ACTIVITY_IN_BATCH_SIZE]
+        placeholders = ",".join("?" for _ in batch)
+        act_sql = f"""
+            SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+            FROM lead_tracker_activities
+            WHERE lead_id IN ({placeholders})
+            ORDER BY timestamp ASC
+        """
+        if use_dsql:
+            act_rows = execute_dsql_query(act_sql, tuple(batch), fetch_all=True)
+        else:
+            assert conn is not None
+            act_rows = conn.execute(act_sql, batch).fetchall()
+        for act in act_rows:
+            act_dict = _normalize_activity_dict(act)
+            activities_by_lead.setdefault(act_dict["lead_id"], []).append(act_dict)
+    return activities_by_lead
 
 
 def get_activities_for_lead(
@@ -302,78 +334,47 @@ def get_all_leads(
     sort_by: str = "next_followup_date",
     order: str = "asc",
     db_path: Path | str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     """Retrieves all tracked leads with optional filters, querying Aurora DSQL first in runtime."""
-    if _use_dsql_authoritative(db_path):
+    use_dsql = _use_dsql_authoritative(db_path)
+    sql, params = _build_lead_filter_query(
+        branch=branch,
+        assigned_to=assigned_to,
+        status_filter=status_filter,
+        search=search,
+        is_archived=is_archived,
+        overdue_only=overdue_only,
+        sort_by=sort_by,
+        order=order,
+        use_postgres=use_dsql,
+    )
+    if limit is not None:
+        sql = f"{sql} LIMIT ? OFFSET ?"
+        params.extend([max(0, int(limit)), max(0, int(offset))])
+
+    if use_dsql:
         from src.api.dsql_client import execute_dsql_query
 
-        sql, params = _build_lead_filter_query(
-            branch=branch,
-            assigned_to=assigned_to,
-            status_filter=status_filter,
-            search=search,
-            is_archived=is_archived,
-            overdue_only=overdue_only,
-            sort_by=sort_by,
-            order=order,
-            use_postgres=True,
-        )
         rows = execute_dsql_query(sql, tuple(params), fetch_all=True)
         if not rows:
             return []
 
         lead_ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" for _ in lead_ids)
-        act_rows = execute_dsql_query(
-            f"""
-            SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
-            FROM lead_tracker_activities
-            WHERE lead_id IN ({placeholders})
-            ORDER BY timestamp ASC
-            """,
-            tuple(lead_ids),
-            fetch_all=True,
-        )
-        activities_by_lead: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
-        for act in act_rows:
-            activities_by_lead.setdefault(act["lead_id"], []).append(_normalize_activity_dict(act))
+        activities_by_lead = _fetch_activities_by_lead_ids(lead_ids, use_dsql=True)
         return [_normalize_lead_dict(r, activities_by_lead.get(r["id"], [])) for r in rows]
 
     conn = get_db_connection(db_path)
     try:
-        sql, params = _build_lead_filter_query(
-            branch=branch,
-            assigned_to=assigned_to,
-            status_filter=status_filter,
-            search=search,
-            is_archived=is_archived,
-            overdue_only=overdue_only,
-            sort_by=sort_by,
-            order=order,
-            use_postgres=False,
-        )
         cur = conn.execute(sql, params)
         rows = cur.fetchall()
-
         if not rows:
             return []
 
         lead_ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" for _ in lead_ids)
-        act_cur = conn.execute(
-            f"""
-            SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
-            FROM lead_tracker_activities
-            WHERE lead_id IN ({placeholders})
-            ORDER BY timestamp ASC
-            """,
-            lead_ids,
-        )
-        activities_by_lead_sqlite: dict[str, list[dict[str, Any]]] = {lid: [] for lid in lead_ids}
-        for act in act_cur.fetchall():
-            activities_by_lead_sqlite[act["lead_id"]].append(_normalize_activity_dict(act))
-
-        return [_row_to_lead_dict(r, activities_by_lead_sqlite.get(r["id"], [])) for r in rows]
+        activities_by_lead_sqlite = _fetch_activities_by_lead_ids(lead_ids, use_dsql=False, conn=conn)
+        return [_normalize_lead_dict(r, activities_by_lead_sqlite.get(r["id"], [])) for r in rows]
     finally:
         conn.close()
 
@@ -409,7 +410,7 @@ def get_lead_by_id(lead_id: str, db_path: Path | str | None = None) -> dict[str,
         if not row:
             return None
         activities = get_activities_for_lead(lead_id, db_path=db_path, conn=conn)
-        return _row_to_lead_dict(row, activities)
+        return _normalize_lead_dict(row, activities)
     finally:
         conn.close()
 
@@ -460,12 +461,17 @@ def find_potential_duplicates(
         conn.close()
 
 
-def _write_lead_to_dsql(lead_data: dict[str, Any], *, strict: bool = False) -> bool:
-    """Writes a lead entry to Aurora DSQL when enabled."""
+def _write_lead_to_dsql(
+    lead_data: dict[str, Any],
+    *,
+    strict: bool = False,
+    tx: Any = None,
+) -> bool:
+    """Writes a lead entry to Aurora DSQL when enabled (or within an active DSQLTransaction)."""
     try:
         from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
-        if not is_dsql_enabled():
+        if tx is None and not is_dsql_enabled():
             return False
 
         sql = """
@@ -542,7 +548,10 @@ def _write_lead_to_dsql(lead_data: dict[str, Any], *, strict: bool = False) -> b
             lead_data.get("created_by_email"),
             bool(lead_data.get("is_archived", False)),
         )
-        execute_dsql_query(sql, params)
+        if tx is not None:
+            tx.execute(sql, params)
+        else:
+            execute_dsql_query(sql, params)
         return True
     except Exception as err:
         logger.warning("Lead Tracker: Failed to sync lead to Aurora DSQL: %s", err)
@@ -563,12 +572,13 @@ def _write_activity_to_dsql(
     notes: str | None,
     *,
     strict: bool = False,
+    tx: Any = None,
 ) -> bool:
-    """Writes an activity log entry to Aurora DSQL when enabled."""
+    """Writes an activity log entry to Aurora DSQL when enabled (or within an active DSQLTransaction)."""
     try:
         from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
-        if not is_dsql_enabled():
+        if tx is None and not is_dsql_enabled():
             return False
 
         sql = """
@@ -598,7 +608,10 @@ def _write_activity_to_dsql(
             new_status,
             notes,
         )
-        execute_dsql_query(sql, params)
+        if tx is not None:
+            tx.execute(sql, params)
+        else:
+            execute_dsql_query(sql, params)
         return True
     except Exception as err:
         logger.warning("Lead Tracker: Failed to sync activity to Aurora DSQL: %s", err)
@@ -678,35 +691,58 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
     }
 
     if _use_dsql_authoritative(db_path):
-        _write_lead_to_dsql(lead_record, strict=True)
+        from src.api.dsql_client import run_dsql_transaction
+
+        prepared_activities: list[dict[str, Any]] = []
         if not history_entries:
-            _write_activity_to_dsql(
-                act_id=f"act_{uuid.uuid4().hex[:10]}",
-                lead_id=lead_id,
-                timestamp=now_iso,
-                author_name=created_by,
-                author_email=created_by_email,
-                action="Lead Created / Assigned",
-                old_status=None,
-                new_status=lead_record["status"],
-                notes=lead_record.get("feedback_notes") or "Initial lead tracking started",
-                strict=True,
+            prepared_activities.append(
+                {
+                    "id": f"act_{uuid.uuid4().hex[:10]}",
+                    "lead_id": lead_id,
+                    "timestamp": now_iso,
+                    "author_name": created_by,
+                    "author_email": created_by_email,
+                    "action": "Lead Created / Assigned",
+                    "old_status": None,
+                    "new_status": lead_record["status"],
+                    "notes": lead_record.get("feedback_notes") or "Initial lead tracking started",
+                }
             )
         else:
             for h in history_entries:
-                _write_activity_to_dsql(
-                    act_id=h.get("id") or f"act_{uuid.uuid4().hex[:10]}",
-                    lead_id=lead_id,
-                    timestamp=h.get("timestamp") or now_iso,
-                    author_name=h.get("author_name", created_by),
-                    author_email=h.get("author_email", created_by_email),
-                    action=h.get("action", "Imported lead"),
-                    old_status=h.get("old_status"),
-                    new_status=h.get("new_status"),
-                    notes=h.get("notes"),
-                    strict=True,
+                prepared_activities.append(
+                    {
+                        "id": h.get("id") or f"act_{uuid.uuid4().hex[:10]}",
+                        "lead_id": lead_id,
+                        "timestamp": h.get("timestamp") or now_iso,
+                        "author_name": h.get("author_name", created_by),
+                        "author_email": h.get("author_email", created_by_email) or "",
+                        "action": h.get("action", "Imported lead"),
+                        "old_status": h.get("old_status"),
+                        "new_status": h.get("new_status"),
+                        "notes": h.get("notes"),
+                    }
                 )
-        return get_lead_by_id(lead_id, db_path=db_path) or {}
+
+        def _tx_create(tx: Any) -> dict[str, Any]:
+            _write_lead_to_dsql(lead_record, strict=True, tx=tx)
+            for act in prepared_activities:
+                _write_activity_to_dsql(
+                    act_id=act["id"],
+                    lead_id=lead_id,
+                    timestamp=act["timestamp"],
+                    author_name=act["author_name"],
+                    author_email=act["author_email"],
+                    action=act["action"],
+                    old_status=act["old_status"],
+                    new_status=act["new_status"],
+                    notes=act["notes"],
+                    strict=True,
+                    tx=tx,
+                )
+            return _normalize_lead_dict(lead_record, prepared_activities)
+
+        return run_dsql_transaction(_tx_create)
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -822,8 +858,13 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
     return res
 
 
-def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str | None = None) -> dict[str, Any] | None:
-    """Updates specific columns of an existing lead."""
+def update_lead(
+    lead_id: str,
+    update_data: dict[str, Any],
+    db_path: Path | str | None = None,
+    audit_activities: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Updates specific columns of an existing lead (optionally appending audit activities atomically)."""
     now_iso = datetime.now(UTC).isoformat()
     allowed_columns = {
         "company_name", "contact_person", "contact_phone", "contact_email",
@@ -853,16 +894,72 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
 
     params.append(lead_id)
 
+    prepared_audits = [
+        {
+            "id": act.get("id") or f"act_{uuid.uuid4().hex[:10]}",
+            "timestamp": act.get("timestamp") or now_iso,
+            "author_name": act.get("author_name") or "Sales Coordinator",
+            "author_email": act.get("author_email"),
+            "action": act.get("action") or "Update",
+            "old_status": act.get("old_status"),
+            "new_status": act.get("new_status"),
+            "notes": act.get("notes"),
+        }
+        for act in (audit_activities or [])
+    ]
+
     if is_pg:
-        from src.api.dsql_client import execute_dsql_query
-        existing = get_lead_by_id(lead_id, db_path=None)
-        if not existing:
-            return None
-        execute_dsql_query(
-            f"UPDATE lead_tracker_items SET {', '.join(set_clauses)} WHERE id = ?",
-            tuple(params),
-        )
-        return get_lead_by_id(lead_id, db_path=None)
+        from src.api.dsql_client import run_dsql_transaction
+
+        def _tx_update(tx: Any) -> dict[str, Any] | None:
+            existing_rows = tx.execute(
+                "SELECT id FROM lead_tracker_items WHERE id = ?",
+                (lead_id,),
+                fetch_all=False,
+            )
+            if not existing_rows:
+                return None
+            tx.execute(
+                f"UPDATE lead_tracker_items SET {', '.join(set_clauses)} WHERE id = ?",
+                tuple(params),
+            )
+            for act in prepared_audits:
+                _write_activity_to_dsql(
+                    act_id=act["id"],
+                    lead_id=lead_id,
+                    timestamp=act["timestamp"],
+                    author_name=act["author_name"],
+                    author_email=act["author_email"],
+                    action=act["action"],
+                    old_status=act["old_status"],
+                    new_status=act["new_status"],
+                    notes=act["notes"],
+                    strict=True,
+                    tx=tx,
+                )
+            updated_rows = tx.execute(
+                "SELECT * FROM lead_tracker_items WHERE id = ?",
+                (lead_id,),
+                fetch_all=False,
+            )
+            if not updated_rows:
+                return None
+            act_rows = tx.execute(
+                """
+                SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+                FROM lead_tracker_activities
+                WHERE lead_id = ?
+                ORDER BY timestamp ASC
+                """,
+                (lead_id,),
+                fetch_all=True,
+            )
+            return _normalize_lead_dict(
+                updated_rows[0],
+                [_normalize_activity_dict(a) for a in act_rows],
+            )
+
+        return run_dsql_transaction(_tx_update)
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -874,12 +971,43 @@ def update_lead(lead_id: str, update_data: dict[str, Any], db_path: Path | str |
                 )
                 if cur.rowcount == 0:
                     return None
+                for act in prepared_audits:
+                    conn.execute(
+                        """
+                        INSERT INTO lead_tracker_activities (
+                            id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            act["id"],
+                            lead_id,
+                            act["timestamp"],
+                            act["author_name"],
+                            act["author_email"],
+                            act["action"],
+                            act["old_status"],
+                            act["new_status"],
+                            act["notes"],
+                        ),
+                    )
         finally:
             conn.close()
 
     res = get_lead_by_id(lead_id, db_path=db_path)
     if res and db_path is None:
         _write_lead_to_dsql(res)
+        for act in prepared_audits:
+            _write_activity_to_dsql(
+                act_id=act["id"],
+                lead_id=lead_id,
+                timestamp=act["timestamp"],
+                author_name=act["author_name"],
+                author_email=act["author_email"],
+                action=act["action"],
+                old_status=act["old_status"],
+                new_status=act["new_status"],
+                notes=act["notes"],
+            )
     return res
 
 
@@ -918,60 +1046,69 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
     author_email = activity_data.get("author_email")
     action = activity_data.get("action") or "Note added"
     notes = activity_data.get("notes")
+    clean_feedback_notes = notes.strip() if isinstance(notes, str) and notes.strip() else None
     next_followup = activity_data.get("next_followup_date")
     update_lead_notes = activity_data.get("update_lead_notes")
     if update_lead_notes is None:
         update_lead_notes = action not in ("Reassignment", "Lead Created / Assigned")
 
     if _use_dsql_authoritative(db_path):
-        from src.api.dsql_client import execute_dsql_query
+        from src.api.dsql_client import run_dsql_transaction
 
-        existing = get_lead_by_id(lead_id, db_path=None)
-        if not existing:
-            return None
-        old_status = existing.get("status")
-        new_status = activity_data.get("status") or activity_data.get("new_status") or old_status
+        def _tx_add_activity(tx: Any) -> dict[str, Any] | None:
+            rows = tx.execute(
+                "SELECT status FROM lead_tracker_items WHERE id = ?",
+                (lead_id,),
+                fetch_all=False,
+            )
+            if not rows:
+                return None
+            old_status = rows[0].get("status")
+            new_status = activity_data.get("status") or activity_data.get("new_status") or old_status
 
-        _write_activity_to_dsql(
-            act_id=act_id,
-            lead_id=lead_id,
-            timestamp=timestamp,
-            author_name=author_name,
-            author_email=author_email,
-            action=action,
-            old_status=old_status,
-            new_status=new_status,
-            notes=notes,
-            strict=True,
-        )
+            _write_activity_to_dsql(
+                act_id=act_id,
+                lead_id=lead_id,
+                timestamp=timestamp,
+                author_name=author_name,
+                author_email=author_email,
+                action=action,
+                old_status=old_status,
+                new_status=new_status,
+                notes=notes,
+                strict=True,
+                tx=tx,
+            )
 
-        updates = ["updated_at = ?"]
-        params_pg: list[Any] = [now_iso]
-        if new_status and new_status != old_status:
-            updates.append("status = ?")
-            params_pg.append(new_status)
-        if next_followup is not None:
-            updates.append("next_followup_date = ?")
-            params_pg.append(next_followup)
-        if notes and update_lead_notes:
-            updates.append("feedback_notes = ?")
-            params_pg.append(notes)
-        params_pg.append(lead_id)
-        execute_dsql_query(
-            f"UPDATE lead_tracker_items SET {', '.join(updates)} WHERE id = ?",
-            tuple(params_pg),
-        )
-        return {
-            "id": act_id,
-            "lead_id": lead_id,
-            "timestamp": timestamp,
-            "author_name": author_name,
-            "author_email": author_email,
-            "action": action,
-            "old_status": old_status,
-            "new_status": new_status,
-            "notes": notes,
-        }
+            updates = ["updated_at = ?"]
+            params_pg: list[Any] = [now_iso]
+            if new_status and new_status != old_status:
+                updates.append("status = ?")
+                params_pg.append(new_status)
+            if next_followup is not None:
+                updates.append("next_followup_date = ?")
+                params_pg.append(next_followup)
+            if clean_feedback_notes and update_lead_notes:
+                updates.append("feedback_notes = ?")
+                params_pg.append(clean_feedback_notes)
+            params_pg.append(lead_id)
+            tx.execute(
+                f"UPDATE lead_tracker_items SET {', '.join(updates)} WHERE id = ?",
+                tuple(params_pg),
+            )
+            return {
+                "id": act_id,
+                "lead_id": lead_id,
+                "timestamp": timestamp,
+                "author_name": author_name,
+                "author_email": author_email,
+                "action": action,
+                "old_status": old_status,
+                "new_status": new_status,
+                "notes": notes,
+            }
+
+        return run_dsql_transaction(_tx_add_activity)
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)
@@ -1014,9 +1151,9 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
                     updates.append("next_followup_date = ?")
                     params.append(next_followup)
 
-                if notes and update_lead_notes:
+                if clean_feedback_notes and update_lead_notes:
                     updates.append("feedback_notes = ?")
-                    params.append(notes)
+                    params.append(clean_feedback_notes)
 
                 params.append(lead_id)
                 conn.execute(
@@ -1172,6 +1309,19 @@ def seed_from_excel_if_empty(db_path: Path | str | None = None) -> int:
     return count
 
 
+def _s3_transfer_file(action: str, local_path: Path, s3_key: str) -> None:
+    """Shared S3 file upload/download helper using runtime boto3 import for testability."""
+    import boto3
+
+    s3 = boto3.client("s3", region_name=settings.aws_region)
+    if action == "upload":
+        s3.upload_file(str(local_path), settings.s3_bucket, s3_key)
+    elif action == "download":
+        s3.download_file(settings.s3_bucket, s3_key, str(local_path))
+    else:
+        raise ValueError(f"Unsupported S3 transfer action: {action}")
+
+
 def backup_db_to_s3(db_path: Path | str | None = None) -> bool:
     """Backs up the SQLite database file to AWS S3 using VACUUM INTO."""
     target_path = Path(db_path) if db_path and db_path != ":memory:" else get_storage_path()
@@ -1185,14 +1335,13 @@ def backup_db_to_s3(db_path: Path | str | None = None) -> bool:
     with _DB_LOCK:
         conn = get_db_connection(target_path)
         try:
-            conn.execute(f"VACUUM INTO '{temp_backup!s}';")
+            escaped_backup = str(temp_backup).replace("'", "''")
+            conn.execute(f"VACUUM INTO '{escaped_backup}';")
         finally:
             conn.close()
 
     try:
-        import boto3
-        s3 = boto3.client("s3", region_name=settings.aws_region)
-        s3.upload_file(str(temp_backup), settings.s3_bucket, S3_LEAD_TRACKER_DB_KEY)
+        _s3_transfer_file("upload", temp_backup, S3_LEAD_TRACKER_DB_KEY)
         logger.info("Lead Tracker SQLite: Successfully backed up database to s3://%s/%s", settings.s3_bucket, S3_LEAD_TRACKER_DB_KEY)
         return True
     except Exception as err:
@@ -1212,16 +1361,17 @@ def backup_db_to_s3(db_path: Path | str | None = None) -> bool:
 def restore_db_from_s3(db_path: Path | str | None = None) -> bool:
     """Restores SQLite database from AWS S3 (e.g. AWS Lambda cold start)."""
     target_path = Path(db_path) if db_path and db_path != ":memory:" else get_storage_path()
+    tmp_path = target_path.with_name(f".restore_{uuid.uuid4().hex[:10]}.db")
     try:
-        import boto3
-        s3 = boto3.client("s3", region_name=settings.aws_region)
         target_path.parent.mkdir(parents=True, exist_ok=True)
         # Clean up stale WAL or SHM files if present
         for ext in ["-wal", "-shm"]:
             wal_file = target_path.with_name(target_path.name + ext)
             if wal_file.exists():
                 wal_file.unlink()
-        s3.download_file(settings.s3_bucket, S3_LEAD_TRACKER_DB_KEY, str(target_path))
+        _s3_transfer_file("download", tmp_path, S3_LEAD_TRACKER_DB_KEY)
+        if tmp_path.exists():
+            os.replace(tmp_path, target_path)
         logger.info("Lead Tracker SQLite: Restored database from s3://%s/%s", settings.s3_bucket, S3_LEAD_TRACKER_DB_KEY)
         return True
     except Exception as err:
@@ -1233,3 +1383,9 @@ def restore_db_from_s3(db_path: Path | str | None = None) -> bool:
             S3_LEAD_TRACKER_DB_KEY,
         )
         return False
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass

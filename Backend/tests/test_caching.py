@@ -99,3 +99,45 @@ def test_complex_contact_query_cache():
     assert get_cached_complex_query(sig) is None
 
 
+def test_resolve_company_ids_ttl_expiry_and_cursor_close(monkeypatch):
+    """Company ID cache expires after 600s TTL and always closes DuckDB cursor in finally."""
+    import src.api.cache as cache_mod
+
+    cache_mod.clear_company_cache()
+    now = [1000.0]
+    monkeypatch.setattr(cache_mod.time, "time", lambda: now[0])
+
+    calls = {"exec": 0, "closed": 0}
+
+    class TrackingCursor:
+        def fetchall(self):
+            return [("org_ttl_1",)]
+
+    class TrackingConn:
+        def execute(self, sql, params):
+            calls["exec"] += 1
+            if calls["exec"] == 2:
+                raise RuntimeError("transient query failure")
+            return TrackingCursor()
+
+        def close(self):
+            calls["closed"] += 1
+
+    monkeypatch.setattr(cache_mod, "get_db_connection", lambda: TrackingConn())
+
+    assert cache_mod.resolve_company_ids_cached("Acme", "dummy.parquet") == ["org_ttl_1"]
+    assert calls["exec"] == 1
+    assert calls["closed"] == 1
+
+    # Within 600s TTL -> cache hit, no new DB call
+    now[0] = 1500.0
+    assert cache_mod.resolve_company_ids_cached("Acme", "dummy.parquet") == ["org_ttl_1"]
+    assert calls["exec"] == 1
+
+    # Past 600s TTL -> cache expires, DB queried again and cursor closed even on error
+    now[0] = 1605.0
+    assert cache_mod.resolve_company_ids_cached("Acme", "dummy.parquet") == []
+    assert calls["exec"] == 2
+    assert calls["closed"] == 2
+
+

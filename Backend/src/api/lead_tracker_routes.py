@@ -11,7 +11,6 @@ Sales Feedback, Follow-up Cadence, Rate Validity Horizon) and DSA-conscious desi
 
 import os
 import threading
-from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +40,9 @@ from src.api.lead_tracker_db import (
     restore_db_from_s3,
     update_lead,
 )
+from src.api.lead_tracker_db import (
+    get_storage_path as get_lead_tracker_db_storage_path,
+)
 from src.api.lead_tracker_models import (
     DuplicateCheckResponse,
     DuplicateLeadMatch,
@@ -49,7 +51,6 @@ from src.api.lead_tracker_models import (
     LeadTrackerUpdate,
     TrackerActivityCreate,
     TrackerKPIs,
-    TrackerStatus,
 )
 from src.api.lead_tracker_seeder import SALES_REP_EMAILS
 
@@ -57,13 +58,6 @@ lead_tracker_router = APIRouter(prefix="/api/v1/lead-tracker", tags=["Lead Statu
 
 _ROUTER_LOCK = threading.Lock()
 _DB_INITIALIZED = False
-
-CLOSED_STATUSES = {
-    TrackerStatus.WON.value,
-    TrackerStatus.CLOSED_LOST.value,
-    "Won",
-    "Closed / Lost",
-}
 
 TRACKER_ADMIN_EMAILS = {
     "deepak@jfll.com",
@@ -140,17 +134,8 @@ def get_storage_path() -> Path:
 
 
 def get_db_path() -> Path:
-    """Resolves SQLite database path, inheriting directory overrides from tests or environment."""
-    custom_db = os.getenv("LEAD_TRACKER_DB_PATH")
-    if custom_db:
-        return Path(custom_db)
-    custom_json = os.getenv("LEAD_TRACKER_PATH")
-    if custom_json:
-        return Path(custom_json).with_suffix(".db")
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME"):
-        return Path("/tmp/data/lead_tracker.db")
-    base_dir = Path(__file__).resolve().parent.parent.parent
-    return base_dir / "data" / "lead_tracker.db"
+    """Resolves SQLite database path via shared lead_tracker_db.get_storage_path."""
+    return get_lead_tracker_db_storage_path()
 
 
 def _ensure_db_initialized() -> Path | None:
@@ -187,66 +172,21 @@ def _ensure_db_initialized() -> Path | None:
 def _maybe_backup_sqlite_to_s3(db_path: Path | None) -> None:
     if db_path is None:
         return
-    if os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local" or os.getenv("ENABLE_S3_TRACKER_BACKUP"):
-        backup_db_to_s3(db_path)
+    if (
+        os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+        or settings.env != "local"
+        or os.getenv("ENABLE_S3_TRACKER_BACKUP")
+    ) and not backup_db_to_s3(db_path):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Unable to persist Lead Tracker SQLite snapshot to S3. Please retry.",
+        )
 
 
 def reset_tracker_cache() -> None:
     """Resets memory state for clean test isolation."""
     global _DB_INITIALIZED
     _DB_INITIALIZED = False
-
-
-def load_tracker_data() -> dict[str, Any]:
-    """Compatibility wrapper that reads leads from SQLite into entity dictionary."""
-    db_path = _ensure_db_initialized()
-    leads = get_all_leads(db_path=db_path)
-    entities = {lead["id"]: lead for lead in leads}
-    return {"version": 1, "entities": entities}
-
-
-def save_tracker_data(data: dict[str, Any]) -> None:
-    """Compatibility wrapper for tests that invoke save_tracker_data directly."""
-    db_path = _ensure_db_initialized()
-    entities = data.get("entities", {})
-    for item in entities.values():
-        if get_lead_by_id(item["id"], db_path=db_path):
-            update_lead(item["id"], item, db_path=db_path)
-        else:
-            create_lead(item, db_path=db_path)
-
-
-def compute_tracker_kpis(entities: dict[str, dict[str, Any]], today_str: str | None = None) -> TrackerKPIs:
-    """Computes high-level executive KPIs in a single O(N) pass across all records."""
-    if today_str is None:
-        today_str = date.today().isoformat()
-
-    total = len(entities)
-    active = 0
-    quoted = 0
-    won = 0
-    overdue = 0
-
-    for item in entities.values():
-        st = item.get("status")
-        is_active = st not in CLOSED_STATUSES
-        if is_active:
-            active += 1
-            fup = item.get("next_followup_date")
-            if fup and str(fup) < today_str:
-                overdue += 1
-        if st in (TrackerStatus.QUOTED.value, "Quoted"):
-            quoted += 1
-        elif st in (TrackerStatus.WON.value, "Won"):
-            won += 1
-
-    return TrackerKPIs(
-        total_leads=total,
-        active_leads=active,
-        quoted_leads=quoted,
-        won_leads=won,
-        overdue_leads=overdue,
-    )
 
 
 def require_lead_tracker_auth(
@@ -507,6 +447,7 @@ def update_tracked_lead(
     new_rep_email = update_data.get("assigned_to_email")
     old_rep_email = existing.get("assigned_to_email")
 
+    audit_activities: list[dict[str, Any]] = []
     is_reassignment = (
         (new_rep is not None and new_rep.strip() != (old_rep or "").strip())
         or (new_rep_email is not None and new_rep_email.strip().lower() != (old_rep_email or "").strip().lower())
@@ -518,8 +459,7 @@ def update_tracked_lead(
                 detail="Only coordinators and administrators can reassign leads",
             )
         rep_label = new_rep or new_rep_email or old_rep_email or "unassigned"
-        add_activity(
-            id,
+        audit_activities.append(
             {
                 "action": "Reassignment",
                 "author_name": author_name,
@@ -527,17 +467,14 @@ def update_tracked_lead(
                 "old_status": existing.get("status"),
                 "new_status": existing.get("status"),
                 "notes": f"Reassigned from {old_rep} to {rep_label}",
-                "update_lead_notes": False,
-            },
-            db_path=db_path,
+            }
         )
 
     # Detect status changes and log activity
     new_status = update_data.get("status")
     old_status = existing.get("status")
     if new_status and new_status != old_status:
-        add_activity(
-            id,
+        audit_activities.append(
             {
                 "action": "Status Change",
                 "author_name": author_name,
@@ -545,12 +482,15 @@ def update_tracked_lead(
                 "old_status": old_status,
                 "new_status": new_status,
                 "notes": update_data.get("feedback_notes") or f"Stage moved to {new_status}",
-                "update_lead_notes": "feedback_notes" in update_data,
-            },
-            db_path=db_path,
+            }
         )
 
-    updated = update_lead(id, update_data, db_path=db_path)
+    updated = update_lead(
+        id,
+        update_data,
+        db_path=db_path,
+        audit_activities=audit_activities or None,
+    )
 
     _maybe_backup_sqlite_to_s3(db_path)
 
@@ -599,17 +539,6 @@ def append_tracker_activity(
     }
 
     add_activity(id, activity_data, db_path=db_path)
-
-    update_data: dict[str, Any] = {}
-    if payload.notes and payload.notes.strip():
-        update_data["feedback_notes"] = payload.notes.strip()
-    if payload.status:
-        update_data["status"] = payload.status
-    if payload.next_followup_date:
-        update_data["next_followup_date"] = payload.next_followup_date
-    if update_data:
-        update_lead(id, update_data, db_path=db_path)
-
     updated = get_lead_by_id(id, db_path=db_path)
 
     _maybe_backup_sqlite_to_s3(db_path)
@@ -673,7 +602,17 @@ def sync_tracker_to_s3(
     """Flushes active SQLite database snapshot to AWS S3 bucket."""
     _require_tracker_admin(user)
     db_path = _ensure_db_initialized()
+    if db_path is None:
+        return {
+            "status": "skipped",
+            "message": "Aurora DSQL is active; SQLite S3 sync skipped",
+        }
     ok = backup_db_to_s3(db_path)
+    if not ok and (os.getenv("AWS_LAMBDA_FUNCTION_NAME") or settings.env != "local"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Failed to persist Lead Tracker SQLite snapshot to S3.",
+        )
     return {
         "status": "success" if ok else "skipped",
         "message": "SQLite database synced to S3" if ok else "S3 sync skipped (running locally or S3 unreachable)",

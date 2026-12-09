@@ -291,6 +291,7 @@ def get_sqlite_connection(db_path: Path | str | None = None) -> sqlite3.Connecti
 
 
 _default_manager = DSQLConnectionManager()
+_RESET_EPOCH = 0
 
 
 def get_connection_manager() -> DSQLConnectionManager:
@@ -300,6 +301,8 @@ def get_connection_manager() -> DSQLConnectionManager:
 
 def reset_connection_manager() -> None:
     """Resets the singleton connection manager state."""
+    global _RESET_EPOCH
+    _RESET_EPOCH += 1
     if _default_manager:
         _default_manager.reset()
 

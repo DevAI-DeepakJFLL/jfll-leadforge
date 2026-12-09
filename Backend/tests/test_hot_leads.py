@@ -465,5 +465,85 @@ def test_hot_leads_simulated_container_wipe_dsql_recovery(monkeypatch):
     assert contact["phone"] == "+91 98888 77777"
 
 
+def test_hot_leads_ddl_runs_once_per_target_and_coalesce_upsert_skips_sqlite_in_dsql(tmp_path, monkeypatch):
+    """Schema init runs once per target (re-initializing new tmp_path DBs) and DSQL upsert uses SQL COALESCE without /tmp SQLite or S3."""
+    import sqlite3
+    from unittest.mock import patch
+
+    from src.api import dsql_client
+    from src.api.dsql_schema import init_dsql_tables
+    from src.api.hot_leads_db import get_hot_lead_contact, init_hot_leads_db, upsert_hot_lead_contact
+
+    # 1. Passing distinct tmp_path SQLite files initializes each fresh SQLite file cleanly
+    db_a = tmp_path / "hot_a.db"
+    db_b = tmp_path / "hot_b.db"
+    upsert_hot_lead_contact(sr_no=10, phone="+91 111", db_path=db_a)
+    upsert_hot_lead_contact(sr_no=11, email="b@test.com", db_path=db_b)
+    assert get_hot_lead_contact(10, db_path=db_a)["phone"] == "+91 111"
+    assert get_hot_lead_contact(11, db_path=db_b)["email"] == "b@test.com"
+
+    # 2. In DSQL authoritative mode, init_dsql_schema executes only once across multiple calls,
+    #    /tmp SQLite & S3 backup are skipped, and SQL COALESCE merges partial updates atomically.
+    dsql_file = tmp_path / "dsql_hot_leads.db"
+    conn = sqlite3.connect(str(dsql_file), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+
+    monkeypatch.delenv("LEAD_TRACKER_DB_PATH", raising=False)
+    monkeypatch.delenv("LEAD_TRACKER_PATH", raising=False)
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "leadforge-api-prod")
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+    dsql_client.reset_connection_manager()
+
+    init_calls = {"count": 0}
+    orig_init_dsql = dsql_client.init_dsql_schema
+
+    def counting_init():
+        init_calls["count"] += 1
+        return orig_init_dsql()
+
+    captured_sqls: list[str] = []
+    orig_exec = dsql_client.execute_dsql_query
+
+    def spy_exec(sql, params=None, fetch_all=True, max_retries=3):
+        captured_sqls.append(sql)
+        return orig_exec(sql, params=params, fetch_all=fetch_all, max_retries=max_retries)
+
+    monkeypatch.setattr(dsql_client, "init_dsql_schema", counting_init)
+    monkeypatch.setattr(dsql_client, "execute_dsql_query", spy_exec)
+
+    with patch("src.api.lead_tracker_db.backup_db_to_s3") as mock_s3_backup:
+        first = upsert_hot_lead_contact(
+            sr_no=77,
+            customer_name="Coalesce Freight Ltd",
+            phone="+91 90000 11111",
+            contact_person="Anita",
+            db_path=None,
+        )
+        second = upsert_hot_lead_contact(
+            sr_no=77,
+            email="anita@coalesce.in",
+            db_path=None,
+        )
+        fetched = get_hot_lead_contact(77, db_path=None)
+
+    mock_s3_backup.assert_not_called()
+    assert init_calls["count"] == 1
+    assert first["phone"] == "+91 90000 11111"
+    assert second["phone"] == "+91 90000 11111"
+    assert second["contact_person"] == "Anita"
+    assert second["email"] == "anita@coalesce.in"
+    assert fetched["phone"] == "+91 90000 11111"
+    assert fetched["email"] == "anita@coalesce.in"
+    assert any("COALESCE(?, hot_lead_contacts.phone)" in s for s in captured_sqls)
+
+    # reset_connection_manager resets schema init guard so next call re-initializes
+    dsql_client.reset_connection_manager()
+    init_hot_leads_db(None)
+    assert init_calls["count"] == 2
+    conn.close()
+
+
 
 

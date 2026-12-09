@@ -499,7 +499,7 @@ def test_approach_log_written_to_dsql_when_enabled(tmp_path, monkeypatch):
 
 def test_hot_leads_approach_log_and_bulk_status(tmp_path, monkeypatch):
     """Verify Hot Leads approach logs persist, return in bulk-statuses, and sync to Lead Tracker."""
-    monkeypatch.setenv("JFLL_LEAD_TRACKER_DB_PATH", str(tmp_path / "tracker_hot_leads.db"))
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(tmp_path / "tracker_hot_leads.db"))
     headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
 
     payload = {
@@ -537,6 +537,242 @@ def test_hot_leads_approach_log_and_bulk_status(tmp_path, monkeypatch):
         and item["company_name"] == "Kundan Care Products Limited"
         for item in tracked
     )
+
+
+def test_transient_s3_error_never_overwrites_s3_with_empty_store(tmp_path, monkeypatch):
+    """Non-404 S3 errors on Lambda cold start must never overwrite S3 with an empty JSON store."""
+    import sys
+    from unittest.mock import MagicMock
+
+    import src.api.approach_routes as ar
+    from src.api.config import settings
+
+    target_file = tmp_path / "cold_start_approach.json"
+    monkeypatch.setenv("APPROACH_LOGS_PATH", str(target_file))
+    monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "leadforge-api-prod")
+    monkeypatch.setattr(settings, "env", "production")
+
+    class TransientS3Error(Exception):
+        def __init__(self):
+            super().__init__("ServiceUnavailable")
+            self.response = {"Error": {"Code": "ServiceUnavailable"}, "ResponseMetadata": {"HTTPStatusCode": 503}}
+
+    mock_s3 = MagicMock()
+    mock_s3.download_file.side_effect = TransientS3Error()
+    mock_boto3 = MagicMock()
+    mock_boto3.client.return_value = mock_s3
+    monkeypatch.setitem(sys.modules, "boto3", mock_boto3)
+
+    if target_file.exists():
+        target_file.unlink()
+    ar._CACHED_DATA = None
+    ar._CACHED_MTIME = None
+    ar._CACHED_STORAGE_KEY = None
+    ar._LAST_S3_SYNC = 0.0
+
+    data = ar.load_approach_data()
+    assert data["entities"] == {}
+    mock_s3.upload_file.assert_not_called()
+
+    # 404 / NoSuchKey DOES allow initial seed upload
+    class NotFoundS3Error(Exception):
+        def __init__(self):
+            super().__init__("NoSuchKey")
+            self.response = {"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+    if target_file.exists():
+        target_file.unlink()
+    ar._CACHED_DATA = None
+    ar._CACHED_MTIME = None
+    ar._LAST_S3_SYNC = 0.0
+    mock_s3.download_file.side_effect = NotFoundS3Error()
+    mock_s3.upload_file.reset_mock()
+
+    ar.load_approach_data()
+    mock_s3.upload_file.assert_called_once()
+
+
+def test_bulk_statuses_augments_from_lead_tracker_sqlite_and_dsql(tmp_path, monkeypatch):
+    """get_bulk_statuses must augment from lead_tracker_items in SQLite and DSQL (is_archived = FALSE) without ImportError."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.dsql_schema import init_dsql_tables
+    from src.api.lead_tracker_db import create_lead, init_db
+
+    # 1. SQLite mode: lead exists only in lead_tracker_items, NOT in approach_logs.json
+    tracker_db = tmp_path / "bulk_sqlite_tracker.db"
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(tracker_db))
+    init_db(tracker_db)
+    create_lead(
+        {
+            "company_name": "SQLite Only Freight Co",
+            "branch": "Mumbai",
+            "assigned_to": "Edward",
+            "status": "Quoted",
+            "feedback_notes": "Quoted BOM-HAM",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm_sqlite_only_1",
+        },
+        db_path=tracker_db,
+    )
+
+    headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+    res_sqlite = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=datamyne", headers=headers)
+    assert res_sqlite.status_code == 200
+    body_sqlite = res_sqlite.json()
+    assert body_sqlite["statuses"].get("dm_sqlite_only_1") == "Contacted"
+    assert "sqlite only freight co" in body_sqlite["company_statuses"]
+
+    # 2. DSQL mode: uses ROW_NUMBER() latest-per-entity on prospect_approach_logs and is_archived = FALSE on lead_tracker_items
+    monkeypatch.delenv("LEAD_TRACKER_DB_PATH", raising=False)
+    monkeypatch.delenv("LEAD_TRACKER_PATH", raising=False)
+    dsql_db = tmp_path / "bulk_dsql.db"
+    conn = sqlite3.connect(str(dsql_db), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    from src.api import session_store
+    conn.execute(session_store._USER_SESSIONS_DDL)
+
+    conn.execute(
+        """
+        INSERT INTO prospect_approach_logs (id, entity_type, entity_id, company_name, action, status, note, logged_by, logged_by_email, created_at)
+        VALUES
+            ('log_old', 'datamyne', 'dm_dsql_bulk', 'DSQL Bulk Co', 'Called customer', 'Contacted', 'Old note', 'Snehal', 'snehal.birje@jfll.com', '2026-12-01T10:00:00Z'),
+            ('log_new', 'datamyne', 'dm_dsql_bulk', 'DSQL Bulk Co', 'Sent quote', 'In Progress', 'Latest note', 'Snehal', 'snehal.birje@jfll.com', '2026-12-02T10:00:00Z')
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO lead_tracker_items (
+            id, company_name, branch, assigned_to, assigned_date, status, transport_mode, routing_type,
+            feedback_notes, linked_entity_type, linked_entity_id, created_at, updated_at, is_archived
+        ) VALUES (
+            'trk_dsql_bulk_1', 'DSQL Tracker Co', 'Mumbai', 'Edward', '2026-12-01', 'Quoted', 'Air Freight', 'Freehand',
+            'Tracker quote note', 'datamyne', 'dm_dsql_tracker_only', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', FALSE
+        )
+        """
+    )
+    conn.commit()
+
+    captured_sqls: list[str] = []
+    orig_exec = dsql_client.execute_dsql_query
+
+    def spy_exec(sql, params=None, fetch_all=True, max_retries=3):
+        captured_sqls.append(sql)
+        return orig_exec(sql, params=params, fetch_all=fetch_all, max_retries=max_retries)
+
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+    monkeypatch.setattr(dsql_client, "execute_dsql_query", spy_exec)
+
+    dsql_headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+    res_dsql = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=datamyne", headers=dsql_headers)
+    assert res_dsql.status_code == 200
+    body_dsql = res_dsql.json()
+    assert body_dsql["statuses"]["dm_dsql_bulk"] == "In Progress"
+    assert body_dsql["notes"]["dm_dsql_bulk"] == "Latest note"
+    assert "dm_dsql_tracker_only" in body_dsql["statuses"]
+    assert any("ROW_NUMBER()" in s.upper() for s in captured_sqls)
+    assert any("is_archived = FALSE" in s for s in captured_sqls)
+    conn.close()
+
+
+def test_dsql_authoritative_approach_history_funnel_and_write_failure(tmp_path, monkeypatch):
+    """When DSQL is enabled, DSQL is authoritative for history/funnel-rank, computes previous_status/converted_at, and fails writes on DSQL error."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import save_approach_data
+    from src.api.dsql_schema import init_dsql_tables
+
+    dsql_db = tmp_path / "dsql_auth_approach.db"
+    conn = sqlite3.connect(str(dsql_db), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    from src.api import session_store
+    conn.execute(session_store._USER_SESSIONS_DDL)
+
+    # Seed multi-step chronological timeline directly in DSQL (simulating writes from another Lambda)
+    conn.execute(
+        """
+        INSERT INTO prospect_approach_logs (id, entity_type, entity_id, company_name, action, status, note, logged_by, logged_by_email, created_at)
+        VALUES
+            ('l1', 'datamyne', 'dm_auth_1', 'Auth Corp', 'Called customer', 'Contacted', 'First call', 'Snehal', 'snehal.birje@jfll.com', '2026-12-01T09:00:00+00:00'),
+            ('l2', 'datamyne', 'dm_auth_1', 'Auth Corp', 'Held meeting', 'In Progress', 'Met logistics team', 'Snehal', 'snehal.birje@jfll.com', '2026-12-02T10:00:00+00:00')
+        """
+    )
+    conn.commit()
+
+    # Put STALE data in local JSON store to prove DSQL is authoritative
+    save_approach_data(
+        {
+            "version": 1,
+            "entities": {
+                "datamyne:dm_auth_1": {
+                    "entity_type": "datamyne",
+                    "entity_id": "dm_auth_1",
+                    "current_status": "Not Contacted",
+                    "is_active_converted": False,
+                    "logs": [],
+                }
+            },
+        }
+    )
+
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+    headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+
+    # 1. GET history must read DSQL over stale JSON and compute previous_status properly
+    hist_res = client.get("/api/v1/approach-logs/datamyne/dm_auth_1", headers=headers)
+    assert hist_res.status_code == 200
+    hist = hist_res.json()
+    assert hist["current_status"] == "In Progress"
+    assert len(hist["logs"]) == 2
+    assert hist["logs"][0]["status"] == "In Progress"
+    assert hist["logs"][0]["previous_status"] == "Contacted"
+    assert hist["logs"][1]["status"] == "Contacted"
+    assert hist["logs"][1]["previous_status"] == "Not Contacted"
+
+    # 2. Backward funnel transition (In Progress -> Contacted without note) must be rejected using DSQL state
+    bad_back = client.post(
+        "/api/v1/approach-logs/datamyne/dm_auth_1",
+        json={"action": "Called customer", "status": "Contacted", "note": None},
+        headers=headers,
+    )
+    assert bad_back.status_code == 422
+
+    # 3. Convert to active writes to DSQL and returns converted_at + previous_status
+    conv_res = client.post(
+        "/api/v1/approach-logs/datamyne/dm_auth_1/convert-to-active",
+        json={"start_date": "2026-12-15", "note": "Signed SLA"},
+        headers=headers,
+    )
+    assert conv_res.status_code == 200
+    conv_body = conv_res.json()
+    assert conv_body["is_active_converted"] is True
+    assert conv_body["converted_at"] is not None
+    assert conv_body["logs"][0]["previous_status"] == "In Progress"
+
+    # Reload from DSQL only -> converted_at remains populated
+    hist_after_conv = client.get("/api/v1/approach-logs/datamyne/dm_auth_1", headers=headers)
+    assert hist_after_conv.status_code == 200
+    assert hist_after_conv.json()["is_active_converted"] is True
+    assert hist_after_conv.json()["converted_at"] is not None
+
+    # 4. DSQL write failure must fail the HTTP request (503) instead of succeeding via /tmp JSON
+    def broken_dsql_write(*_args, **_kwargs):
+        raise RuntimeError("DSQL write failure")
+
+    monkeypatch.setattr("src.api.approach_routes._write_approach_log_to_dsql", broken_dsql_write)
+    fail_res = client.post(
+        "/api/v1/approach-logs/datamyne/dm_auth_2",
+        json={"action": "Called customer", "status": "Contacted", "note": "Should fail"},
+        headers=headers,
+    )
+    assert fail_res.status_code == 503
+    conn.close()
 
 
 
