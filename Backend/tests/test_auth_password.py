@@ -949,5 +949,119 @@ def test_dsql_user_sessions_supports_long_fingerprints_and_caps_session_ids(tmp_
     reset_connection_manager()
 
 
+def test_dsql_set_active_session_retries_on_occ_40001_preserving_concurrent_tabs(tmp_path, monkeypatch):
+    """Concurrent multi-Lambda DSQL logins hitting OCC 40001 retry inside run_dsql_transaction without dropping tabs."""
+    import json
+    import sqlite3
+    import time
+    from unittest.mock import patch
+
+    import src.api.session_store as store
+    from src.api import dsql_client
+    from src.api.config import settings
+
+    monkeypatch.setattr(store, "_REDIS_CLIENT", None)
+    monkeypatch.setenv("DSQL_ENDPOINT", "test-sessions-occ.dsql.ap-southeast-2.on.aws")
+    monkeypatch.setattr(settings, "dsql_endpoint", "test-sessions-occ.dsql.ap-southeast-2.on.aws")
+    store._DSQL_SESSIONS_TABLE_KEY = None
+
+    email = "occ_multitab@jfll.com"
+    fp = "fp_mac_occ"
+    backing_conn = sqlite3.connect(str(tmp_path / "occ_sessions.db"), check_same_thread=False)
+    backing_conn.row_factory = sqlite3.Row
+    backing_conn.execute(store._USER_SESSIONS_DDL)
+    backing_conn.commit()
+    store._DSQL_SESSIONS_TABLE_KEY = (
+        "test-sessions-occ.dsql.ap-southeast-2.on.aws",
+        "",
+        "",
+    )
+
+    # Seed Tab 1 as already logged in
+    now_ts = int(time.time())
+    backing_conn.execute(
+        """
+        INSERT INTO user_sessions (
+            email, active_session_id, device_fingerprint, session_ids_json, expires_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (email, "sess_tab1", fp, json.dumps(["sess_tab1"]), int(now_ts) + 86400, int(now_ts)),
+    )
+    backing_conn.commit()
+
+    class OCC40001Error(Exception):
+        sqlstate = "40001"
+
+    # Simulate Worker B reading ["sess_tab1"], racing with Worker A committing ["sess_tab1", "sess_tab2"],
+    # hitting 40001 at commit time, and replaying SELECT->merge->UPSERT so sess_tab2 is NOT dropped.
+    commit_calls = {"count": 0}
+
+    class FakePgCursor:
+        def __init__(self, inner_conn):
+            self._inner = inner_conn
+            self._cur = None
+            self.description = None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            if self._cur is not None:
+                self._cur.close()
+            return False
+
+        def execute(self, sql, params=()):
+            sqlite_sql = sql.replace("%s", "?")
+            self._cur = self._inner.execute(sqlite_sql, params)
+            self.description = self._cur.description
+
+        def fetchall(self):
+            return [tuple(r) for r in self._cur.fetchall()]
+
+        def fetchone(self):
+            row = self._cur.fetchone()
+            return tuple(row) if row is not None else None
+
+    class RacingPgConn:
+        def __init__(self, inner_conn):
+            self._inner = inner_conn
+
+        def cursor(self):
+            return FakePgCursor(self._inner)
+
+        def commit(self):
+            commit_calls["count"] += 1
+            if commit_calls["count"] == 1:
+                # Worker A wins the race and commits sess_tab2 before Worker B's commit!
+                self._inner.rollback()
+                self._inner.execute(
+                    "UPDATE user_sessions SET active_session_id = ?, session_ids_json = ? WHERE email = ?",
+                    ("sess_tab2", json.dumps(["sess_tab1", "sess_tab2"]), email),
+                )
+                self._inner.commit()
+                raise OCC40001Error("could not serialize access due to concurrent update")
+            self._inner.commit()
+
+        def rollback(self):
+            self._inner.rollback()
+
+    racing_conn = RacingPgConn(backing_conn)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: racing_conn)
+
+    with patch("src.api.dsql_client.time.sleep"):
+        store.set_active_session(email, "sess_tab3", device_fingerprint=fp)
+
+    assert commit_calls["count"] == 2
+    row = backing_conn.execute(
+        "SELECT active_session_id, session_ids_json FROM user_sessions WHERE email = ?",
+        (email,),
+    ).fetchone()
+    assert row["active_session_id"] == "sess_tab3"
+    assert json.loads(row["session_ids_json"]) == ["sess_tab1", "sess_tab2", "sess_tab3"]
+    backing_conn.close()
+    dsql_client.reset_connection_manager()
+
+
+
 
 

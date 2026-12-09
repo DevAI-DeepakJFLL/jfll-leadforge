@@ -204,54 +204,58 @@ def set_active_session(
 
     if _is_dsql_sessions_enabled():
         try:
-            from src.api.dsql_client import execute_dsql_query
+            from src.api.dsql_client import run_dsql_transaction
 
             with _SESSION_LOCK:
                 _ensure_dsql_sessions_table()
-                now_ts = int(time.time())
-                expires_at = now_ts + int(ttl_seconds)
-                existing_rows = execute_dsql_query(
-                    "SELECT device_fingerprint, session_ids_json, expires_at FROM user_sessions WHERE email = ?",
-                    (clean,),
-                    fetch_all=False,
-                )
-                session_ids = [clean_sid]
-                if existing_rows:
-                    existing = existing_rows[0]
-                    prev_fp = _clean_fingerprint(existing.get("device_fingerprint"))
-                    prev_exp = int(existing.get("expires_at") or 0)
-                    if prev_exp > now_ts and clean_fp and prev_fp == clean_fp:
-                        try:
-                            prev_ids = json.loads(existing.get("session_ids_json") or "[]")
-                            if isinstance(prev_ids, list):
-                                session_ids = [s for s in prev_ids if isinstance(s, str) and s]
-                                if clean_sid not in session_ids:
-                                    session_ids.append(clean_sid)
-                                session_ids = session_ids[-50:]
-                        except (json.JSONDecodeError, TypeError, ValueError):
-                            session_ids = [clean_sid]
 
-                execute_dsql_query(
-                    """
-                    INSERT INTO user_sessions (
-                        email, active_session_id, device_fingerprint, session_ids_json, expires_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (email) DO UPDATE SET
-                        active_session_id = excluded.active_session_id,
-                        device_fingerprint = excluded.device_fingerprint,
-                        session_ids_json = excluded.session_ids_json,
-                        expires_at = excluded.expires_at,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        clean,
-                        clean_sid,
-                        clean_fp,
-                        json.dumps(session_ids),
-                        expires_at,
-                        now_ts,
-                    ),
-                )
+                def _upsert_session_tx(tx: Any) -> None:
+                    now_ts = int(time.time())
+                    expires_at = now_ts + int(ttl_seconds)
+                    existing_rows = tx.execute(
+                        "SELECT device_fingerprint, session_ids_json, expires_at FROM user_sessions WHERE email = ?",
+                        (clean,),
+                        fetch_all=False,
+                    )
+                    session_ids = [clean_sid]
+                    if existing_rows:
+                        existing = existing_rows[0]
+                        prev_fp = _clean_fingerprint(existing.get("device_fingerprint"))
+                        prev_exp = int(existing.get("expires_at") or 0)
+                        if prev_exp > now_ts and clean_fp and prev_fp == clean_fp:
+                            try:
+                                prev_ids = json.loads(existing.get("session_ids_json") or "[]")
+                                if isinstance(prev_ids, list):
+                                    session_ids = [s for s in prev_ids if isinstance(s, str) and s]
+                                    if clean_sid not in session_ids:
+                                        session_ids.append(clean_sid)
+                                    session_ids = session_ids[-50:]
+                            except (json.JSONDecodeError, TypeError, ValueError):
+                                session_ids = [clean_sid]
+
+                    tx.execute(
+                        """
+                        INSERT INTO user_sessions (
+                            email, active_session_id, device_fingerprint, session_ids_json, expires_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (email) DO UPDATE SET
+                            active_session_id = excluded.active_session_id,
+                            device_fingerprint = excluded.device_fingerprint,
+                            session_ids_json = excluded.session_ids_json,
+                            expires_at = excluded.expires_at,
+                            updated_at = excluded.updated_at
+                        """,
+                        (
+                            clean,
+                            clean_sid,
+                            clean_fp,
+                            json.dumps(session_ids),
+                            expires_at,
+                            now_ts,
+                        ),
+                    )
+
+                run_dsql_transaction(_upsert_session_tx, max_retries=3)
                 return
         except Exception as err:
             logger.warning(f"DSQL session set failed for {clean}: {err}")
