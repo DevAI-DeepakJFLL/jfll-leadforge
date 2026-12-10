@@ -486,14 +486,16 @@ def generate_docx_stream(report: ClientReportData) -> io.BytesIO:
                     if raw_info:
                         parts = [p.strip() for p in re.split(r"[|]", raw_info) if p.strip()]
                         for p_part in parts:
+                            is_url = p_part.lower().startswith(("http://", "https://"))
                             if not email_val and "@" in p_part:
                                 email_val = p_part
-                            elif not phone_val and re.search(r"\d{4,}", p_part):
+                            elif not phone_val and not is_url and re.search(r"\d{4,}", p_part):
                                 phone_val = p_part
                         if not phone_val and not email_val:
+                            is_raw_url = raw_info.lower().startswith(("http://", "https://"))
                             if "@" in raw_info:
                                 email_val = raw_info
-                            else:
+                            elif not is_raw_url and re.search(r"\d{4,}", raw_info):
                                 phone_val = raw_info
 
                 designation_text = c.designation

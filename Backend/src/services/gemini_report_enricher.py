@@ -115,8 +115,12 @@ def get_gemini_config() -> dict[str, Any]:
 def _get_genai_client(api_key: str):
     """Instantiate Google GenAI client."""
     from google import genai
+    from google.genai import types
 
-    return genai.Client(api_key=api_key)
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(timeout=int(GEMINI_TIMEOUT_SECONDS * 1000)),
+    )
 
 
 def _sanitize_target_name(name: str) -> str:
@@ -181,27 +185,37 @@ Return ONLY a valid JSON object matching this exact schema without any markdown 
 }}"""
 
 
+def _decode_first_json_object(candidate: str) -> dict[str, Any] | None:
+    """Decode the first valid JSON object from candidate text using JSONDecoder.raw_decode."""
+    decoder = json.JSONDecoder()
+    idx = 0
+    while idx < len(candidate):
+        brace_idx = candidate.find("{", idx)
+        if brace_idx == -1:
+            return None
+        try:
+            obj, _ = decoder.raw_decode(candidate, brace_idx)
+            if isinstance(obj, dict):
+                return obj
+        except json.JSONDecodeError:
+            pass
+        idx = brace_idx + 1
+    return None
+
+
 def _extract_json_block(text: str) -> dict[str, Any] | None:
-    """Robust regex extraction of JSON object from Gemini response text."""
+    """Robust extraction of the first JSON object from Gemini response text."""
     if not text:
         return None
-    # 1. Match code fence ```json ... ```
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    if fence_match:
-        try:
-            return json.loads(fence_match.group(1))
-        except Exception as exc:
-            logger.debug("Failed parsing fenced JSON: %s", exc)
+    # 1. Prefer fenced ```json ... ``` blocks first, then any ``` ... ``` block
+    for pattern in (r"```json\s*([\s\S]*?)```", r"```\s*([\s\S]*?)```"):
+        for match in re.finditer(pattern, text, re.IGNORECASE):
+            decoded = _decode_first_json_object(match.group(1))
+            if decoded is not None:
+                return decoded
 
-    # 2. Match outermost { ... }
-    brace_match = re.search(r"(\{.*\})", text, re.DOTALL)
-    if brace_match:
-        try:
-            return json.loads(brace_match.group(1))
-        except Exception as exc:
-            logger.debug("Failed parsing braced JSON: %s", exc)
-
-    return None
+    # 2. Fallback: scan text directly from '{' using raw_decode
+    return _decode_first_json_object(text)
 
 
 def enrich_report_with_gemini_search(
@@ -257,10 +271,10 @@ def enrich_report_with_gemini_search(
         )
         return response
 
+    executor = ThreadPoolExecutor(max_workers=1)
     try:
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            future = executor.submit(_call_gemini_api)
-            response = future.result(timeout=GEMINI_TIMEOUT_SECONDS)
+        future = executor.submit(_call_gemini_api)
+        response = future.result(timeout=GEMINI_TIMEOUT_SECONDS)
 
         response_text = getattr(response, "text", "") or ""
         parsed_json = _extract_json_block(response_text)
@@ -296,25 +310,38 @@ def enrich_report_with_gemini_search(
             if parsed_json.get("pitch_angle"):
                 enriched.section_3_jfll_fit.pitch_angle = str(parsed_json["pitch_angle"])[:2000]
 
-        # Contacts enrichment (replace generic fallback placeholders with discovered decision makers)
+        # Contacts enrichment (preserve manually edited contacts; replace placeholders otherwise)
         raw_contacts = parsed_json.get("contacts", [])
+        new_contacts: list[ContactItem] = []
         if isinstance(raw_contacts, list) and len(raw_contacts) > 0:
-            new_contacts: list[ContactItem] = []
             for c in raw_contacts[:20]:
-                if isinstance(c, dict) and c.get("name"):
+                if isinstance(c, dict) and str(c.get("name") or "").strip():
                     new_contacts.append(
                         ContactItem(
-                            name=str(c.get("name", "Decision Maker"))[:150],
-                            designation=str(c.get("designation", "Supply Chain / Logistics"))[:200],
-                            contact_info=str(c.get("contact_info", "Corporate Directory"))[:300],
-                            notes=str(c.get("notes", "Web Grounded via Gemini 3.8 Flash"))[:500],
+                            name=str(c.get("name") or "Decision Maker").strip()[:150],
+                            designation=str(c.get("designation") or "Supply Chain / Logistics")[:200],
+                            contact_info=str(c.get("contact_info") or "Corporate Directory")[:300],
+                            notes=str(c.get("notes") or "Web Grounded via Gemini 3.8 Flash")[:500],
                         )
                     )
-            if new_contacts:
+
+        has_manual_contacts = any(
+            getattr(c, "is_manually_edited", False) for c in (draft.section_4_contacts or [])
+        )
+        cache_report = enriched.model_copy(deep=True)
+        if new_contacts:
+            cache_report.section_4_contacts = [c.model_copy(deep=True) for c in new_contacts]
+            if not has_manual_contacts:
                 enriched.section_4_contacts = new_contacts
+        elif has_manual_contacts:
+            cache_report.section_4_contacts = [
+                c.model_copy(deep=True)
+                for c in (cache_report.section_4_contacts or [])
+                if not getattr(c, "is_manually_edited", False)
+            ]
 
         # 5. Save to TTL cache
-        set_cached_enrichment(company_query, enriched)
+        set_cached_enrichment(company_query, cache_report)
         return enriched
 
     except FuturesTimeoutError:
@@ -323,3 +350,5 @@ def enrich_report_with_gemini_search(
     except Exception as exc:
         logger.warning("Gemini web search grounding encountered exception: %s. Falling back to local draft.", exc)
         return draft
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)

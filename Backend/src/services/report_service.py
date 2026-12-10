@@ -2,6 +2,7 @@
 Queries DataMyne leads and synthesizes executive 4-section briefings.
 """
 import functools
+import math
 import os
 import re
 import time
@@ -120,10 +121,14 @@ def _safe_nonneg_int(value: Any) -> int:
 
 
 def _safe_nonneg_float(value: Any) -> float:
+    """Convert to a finite non-negative float, clamping NaN/Inf/negatives to 0.0."""
     try:
-        return max(0.0, float(value or 0.0))
+        num = float(value or 0.0)
     except (TypeError, ValueError):
         return 0.0
+    if math.isnan(num) or math.isinf(num) or num < 0.0:
+        return 0.0
+    return num
 
 
 def _build_contact_item(
@@ -364,8 +369,8 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                 "company_name": r[1],
                 "city": r[2],
                 "country": r[3] or default_country,
-                "total_shipments": int(r[4]) if r[4] is not None else 0,
-                "total_value_usd": float(r[5]) if r[5] is not None else 0.0,
+                "total_shipments": _safe_nonneg_int(r[4]),
+                "total_value_usd": _safe_nonneg_float(r[5]),
                 "category": r[6],
                 "source": r[7],
                 "employee_count": int(r[8]) if r[8] is not None else None,
@@ -465,6 +470,16 @@ def _hot_lead_row_to_lead_dict(row: tuple, custom_override: dict[str, Any] | Non
         "contact_updated_by": updated_by,
     }
 
+def _safe_hot_lead_row_to_lead_dict(row: tuple) -> dict[str, Any]:
+    """Attach optional coordinator contact override without failing Hot Lead lookup if DB is unavailable."""
+    override: dict[str, Any] | None = None
+    try:
+        override = get_hot_lead_contact(row[0])
+    except Exception as exc:
+        logger.warning("Hot lead contact override lookup failed for sr_no=%s: %s", row[0], exc)
+    return _hot_lead_row_to_lead_dict(row, override)
+
+
 def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[str, Any] | None:
     """Find a hot lead by sr_no, GSTIN, exact name, or normalized name."""
     hot_src = _get_hot_leads_source()
@@ -492,8 +507,7 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
         sql = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE sr_no = ? LIMIT 1"
         row = conn.execute(sql, [lookup_sr]).fetchone()
         if row:
-            override = get_hot_lead_contact(row[0])
-            return _hot_lead_row_to_lead_dict(row, override)
+            return _safe_hot_lead_row_to_lead_dict(row)
 
     if not clean_q:
         return None
@@ -503,15 +517,13 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
         sql = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE lower(trim(gstin)) = lower(trim(?)) LIMIT 1"
         row = conn.execute(sql, [clean_q]).fetchone()
         if row:
-            override = get_hot_lead_contact(row[0])
-            return _hot_lead_row_to_lead_dict(row, override)
+            return _safe_hot_lead_row_to_lead_dict(row)
 
     # 3. Exact customer name check
     sql_exact = f"SELECT {_HOT_LEAD_COLS} FROM '{hot_src}' WHERE lower(trim(customer_name)) = lower(trim(?)) LIMIT 1"
     row = conn.execute(sql_exact, [clean_q]).fetchone()
     if row:
-        override = get_hot_lead_contact(row[0])
-        return _hot_lead_row_to_lead_dict(row, override)
+        return _safe_hot_lead_row_to_lead_dict(row)
 
     # 4. Normalized corporate term match
     clean_q_term = clean_corporate_term(clean_q)
@@ -520,8 +532,7 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
         rows = conn.execute(sql_all).fetchall()
         for r in rows:
             if r[2] and clean_corporate_term(r[2]) == clean_q_term:
-                override = get_hot_lead_contact(r[0])
-                return _hot_lead_row_to_lead_dict(r, override)
+                return _safe_hot_lead_row_to_lead_dict(r)
 
     # 5. Compact alphanumeric name match
     clean_compact = re.sub(r"[^a-zA-Z0-9]", "", clean_q.lower())
@@ -531,8 +542,7 @@ def _find_hot_lead(conn: Any, query: str, lead_id: str | None = None) -> dict[st
         for r in rows:
             cand_compact = re.sub(r"[^a-zA-Z0-9]", "", (r[2] or "").lower())
             if cand_compact == clean_compact:
-                override = get_hot_lead_contact(r[0])
-                return _hot_lead_row_to_lead_dict(r, override)
+                return _safe_hot_lead_row_to_lead_dict(r)
 
     return None
 
@@ -668,8 +678,8 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
 
 def _apollo_row_to_lead_dict(r: tuple) -> dict[str, Any]:
     org_id, name, domain, _website, phone, emp_count, rev_usd, _founded, ind, specs, city, state, country, pin = r
-    rev_val = float(rev_usd) if rev_usd is not None else 0.0
-    emp_val = int(emp_count) if emp_count is not None else 0
+    rev_val = _safe_nonneg_float(rev_usd)
+    emp_val = _safe_nonneg_int(emp_count)
     trade_lanes = f"{city or ''}, {country or 'Global'} → International Gateways".strip(", ")
     
     return {
@@ -966,8 +976,8 @@ def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any
         "pin_code": row_map.get("pin_code") or "",
         "email": row_map.get("email") or "",
         "phone": row_map.get("phone") or "",
-        "total_shipments": int(total_shipments) if total_shipments is not None else 0,
-        "total_value_usd": float(total_value) if total_value is not None else 0.0,
+        "total_shipments": _safe_nonneg_int(total_shipments),
+        "total_value_usd": _safe_nonneg_float(total_value),
         "trade_lanes": row_map.get("trade_lanes") or "Global Corridors",
         "top_hs_codes": row_map.get("top_hs_codes") or "",
         "directors": row_map.get("directors") or "",
@@ -978,11 +988,17 @@ def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any
     if website_val:
         d["website"] = str(website_val).strip()
     if weight is not None:
-        d["total_weight_kg"] = float(weight)
+        d["total_weight_kg"] = _safe_nonneg_float(weight)
     partners_val = row_map.get("linked_partners")
     if partners_val:
         d["linked_partners"] = str(partners_val).strip()
     return d
+
+
+def _normalize_approach_key_part(value: str) -> str:
+    """Normalize company name for exact approach-log matching (punctuation/whitespace collapsed)."""
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
 
 def _find_historical_approach_feedback(
     lead_id: str | None = None,
@@ -993,20 +1009,25 @@ def _find_historical_approach_feedback(
         from src.api.approach_routes import load_approach_data
         data = load_approach_data()
         entities = data.get("entities", {})
-        
+
+        clean_lead_id = (lead_id or "").strip().lower()
+        clean_company = (company_name or "").strip().lower()
+        norm_company = _normalize_approach_key_part(company_name or "")
+
         target_keys = []
         if lead_id:
             target_keys.append(f"datamyne:{lead_id}")
             target_keys.append(f"datamyne_brazil:{lead_id}")
             target_keys.append(f"datamyne_turkey:{lead_id}")
+            target_keys.append(f"apollo:{lead_id}")
             target_keys.append(f"hot_leads:{lead_id}")
             target_keys.append(lead_id)
-        if company_name:
-            target_keys.append(f"datamyne:{company_name.lower()}")
-            target_keys.append(f"datamyne_brazil:{company_name.lower()}")
-            target_keys.append(f"datamyne_turkey:{company_name.lower()}")
-            target_keys.append(f"apollo:{company_name.lower()}")
-            target_keys.append(f"hot_leads:{company_name.lower()}")
+        if clean_company:
+            target_keys.append(f"datamyne:{clean_company}")
+            target_keys.append(f"datamyne_brazil:{clean_company}")
+            target_keys.append(f"datamyne_turkey:{clean_company}")
+            target_keys.append(f"apollo:{clean_company}")
+            target_keys.append(f"hot_leads:{clean_company}")
 
         found_logs: list[dict[str, Any]] = []
         for k in target_keys:
@@ -1014,24 +1035,36 @@ def _find_historical_approach_feedback(
                 found_logs = entities[k]["logs"]
                 break
 
-        if not found_logs and company_name:
-            c_lower = company_name.lower()
+        if not found_logs and (clean_lead_id or norm_company):
             for ek, ev in entities.items():
-                if c_lower in ek.lower() and ev.get("logs"):
-                    found_logs = ev["logs"]
+                logs = ev.get("logs") if isinstance(ev, dict) else None
+                if not logs:
+                    continue
+                suffix = ek.split(":", 1)[1].strip() if ":" in ek else ek.strip()
+                ev_entity_id = str(ev.get("entity_id") or "").strip().lower()
+                if clean_lead_id and (suffix.lower() == clean_lead_id or ev_entity_id == clean_lead_id):
+                    found_logs = logs
                     break
+                if norm_company:
+                    if _normalize_approach_key_part(suffix) == norm_company:
+                        found_logs = logs
+                        break
+                    ev_company = str(ev.get("company_name") or "").strip()
+                    if ev_company and _normalize_approach_key_part(ev_company) == norm_company:
+                        found_logs = logs
+                        break
 
         if found_logs:
             latest = found_logs[-1]
             note = str(latest.get("note", "") or "").strip()
-            user = str(latest.get("user_name", "Sales Coordinator") or "Sales Coordinator")
+            user = str(latest.get("user_name") or latest.get("salesperson_name") or "Sales Coordinator")
             action = str(latest.get("action", "Log Update") or "Log Update")
             follow_up = str(latest.get("next_follow_up", "") or "")
-            
+
             takeaways = f"{note}\n[Prior log: {action} by {user}]" if note else ""
             return SalesFeedback(
-                meeting_takeaways=takeaways,
-                next_action_followup=follow_up,
+                meeting_takeaways=_clip(takeaways, 4000),
+                next_action_followup=_clip(follow_up, 500),
             )
     except Exception as exc:
         logger.debug("Historical approach feedback lookup failed: %s", exc)
@@ -1368,7 +1401,7 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
             primary_mode=_clip(primary_mode, 100),
             special_handling=_clip(special_handling, 1000),
             total_shipments=0,
-            total_value_usd=lead["total_value_usd"],
+            total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
             lading_port="International Air / Ocean Hubs",
         )
 
@@ -1489,13 +1522,13 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
         cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
         if corridor == "brazil":
             cargo_strength = (
-                f"Latin America trade volumes ({lead['total_shipments']} shipments, ${lead['total_value_usd']:,.2f} USD) suit Jet Freight's "
+                f"Latin America trade volumes ({_safe_nonneg_int(lead.get('total_shipments'))} shipments, ${_safe_nonneg_float(lead.get('total_value_usd')):,.2f} USD) suit Jet Freight's "
                 "multimodal network, South America-to-India/Middle East corridors, and specialized cross-border customs brokerage."
             )
         else:
-            shipments = int(lead.get("total_shipments") or 0)
-            val_usd = float(lead.get("total_value_usd") or 0.0)
-            weight_kg = float(lead.get("total_weight_kg") or 0.0)
+            shipments = _safe_nonneg_int(lead.get("total_shipments"))
+            val_usd = _safe_nonneg_float(lead.get("total_value_usd"))
+            weight_kg = _safe_nonneg_float(lead.get("total_weight_kg"))
             subcat = lead.get("subcategory") or lead.get("category") or "commercial cargo"
             if val_usd > 0 and shipments > 0:
                 vol_note = f"({shipments} shipments, ${val_usd:,.2f} USD)"
@@ -1521,8 +1554,8 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
     cat = lead["category"]
     subcat = lead["subcategory"]
     is_pharma_chem = "Chemical" in cat or "Pharma" in cat
-    shipments_str = f"{lead['total_shipments']} shipments"
-    val_str = f"${lead['total_value_usd']:,.2f} USD"
+    shipments_str = f"{_safe_nonneg_int(lead.get('total_shipments'))} shipments"
+    val_str = f"${_safe_nonneg_float(lead.get('total_value_usd')):,.2f} USD"
 
     if is_pharma_chem:
         cargo_strength = (
@@ -1672,13 +1705,15 @@ def _find_apollo_contacts_sync(
                     len(contacts) == 0 and (time.monotonic() - started_at) < _APOLLO_S3_LOOKUP_BUDGET_SECONDS
                 )
                 search_term = cleaned_term if cleaned_term else clean_name
-                kws = extract_company_search_keywords(search_term) if unprofiled_allowed else []
+                raw_kws = extract_company_search_keywords(search_term) if unprofiled_allowed else []
+                kws = [w for w in raw_kws if w.lower() not in GENERIC_TERMS]
                 if kws:
                     where_clause = " AND ".join(["employer_name ILIKE ?" for _ in kws])
                     sql2 = f"""
                         SELECT person_name, job_title, email, linkedin_url, seniority
                         FROM '{apollo_unprofiled_src}'
                         WHERE {where_clause}
+                          AND (is_logistics_role = TRUE OR is_decision_maker = TRUE)
                         ORDER BY is_logistics_role DESC, is_decision_maker DESC, has_email DESC
                         LIMIT ?
                     """

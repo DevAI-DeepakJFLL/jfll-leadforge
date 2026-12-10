@@ -263,3 +263,142 @@ def test_set_cached_enrichment_capacity_and_eviction():
     assert len(_ENRICHMENT_CACHE) == MAX_ENRICHMENT_CACHE_SIZE
 
 
+def test_gemini_client_sets_http_options_timeout_ms():
+    """Verify _get_genai_client configures HttpOptions timeout in milliseconds matching GEMINI_TIMEOUT_SECONDS."""
+    from src.services.gemini_report_enricher import GEMINI_TIMEOUT_SECONDS, _get_genai_client
+
+    client = _get_genai_client("test-api-key")
+    assert client._api_client._http_options.timeout == int(GEMINI_TIMEOUT_SECONDS * 1000)
+
+
+def test_gemini_slow_thread_does_not_block_executor_shutdown(monkeypatch):
+    """Verify slow Gemini API calls return draft on timeout without blocking on executor.shutdown(wait=True)."""
+    import threading
+    import time
+
+    import src.services.gemini_report_enricher as enricher
+
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-valid-key")
+    monkeypatch.setattr(enricher, "GEMINI_TIMEOUT_SECONDS", 0.05)
+    clear_enrichment_cache()
+    draft = _create_sample_draft("Slow Co")
+
+    release_event = threading.Event()
+    mock_client = MagicMock()
+
+    def _slow_generate(*_args, **_kwargs):
+        release_event.wait(timeout=0.8)
+        return MagicMock(text="{}")
+
+    mock_client.models.generate_content.side_effect = _slow_generate
+
+    try:
+        with patch("src.services.gemini_report_enricher._get_genai_client", return_value=mock_client):
+            t0 = time.monotonic()
+            enriched = enricher.enrich_report_with_gemini_search(draft, "Slow Co")
+            elapsed = time.monotonic() - t0
+
+        assert enriched.header.web_grounded is False
+        assert elapsed < 0.3
+    finally:
+        release_event.set()
+
+
+def test_gemini_extract_json_handles_nested_contacts_and_trailing_citations():
+    """Verify _extract_json_block decodes nested JSON and ignores trailing grounding citation braces or extra objects."""
+    from src.services.gemini_report_enricher import _extract_json_block
+
+    unfenced_with_citations = (
+        'Analysis output:\n'
+        '{"company_name": "Acme Exports", "contacts": [{"name": "Jane", "meta": {"tier": 1}}]}\n\n'
+        'Grounding citations: {"uri": "https://example.com", "index": 1}'
+    )
+    parsed_unfenced = _extract_json_block(unfenced_with_citations)
+    assert parsed_unfenced == {
+        "company_name": "Acme Exports",
+        "contacts": [{"name": "Jane", "meta": {"tier": 1}}],
+    }
+
+    fenced_with_citation_fence = (
+        '```json\n'
+        '{"company_name": "Acme Exports", "contacts": [{"name": "Jane", "meta": {"tier": 2}}]}\n'
+        '```\n'
+        'Citations:\n'
+        '```text\n'
+        '{"source": "https://example.com"}\n'
+        '```'
+    )
+    parsed_fenced = _extract_json_block(fenced_with_citation_fence)
+    assert parsed_fenced == {
+        "company_name": "Acme Exports",
+        "contacts": [{"name": "Jane", "meta": {"tier": 2}}],
+    }
+
+    multiple_objects = '{"first": {"nested": [1, 2]}} {"second": {"other": 3}}'
+    assert _extract_json_block(multiple_objects) == {"first": {"nested": [1, 2]}}
+
+    leading_brace_noise = 'Note {unquoted_hint}: {"company_name": "Valid Co", "contacts": []}'
+    assert _extract_json_block(leading_brace_noise) == {"company_name": "Valid Co", "contacts": []}
+
+
+def test_gemini_fresh_call_preserves_manually_edited_contacts_and_handles_nulls(monkeypatch):
+    """Verify fresh API call preserves is_manually_edited contacts and converts null contact fields to fallbacks."""
+    monkeypatch.setenv("GEMINI_API_KEY", "mock-valid-key")
+    clear_enrichment_cache()
+
+    manual_contact = ContactItem(
+        name="Manually Edited Rep",
+        designation="VP Supply Chain",
+        phone="+91 98200 11111",
+        email="manual@acme.com",
+        contact_info="manual@acme.com | +91 98200 11111",
+        notes="Verified on call",
+        is_manually_edited=True,
+    )
+    draft_with_manual = _create_sample_draft("Manual Contacts Co")
+    draft_with_manual.section_4_contacts = [manual_contact]
+
+    gemini_payload = """{
+        "company_name": "Manual Contacts Co",
+        "subtitle": "Specialty Chemicals Exporter",
+        "contacts": [
+            {
+                "name": "Null Fields Rep",
+                "designation": null,
+                "contact_info": null,
+                "notes": null
+            }
+        ]
+    }"""
+
+    mock_client = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = gemini_payload
+    mock_client.models.generate_content.return_value = mock_response
+
+    with patch("src.services.gemini_report_enricher._get_genai_client", return_value=mock_client):
+        enriched_manual = enrich_report_with_gemini_search(draft_with_manual, "Manual Contacts Co")
+
+    assert enriched_manual.header.web_grounded is True
+    assert len(enriched_manual.section_4_contacts) == 1
+    assert enriched_manual.section_4_contacts[0].name == "Manually Edited Rep"
+    assert enriched_manual.section_4_contacts[0].is_manually_edited is True
+
+    # Subsequent clean draft (or fresh unedited draft) receives clean Gemini contacts without "None" strings
+    clean_draft = _create_sample_draft("Manual Contacts Co")
+    clean_draft.section_4_contacts = [
+        ContactItem(name="Generic", designation="Desk", contact_info="info@co.com", notes="Placeholder")
+    ]
+    with patch("src.services.gemini_report_enricher._get_genai_client", return_value=mock_client):
+        enriched_clean = enrich_report_with_gemini_search(clean_draft, "Manual Contacts Co")
+
+    assert len(enriched_clean.section_4_contacts) == 1
+    contact = enriched_clean.section_4_contacts[0]
+    assert contact.name == "Null Fields Rep"
+    assert contact.designation == "Supply Chain / Logistics"
+    assert contact.contact_info == "Corporate Directory"
+    assert contact.notes == "Web Grounded via Gemini 3.8 Flash"
+    assert contact.is_manually_edited is False
+
+
+

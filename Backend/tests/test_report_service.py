@@ -709,6 +709,147 @@ def test_find_lead_datamyne_by_id_preserves_enriched_columns():
     assert meron["website"] == "https://www.meron.com"
 
 
+def test_report_sales_feedback_ignores_unrelated_substring_company_and_clips_long_notes():
+    """Verify historical approach feedback matches exact entity_id / normalized company name and clips oversized notes."""
+    from unittest.mock import patch
+
+    from src.services.report_service import _find_historical_approach_feedback
+
+    # 1. Substring trap: querying 'Titan' must NOT match 'Titanium Alloys Ltd' or 'Titan Shipping Pvt Ltd'
+    unrelated_logs = {
+        "version": 1,
+        "entities": {
+            "datamyne:Titanium Alloys Ltd": {
+                "logs": [
+                    {
+                        "user_name": "Rep A",
+                        "action": "Call",
+                        "note": "Confidential note for Titanium Alloys only",
+                        "next_follow_up": "2026-12-15",
+                    }
+                ]
+            },
+            "apollo:Titan Shipping Pvt Ltd": {
+                "logs": [
+                    {
+                        "user_name": "Rep B",
+                        "action": "Email",
+                        "note": "Confidential note for Titan Shipping only",
+                        "next_follow_up": "2026-12-20",
+                    }
+                ]
+            },
+        },
+    }
+    with patch("src.api.approach_routes.load_approach_data", return_value=unrelated_logs):
+        feedback_none = _find_historical_approach_feedback(lead_id="dm-val-99999", company_name="Titan")
+        assert feedback_none.meeting_takeaways == ""
+        assert feedback_none.next_action_followup == ""
+
+    # 2. Exact normalized company name after ':' matches and oversized notes/follow-up are clipped safely
+    long_logs = {
+        "version": 1,
+        "entities": {
+            "apollo:  Acme   Exports  ": {
+                "logs": [
+                    {
+                        "user_name": "Deepak Naidu",
+                        "action": "Meeting",
+                        "note": "A" * 4500,
+                        "next_follow_up": "B" * 600,
+                    }
+                ]
+            }
+        },
+    }
+    with patch("src.api.approach_routes.load_approach_data", return_value=long_logs):
+        feedback_clipped = _find_historical_approach_feedback(lead_id="unrelated-id", company_name="ACME EXPORTS")
+        assert len(feedback_clipped.meeting_takeaways) == 4000
+        assert feedback_clipped.meeting_takeaways.startswith("AAAA")
+        assert len(feedback_clipped.next_action_followup) == 500
+        assert feedback_clipped.next_action_followup == "B" * 500
+
+
+def test_unprofiled_apollo_skips_generic_only_keywords_like_sv_freight(monkeypatch):
+    """Verify unprofiled Apollo scan skips generic-only names (S V FREIGHT) and requires logistics/DM role filter."""
+    import src.services.report_service as rs
+
+    executed: list[tuple[str, list]] = []
+
+    class FakeCursor:
+        def execute(self, sql, params=None):
+            executed.append((sql, list(params or [])))
+            return self
+
+        def fetchall(self):
+            return []
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(rs, "_get_duckdb_cursor", lambda: FakeCursor())
+    monkeypatch.setattr(rs, "_get_apollo_leads_source", lambda: "/tmp/apollo.parquet")
+    monkeypatch.setattr(rs, "_get_apollo_contacts_source", lambda: "/tmp/contacts.parquet")
+    monkeypatch.setattr(rs, "_get_apollo_unprofiled_source", lambda: "/tmp/unprofiled.parquet")
+    monkeypatch.setattr(rs, "resolve_company_ids_cached", lambda *_args, **_kwargs: [])
+
+    # 1. 'S V FREIGHT' -> only generic 'freight' remains after dropping 1-char tokens -> must skip unprofiled scan
+    executed.clear()
+    contacts_sv = rs._find_apollo_contacts("S V FREIGHT", limit=10)
+    assert contacts_sv == []
+    assert not any("employer_name" in sql for sql, _ in executed)
+
+    # 2. 'Reliance Freight' -> generic 'freight' filtered out, only '%reliance%' scanned with role filter
+    executed.clear()
+    contacts_rel = rs._find_apollo_contacts("Reliance Freight", limit=10)
+    assert contacts_rel == []
+    unprof_queries = [(sql, params) for sql, params in executed if "employer_name" in sql]
+    assert len(unprof_queries) == 1
+    unprof_sql, unprof_params = unprof_queries[0]
+    assert unprof_params == ["%reliance%", 10]
+    assert "(is_logistics_role = TRUE OR is_decision_maker = TRUE)" in unprof_sql
+
+
+def test_apollo_nan_and_negative_revenue_sanitized_to_zero():
+    """Verify NaN, Inf, and negative revenue values in Apollo leads never crash TradeLaneCommodity or _safe_nonneg_float."""
+    import math
+
+    from src.services.report_service import (
+        _apollo_row_to_lead_dict,
+        _safe_nonneg_float,
+        _synthesize_trade_lane,
+    )
+
+    assert _safe_nonneg_float(float("nan")) == 0.0
+    assert _safe_nonneg_float(float("inf")) == 0.0
+    assert _safe_nonneg_float(float("-inf")) == 0.0
+    assert _safe_nonneg_float(-250.5) == 0.0
+
+    for bad_val in (float("nan"), float("inf"), -1000.0):
+        lead = _apollo_row_to_lead_dict(
+            (
+                "556997827369642521126399",
+                "NaN Revenue Corp",
+                "nanrev.com",
+                "https://nanrev.com",
+                "",
+                50,
+                bad_val,
+                2010,
+                "Logistics",
+                "Freight",
+                "Mumbai",
+                "MH",
+                "India",
+                "400001",
+            )
+        )
+        lane = _synthesize_trade_lane(lead)
+        assert lane.total_value_usd == 0.0
+        assert math.isfinite(lane.total_value_usd)
+
+
+
 
 
 

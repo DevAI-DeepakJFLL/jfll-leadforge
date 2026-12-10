@@ -293,5 +293,64 @@ def test_find_apollo_contacts_s3_wall_timeout_returns_empty_without_blocking(mon
     assert elapsed < 0.25
 
 
+def test_docx_skips_non_numeric_placeholder_in_phone_column():
+    """Verify DOCX contact table renders '—' instead of non-numeric placeholders or LinkedIn URLs in the Phone column."""
+    import docx
+
+    from src.api.report_models import (
+        ClientReportData,
+        ContactItem,
+        ReportHeader,
+    )
+    from src.services.report_docx_generator import generate_docx_stream
+
+    report = ClientReportData(
+        header=ReportHeader(
+            company_name="Placeholder Check Corp",
+            subtitle="Test Prospect",
+            date="09-12-2026",
+        ),
+        section_4_contacts=[
+            ContactItem(
+                name="Placeholder Row",
+                designation="Supply Chain Manager",
+                contact_info="[Enter email / phone]",
+                notes="Placeholder",
+            ),
+            ContactItem(
+                name="Apollo Verified Row",
+                designation="VP Logistics",
+                contact_info="Apollo Verified",
+                notes="Apollo",
+            ),
+            ContactItem(
+                name="LinkedIn URL Row",
+                designation="Logistics Lead",
+                contact_info="https://www.linkedin.com/in/jane-doe-12345",
+                notes="LinkedIn",
+            ),
+            ContactItem(
+                name="Real Phone Row",
+                designation="Director",
+                contact_info="+91 98200 54321",
+                notes="Direct",
+            ),
+        ],
+    )
+
+    stream = generate_docx_stream(report)
+    doc = docx.Document(stream)
+    contact_tables = [t for t in doc.tables if any("Email ID" in c.text for r in t.rows for c in r.cells)]
+    assert len(contact_tables) == 1
+    c_tbl = contact_tables[0]
+
+    rows_by_name = {row.cells[0].text.strip(): [cell.text.strip() for cell in row.cells] for row in c_tbl.rows[1:]}
+    assert rows_by_name["Placeholder Row"][2] == "—"
+    assert rows_by_name["Apollo Verified Row"][2] == "—"
+    assert rows_by_name["LinkedIn URL Row"][2] == "—"
+    assert rows_by_name["Real Phone Row"][2] == "+91 98200 54321"
+
+
+
 
 
