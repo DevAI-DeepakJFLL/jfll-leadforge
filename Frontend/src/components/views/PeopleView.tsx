@@ -7,6 +7,7 @@ import {
   LeadsTable,
 } from '@/components/leads';
 import { LeadsResponse, Lead, FilterParams, LeadStatus, AudienceTab } from '@/types/lead';
+import { UserSession, isViewerUser } from '@/types/auth';
 
 export interface PeopleViewProps {
   filters: FilterParams;
@@ -44,6 +45,8 @@ export interface PeopleViewProps {
   onCloseMobile: () => void;
   isSidebarCollapsed?: boolean;
   onToggleSidebarCollapse?: () => void;
+  currentUser?: UserSession | null;
+  isViewer?: boolean;
 }
 
 export const PeopleView: React.FC<PeopleViewProps> = ({
@@ -82,7 +85,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   onCloseMobile,
   isSidebarCollapsed = false,
   onToggleSidebarCollapse,
+  currentUser,
+  isViewer,
 }) => {
+  const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
       {/* Left Filter Sidebar matching Ref.jpg */}
@@ -125,11 +131,13 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           onSelectAllPage={onSelectAllPage}
           onSelectAllTotal={onSelectAllTotal}
           onDeselectAll={onDeselectAll}
-          onExport={onExport}
+          onExport={isViewerRole ? undefined : onExport}
           isExporting={isExporting}
           searchQuery={filters.q || ''}
           onSearchChange={onSearchChange}
           searchPlaceholder="Search leads by name, title, location..."
+          currentUser={currentUser}
+          isViewer={isViewerRole}
         />
 
         {/* Active Filter Chips Bar */}

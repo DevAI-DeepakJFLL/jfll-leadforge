@@ -1,4 +1,4 @@
-import { UserSession, AUTHORIZED_USERS } from '@/types/auth';
+import { UserSession, AUTHORIZED_USERS, hasUserPermission } from '@/types/auth';
 import { logger } from '@/utils/logger';
 import { API_BASE_URL } from '@/config/api';
 import { getDeviceFingerprint } from '@/utils/antiBotGuard';
@@ -18,9 +18,6 @@ export const DEFAULT_ANONYMOUS_SESSION: UserSession = {
   role: 'Team Member',
   token: '',
 };
-
-const isProdEnv = (): boolean =>
-  typeof import.meta !== 'undefined' && Boolean(import.meta.env?.PROD);
 
 function parseValidSession(raw: string | null): UserSession | null {
   if (!raw) return null;
@@ -263,7 +260,7 @@ export async function loginUser(credentials: LoginCredentials): Promise<UserSess
       throw err;
     }
 
-    if (isProdEnv()) {
+    if (import.meta.env.PROD) {
       throw new AuthError('Authentication server unreachable. Please verify network connectivity and try again.');
     }
 
@@ -389,7 +386,7 @@ export async function setUserPassword(email: string, newPassword: string): Promi
       throw err;
     }
 
-    if (isProdEnv()) {
+    if (import.meta.env.PROD) {
       throw new AuthError('Unable to reach authentication server to set password.');
     }
 
@@ -414,57 +411,9 @@ export async function setUserPassword(email: string, newPassword: string): Promi
 
 /**
  * Evaluates whether an active user session has permission for a specific feature or operation.
- * 
- * Rules:
- * - If session is null: returns false.
- * - If session.role is "Root Admin" or "Tech Lead": returns true.
- * - If session.role is "Leadership": returns true for all except user management ('manage_users').
- * - If session.role is "Viewer": returns false for 'export_csv', 'export_docx', 'log_approach', 'enrich_web', 'admin_portal', 'manage_users'.
- * - Otherwise returns true for standard operations.
+ * Delegates to the canonical RBAC role/session permission evaluator in `@/types/auth`.
  */
-export function hasUserPermission(session: UserSession | null, perm: string): boolean {
-  if (!session || !session.role) {
-    return false;
-  }
-
-  const role = session.role.trim().toLowerCase();
-  const normalizedPerm = perm.trim().toLowerCase();
-
-  // Root Admin and Tech Lead (and Admin) have universal access
-  if (role === 'root admin' || role === 'tech lead' || role === 'admin') {
-    return true;
-  }
-
-  // Leadership has all permissions except user management
-  if (role === 'leadership') {
-    return normalizedPerm !== 'manage_users';
-  }
-
-  // Viewer role is strictly restricted from exports, logging approaches, enrichment, and admin
-  if (role === 'viewer') {
-    const viewerForbidden = [
-      'export_csv',
-      'export_docx',
-      'log_approach',
-      'enrich_web',
-      'admin_portal',
-      'manage_users',
-    ];
-    if (viewerForbidden.includes(normalizedPerm)) {
-      return false;
-    }
-    return true;
-  }
-
-  // If session carries explicit permission grants
-  if (Array.isArray(session.permissions) && session.permissions.length > 0) {
-    return session.permissions.some((p) => p.toLowerCase() === normalizedPerm);
-  }
-
-  // Standard business operations permitted for operational roles
-  const adminOnlyPerms = ['admin_portal', 'manage_users'];
-  return !adminOnlyPerms.includes(normalizedPerm);
-}
+export { hasUserPermission };
 
 /**
  * Custom event name fired when the active session is superseded by another device.

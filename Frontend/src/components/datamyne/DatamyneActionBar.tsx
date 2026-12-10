@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Download, CheckSquare, Square, MinusSquare, Loader2, Search, X, FileSpreadsheet, ShieldAlert } from 'lucide-react';
-import { UserSession } from '@/types/auth';
+import { UserSession, isViewerUser } from '@/types/auth';
 import { DatamyneDatasetType } from '@/types/datamyneLead';
 
 export interface DatamyneActionBarProps {
@@ -46,7 +46,7 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
   activeDataset = 'valid',
   onChangeDataset,
 }) => {
-  const isViewerUser = Boolean(isViewer || currentUser?.role === 'Viewer');
+  const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [localQuery, setLocalQuery] = useState(searchQuery);
@@ -212,7 +212,7 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
           </div>
         )}
 
-        {isViewerUser && (
+        {isViewerRole && (
           <span
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-medium"
             title="Viewing Mode · Contact Admin for Export Privileges"
@@ -225,17 +225,17 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
 
         {onDownloadSummaryReport && (
           <button
-            onClick={onDownloadSummaryReport}
-            disabled={isExportingSummary || isViewerUser}
+            onClick={isViewerRole ? undefined : onDownloadSummaryReport}
+            disabled={isExportingSummary || isViewerRole}
             className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-all text-xs shadow-2xs ${
-              isViewerUser
+              isViewerRole
                 ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed opacity-60'
                 : selectedCount > 0
                 ? 'border-apollo/30 text-apollo bg-apollo/10 hover:bg-apollo/20 active:bg-apollo/25 cursor-pointer'
                 : 'border-slate-300 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer'
             } disabled:opacity-50 disabled:cursor-not-allowed`}
             title={
-              isViewerUser
+              isViewerRole
                 ? 'Viewing Mode · Contact Admin for Export Privileges'
                 : selectedCount > 0
                 ? `Download senior management executive summary report for ${selectedCount} selected lead${selectedCount > 1 ? 's' : ''}`
@@ -246,7 +246,7 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
             {isExportingSummary ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-apollo" />
             ) : (
-              <FileSpreadsheet className={`w-3.5 h-3.5 ${isViewerUser ? 'text-slate-400' : selectedCount > 0 ? 'text-apollo' : 'text-slate-600'}`} />
+              <FileSpreadsheet className={`w-3.5 h-3.5 ${isViewerRole ? 'text-slate-400' : selectedCount > 0 ? 'text-apollo' : 'text-slate-600'}`} />
             )}
             <span className="hidden sm:inline">
               {`Summary Report${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
@@ -258,15 +258,15 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
         )}
 
         <button
-          onClick={onExport}
-          disabled={isExporting || isViewerUser}
+          onClick={isViewerRole ? undefined : onExport}
+          disabled={isExporting || isViewerRole}
           className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-colors text-xs shadow-2xs ${
-            isViewerUser
+            isViewerRole
               ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed opacity-60'
               : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer'
           } disabled:opacity-50 disabled:cursor-not-allowed`}
           title={
-            isViewerUser
+            isViewerRole
               ? 'Viewing Mode · Contact Admin for Export Privileges'
               : 'Export filtered records to clean CSV'
           }

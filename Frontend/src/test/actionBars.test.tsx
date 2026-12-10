@@ -204,4 +204,54 @@ describe('Table Action Bars with Inline Search Bar', () => {
     expect(html).toContain('Viewing Mode · Contact Admin for Export Privileges');
     expect(html).toContain('opacity-60');
   });
+
+  it('disables export case-insensitively for viewer roles across TableActionBar, DatamyneActionBar, and JfllCustomerActionBar', () => {
+    const lowercaseViewer = { email: 'viewer@jfll.com', name: 'Viewer', role: ' viewer ', token: 'tok' };
+
+    const tableHtml = renderToString(
+      <TableActionBar
+        selectedCount={1}
+        totalOnPage={10}
+        isAllOnPageSelected={false}
+        isIndeterminate={false}
+        onExport={() => {}}
+        currentUser={lowercaseViewer}
+      />
+    );
+    expect(tableHtml).toContain('Viewing Mode · Contact Admin for Export Privileges');
+    expect(tableHtml).toContain('opacity-60');
+    expect(tableHtml).toContain('disabled=""');
+
+    const datamyneHtml = renderToString(
+      <DatamyneActionBar
+        selectedCount={1}
+        totalOnPage={10}
+        isAllOnPageSelected={false}
+        isIndeterminate={false}
+        onToggleSelectAllPage={() => {}}
+        onDeselectAll={() => {}}
+        onExport={() => {}}
+        onDownloadSummaryReport={() => {}}
+        currentUser={lowercaseViewer}
+      />
+    );
+    expect(datamyneHtml).toContain('Viewing Mode · Contact Admin for Export Privileges');
+    expect(datamyneHtml).toContain('opacity-60');
+
+    const jfllHtml = renderToString(
+      <JfllCustomerActionBar
+        selectedCount={1}
+        totalOnPage={10}
+        isAllOnPageSelected={false}
+        isIndeterminate={false}
+        onToggleSelectAllPage={() => {}}
+        onDeselectAll={() => {}}
+        onExport={() => {}}
+        onDownloadSummaryReport={() => {}}
+        currentUser={lowercaseViewer}
+      />
+    );
+    expect(jfllHtml).toContain('Viewing Mode · Contact Admin for Export Privileges');
+    expect(jfllHtml).toContain('opacity-60');
+  });
 });

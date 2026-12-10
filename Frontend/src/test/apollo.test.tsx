@@ -1,8 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 
 import {
   queryApolloLeads,
+  fetchApolloLeadsFromApi,
   exportApolloLeadsCsv,
   queryCompanyContactsLocal,
   fetchCompanyContacts,
@@ -628,6 +629,80 @@ describe('Apollo Sourcing Tool Suite', () => {
       } finally {
         global.fetch = originalFetch;
       }
+    });
+
+    describe('auth and production fail-closed error handling', () => {
+      const originalFetch = global.fetch;
+
+      afterEach(() => {
+        global.fetch = originalFetch;
+        vi.unstubAllEnvs();
+      });
+
+      it('rethrows 401/403 from fetchApolloLeadsFromApi instead of returning starter data', async () => {
+        for (const status of [401, 403]) {
+          global.fetch = vi.fn().mockResolvedValue({
+            ok: false,
+            status,
+            json: async () => ({ detail: `HTTP ${status} denied` }),
+          } as unknown as Response);
+
+          await expect(fetchApolloLeadsFromApi({ q: 'Boeing' })).rejects.toThrow(
+            new RegExp(`${status}`)
+          );
+        }
+      });
+
+      it('rethrows 401/403 from fetchCompanyContacts instead of returning starter contacts', async () => {
+        for (const status of [401, 403]) {
+          global.fetch = vi.fn().mockResolvedValue({
+            ok: false,
+            status,
+            json: async () => ({ detail: `HTTP ${status} denied` }),
+          } as unknown as Response);
+
+          await expect(
+            fetchCompanyContacts('54a1229169702d9a8b695403', 'Boeing')
+          ).rejects.toThrow(new RegExp(`${status}`));
+        }
+      });
+
+      it('rethrows 401/403 from fetchApolloPeopleLeads instead of swallowing into starter data', async () => {
+        for (const status of [401, 403]) {
+          global.fetch = vi.fn().mockResolvedValue({
+            ok: false,
+            status,
+            json: async () => ({ detail: `HTTP ${status} denied` }),
+          } as unknown as Response);
+
+          await expect(fetchApolloPeopleLeads({ q: 'The Home Depot' })).rejects.toThrow(
+            new RegExp(`${status}`)
+          );
+        }
+      });
+
+      it('rethrows 500 and network errors in PROD across Apollo API functions instead of falling back to starter rows', async () => {
+        vi.stubEnv('PROD', true);
+
+        global.fetch = vi.fn().mockResolvedValue({
+          ok: false,
+          status: 500,
+          json: async () => ({ detail: 'Upstream DuckDB failure' }),
+        } as unknown as Response);
+
+        await expect(fetchApolloLeadsFromApi({ q: 'Boeing' })).rejects.toThrow('500');
+        await expect(
+          fetchCompanyContacts('54a1229169702d9a8b695403', 'Boeing')
+        ).rejects.toThrow('500');
+        await expect(fetchApolloPeopleLeads({ q: 'The Home Depot' })).rejects.toThrow('500');
+
+        global.fetch = vi.fn().mockRejectedValue(new Error('Network down'));
+        await expect(fetchApolloLeadsFromApi({ q: 'Boeing' })).rejects.toThrow('Network down');
+        await expect(
+          fetchCompanyContacts('54a1229169702d9a8b695403', 'Boeing')
+        ).rejects.toThrow('Network down');
+        await expect(fetchApolloPeopleLeads({ q: 'The Home Depot' })).rejects.toThrow('Network down');
+      });
     });
   });
 

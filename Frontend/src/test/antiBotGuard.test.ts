@@ -241,4 +241,28 @@ describe('Anti-Bot & Headless Browser Detection Guard', () => {
     // Ensure self-unban button is gone
     expect(container.textContent).not.toContain('Restore Browser Access');
   });
+
+  it('does not bypass antiBotGuard via spoofed sessionStorage email', () => {
+    (globalThis.window as unknown as {
+      sessionStorage: { getItem: (k: string) => string | null };
+    }).sessionStorage.getItem = (k: string) =>
+      k === 'apollo_leads_session'
+        ? JSON.stringify({
+            email: 'deepak@jfll.com',
+            role: 'Tech Lead',
+            token: 'forged.jwt.token',
+          })
+        : null;
+
+    poisonMachineStorage();
+    Object.defineProperty(navigator, 'webdriver', {
+      value: true,
+      configurable: true,
+      writable: true,
+    });
+
+    const result = isAutomatedBrowser();
+    expect(result.isBot).toBe(true);
+    expect(isMachineLocallyPoisoned()).toBe(true);
+  });
 });

@@ -205,23 +205,6 @@ export function isAutomatedBrowser(): BotDetectionResult {
     return { isBot: false };
   }
 
-  // Root Administrator Session Bypass:
-  // Active sessions belonging to root administrators are never locked out.
-  try {
-    if (window.sessionStorage) {
-      const rawSession = window.sessionStorage.getItem('apollo_leads_session');
-      if (rawSession) {
-        const sess = JSON.parse(rawSession);
-        const email = sess?.email?.toLowerCase();
-        const hasOnlineToken = typeof sess?.token === 'string' && sess.token.length > 0 && !sess.token.startsWith('offline_session_');
-        if (hasOnlineToken && (email === 'deepak@jfll.com' || email === 'tyra.theknath@jfll.com')) {
-          clearMachinePoisonPill();
-          return { isBot: false };
-        }
-      }
-    }
-  } catch {}
-
   const fingerprint = getDeviceFingerprint();
 
   // 0. Check for existing machine poison pill
@@ -389,7 +372,7 @@ export function renderBotBlockScreen(reason?: string, fingerprint?: string): voi
 
   const adminHelp = document.createElement('div');
   adminHelp.textContent =
-    'To request access, please share your Device Reference ID with an administrator (deepak@jfll.com).';
+    'To request access, please share your Device Reference ID with an administrator.';
   footer.appendChild(adminHelp);
 
   const verifyBtn = document.createElement('button');

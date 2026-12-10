@@ -21,7 +21,7 @@ import {
 import { ToastProvider, useToast, ErrorBoundary } from '@/components/ui';
 import { LoginPage } from '@/components/auth/LoginPage';
 import { SessionSupersededModal } from '@/components/auth/SessionSupersededModal';
-import { UserSession, canAccessJfllCustomers } from '@/types/auth';
+import { UserSession, canAccessJfllCustomers, isViewerUser } from '@/types/auth';
 import {
   getStoredSession,
   setStoredSession,
@@ -455,6 +455,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 
   // Functional CSV Export download handler with direct client-side generation
   const handleExportCsv = async () => {
+    if (isViewerUser(currentUser)) return;
     try {
       setIsExporting(true);
 
@@ -613,6 +614,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportJfllCsv = () => {
+    if (isViewerUser(currentUser)) return;
     try {
       setIsExportingJfll(true);
       const selected = selectedJfllIds
@@ -825,6 +827,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportDatamyneCsv = () => {
+    if (isViewerUser(currentUser)) return;
     try {
       setIsExportingDatamyne(true);
       const allLeads = getLoadedDatamyneDataset();
@@ -979,6 +982,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportApolloDbCsv = () => {
+    if (isViewerUser(currentUser)) return;
     try {
       setIsExportingApolloDb(true);
       const selected = selectedApolloDbIds
@@ -1535,6 +1539,8 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           onToggleSidebarCollapse={toggleSidebarCollapse}
           isMobileOpen={isMobileFilterOpen}
           onCloseMobile={() => setIsMobileFilterOpen(false)}
+          currentUser={currentUser}
+          isViewer={isViewerUser(currentUser)}
         />
       )}
 

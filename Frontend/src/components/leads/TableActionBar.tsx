@@ -6,6 +6,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
+import { UserSession, isViewerUser } from '@/types/auth';
 
 export interface TableActionBarProps {
   selectedCount: number;
@@ -23,7 +24,7 @@ export interface TableActionBarProps {
   onSearchChange?: (query: string) => void;
   searchPlaceholder?: string;
   className?: string;
-  currentUser?: { role?: string } | null;
+  currentUser?: UserSession | { role?: string } | null;
   isViewer?: boolean;
 }
 
@@ -46,7 +47,7 @@ export const TableActionBar: React.FC<TableActionBarProps> = ({
   currentUser,
   isViewer,
 }) => {
-  const isViewerUser = Boolean(isViewer || currentUser?.role === 'Viewer');
+  const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
   const [activeMenu, setActiveMenu] = useState<'select' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -225,15 +226,15 @@ export const TableActionBar: React.FC<TableActionBarProps> = ({
         {/* Export (CSV) */}
         <button
           type="button"
-          onClick={onExport}
-          disabled={isExporting || isViewerUser}
+          onClick={isViewerRole ? undefined : onExport}
+          disabled={isExporting || isViewerRole}
           className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md shadow-2xs transition-colors focus:outline-none focus:ring-2 focus:ring-apollo/20 ${
-            isViewerUser
+            isViewerRole
               ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-60'
               : 'text-slate-700 bg-white hover:bg-slate-50 hover:text-slate-900 border border-slate-200 cursor-pointer disabled:opacity-50'
           }`}
           title={
-            isViewerUser
+            isViewerRole
               ? 'Viewing Mode · Contact Admin for Export Privileges'
               : 'Download leads dataset as RFC-4180 CSV'
           }

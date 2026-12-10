@@ -19,6 +19,44 @@ import { getAuthHeaders } from '@/services/authService';
 
 const getAuthHeader = () => getAuthHeaders({ json: false });
 
+const isProdEnv = (): boolean =>
+  typeof import.meta !== 'undefined' && import.meta.env?.PROD === true;
+
+export class ApolloApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+    this.name = 'ApolloApiError';
+  }
+}
+
+async function buildApolloApiError(res: Response, context: string): Promise<ApolloApiError> {
+  let detail = '';
+  if (typeof res.json === 'function') {
+    try {
+      const errJson = await res.json();
+      if (errJson?.detail) detail = String(errJson.detail);
+    } catch {
+      // Ignore non-JSON error body
+    }
+  }
+  const message = detail
+    ? `${context} (HTTP ${res.status}): ${detail}`
+    : `${context} (HTTP ${res.status})`;
+  return new ApolloApiError(message, res.status);
+}
+
+/**
+ * Throws immediately on 401/403 (all environments) or any non-OK HTTP status in production.
+ */
+async function throwIfUnrecoverableApolloResponse(res: Response, apiLabel: string): Promise<void> {
+  if (res.status === 401 || res.status === 403) {
+    throw await buildApolloApiError(res, `Authentication required for ${apiLabel}`);
+  }
+  if (isProdEnv()) {
+    throw await buildApolloApiError(res, `${apiLabel} request failed`);
+  }
+}
+
 /**
  * Filter and query Apollo leads from local in-memory starter data.
  * Used for offline resilience, testing, and instant feedback.
@@ -247,14 +285,19 @@ export async function fetchApolloLeadsFromApi(
         },
         totalFormatted,
       };
-    } else {
-      logger.warn('APOLLO', `API returned ${response.status}. Falling back to starter dataset.`);
     }
+
+    await throwIfUnrecoverableApolloResponse(response, 'Apollo leads API');
+
+    logger.warn('APOLLO', `API returned ${response.status}. Falling back to starter dataset.`);
   } catch (err) {
+    if (err instanceof ApolloApiError || isProdEnv()) {
+      throw err;
+    }
     logger.warn('APOLLO', 'Failed to reach Apollo API endpoint. Falling back to starter data.', { err });
   }
 
-  // Seamless fallback to starter data
+  // Seamless fallback to starter data in non-production offline mode
   return queryApolloLeads(params);
 }
 
@@ -491,10 +534,12 @@ export async function fetchCompanyContacts(
         };
       }
 
-      // If backend returned 0 items, check if local starter data has contacts for this company
-      const localResult = queryCompanyContactsLocal(organizationId, companyName, options);
-      if (localResult.totalRecords > 0) {
-        return localResult;
+      // If backend returned 0 items in non-production dev mode, check starter contacts fallback
+      if (!isProdEnv()) {
+        const localResult = queryCompanyContactsLocal(organizationId, companyName, options);
+        if (localResult.totalRecords > 0) {
+          return localResult;
+        }
       }
 
       return {
@@ -505,14 +550,19 @@ export async function fetchCompanyContacts(
         hasNext: false,
         items: [],
       };
-    } else {
-      logger.warn('APOLLO', `Contacts API returned ${response.status}. Falling back to starter contacts.`);
     }
+
+    await throwIfUnrecoverableApolloResponse(response, 'Apollo contacts API');
+
+    logger.warn('APOLLO', `Contacts API returned ${response.status}. Falling back to starter contacts.`);
   } catch (err) {
+    if (err instanceof ApolloApiError || isProdEnv()) {
+      throw err;
+    }
     logger.warn('APOLLO', 'Failed to reach contacts API endpoint. Falling back to starter contacts.', { err });
   }
 
-  // Seamless fallback to local starter contacts
+  // Seamless fallback to local starter contacts in non-production offline mode
   return queryCompanyContactsLocal(organizationId, companyName, options);
 }
 
@@ -1243,17 +1293,20 @@ export async function fetchApolloPeopleLeads(params: PeopleLeadsFilterOptions = 
           },
         };
       }
+      await throwIfUnrecoverableApolloResponse(retryResponse, 'Apollo contacts API');
       logger.warn('APOLLO', `Apollo contacts retry returned ${retryResponse.status}. Falling back to preloaded data.`);
-    } else if (response.status === 401 || response.status === 403) {
-      throw new Error(`Authentication required for Apollo contacts API (HTTP ${response.status}).`);
     } else {
+      await throwIfUnrecoverableApolloResponse(response, 'Apollo contacts API');
       logger.warn('APOLLO', `Apollo contacts API returned ${response.status}. Falling back to preloaded data.`);
     }
   } catch (err) {
+    if (err instanceof ApolloApiError || isProdEnv()) {
+      throw err;
+    }
     logger.warn('APOLLO', 'Failed to reach Apollo contacts API endpoint. Falling back to preloaded data.', { err });
   }
 
-  // Fallback to preloaded starter data if offline or network error
+  // Fallback to preloaded starter data if offline or network error in non-production mode
   return queryApolloPeopleLeadsLocal({
     ...params,
     limit: effectiveLimit,

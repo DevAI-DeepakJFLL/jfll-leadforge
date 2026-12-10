@@ -562,7 +562,7 @@ describe('authService', () => {
       expect(hasUserPermission(viewer, 'manage_users')).toBe(false);
     });
 
-    it('allows standard operations for Commercial and Operations roles', () => {
+    it('allows standard operations for Commercial and enforces backend parity for Operations', () => {
       const commercial: UserSession = { email: 'snehal.birje@jfll.com', name: 'Snehal', role: 'Commercial', token: 'tok' };
 
       expect(hasUserPermission(commercial, 'view_leads')).toBe(true);
@@ -570,6 +570,32 @@ describe('authService', () => {
       expect(hasUserPermission(commercial, 'export_csv')).toBe(true);
       expect(hasUserPermission(commercial, 'admin_portal')).toBe(false);
       expect(hasUserPermission(commercial, 'manage_users')).toBe(false);
+
+      const operations: UserSession = { email: 'akash.dhara@jfll.com', name: 'Akash', role: 'Operations', token: 'tok' };
+      expect(hasUserPermission(operations, 'view_leads')).toBe(true);
+      expect(hasUserPermission(operations, 'log_approach')).toBe(true);
+      expect(hasUserPermission(operations, 'generate_report')).toBe(true);
+      expect(hasUserPermission(operations, 'export_docx')).toBe(true);
+      expect(hasUserPermission(operations, 'export_csv')).toBe(false);
+      expect(hasUserPermission(operations, 'enrich_web')).toBe(false);
+      expect(hasUserPermission(operations, 'admin_portal')).toBe(false);
+    });
+
+    it('fails closed for unrecognized roles without explicit permissions and honors explicit session.permissions overrides', () => {
+      const unknownUser: UserSession = { email: 'guest@jfll.com', name: 'Guest', role: 'Guest', token: 'tok' };
+      expect(hasUserPermission(unknownUser, 'view_leads')).toBe(false);
+      expect(hasUserPermission(unknownUser, 'export_csv')).toBe(false);
+
+      const restrictedLeader: UserSession = {
+        email: 'tyra.theknath@jfll.com',
+        name: 'Tyra',
+        role: 'Leadership',
+        token: 'tok',
+        permissions: ['view_leads'],
+      };
+      expect(hasUserPermission(restrictedLeader, 'view_leads')).toBe(true);
+      expect(hasUserPermission(restrictedLeader, 'admin_portal')).toBe(false);
+      expect(hasUserPermission(restrictedLeader, 'export_csv')).toBe(false);
     });
 
     it('respects explicit permissions array if provided in user session', () => {

@@ -50,8 +50,8 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   const [reqError, setReqError] = useState('');
   const [reqSuccessMsg, setReqSuccessMsg] = useState('');
 
-  // Demo users for quick selection
-  const demoUsers = AUTHORIZED_USERS.slice(0, 4);
+  // Demo users for quick selection (strictly excluded from production bundles)
+  const demoUsers = import.meta.env.PROD ? [] : AUTHORIZED_USERS.slice(0, 4);
 
   const performLogin = async (targetEmail: string, targetPassword?: string) => {
     const trimmedEmail = targetEmail.trim();
@@ -125,6 +125,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
   };
 
   const handleDemoUserClick = (demoEmail: string, demoPassword?: string) => {
+    if (import.meta.env.PROD) return;
     setEmail(demoEmail);
     setPassword(demoPassword || DEFAULT_DEMO_PASSWORD);
     setErrorMessage('');
@@ -557,7 +558,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLoginSuccess }) => {
                 </form>
 
                 {/* Demo Quick-Fill Pill Buttons - strictly isolated to local development environments */}
-                {Boolean(import.meta.env.DEV && demoUsers.length > 0) && (
+                {Boolean(!import.meta.env.PROD && import.meta.env.DEV && demoUsers.length > 0) && (
                   <div className="mt-4 pt-3 border-t border-slate-100">
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
