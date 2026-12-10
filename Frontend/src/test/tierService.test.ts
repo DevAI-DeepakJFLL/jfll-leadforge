@@ -314,5 +314,17 @@ describe('Tier Service Suite', () => {
       expect(capturedUrl).toContain('transport_modes=Air');
     });
   });
+
+  it('breaks circular dependency with datamyneService and removes dead loadFullTierDataset', async () => {
+    const tierModule = await import('@/services/tierService');
+    expect((tierModule as Record<string, unknown>).loadFullTierDataset).toBeUndefined();
+
+    const tierServiceSource = fs.readFileSync(
+      path.resolve(__dirname, '../services/tierService.ts'),
+      'utf8'
+    );
+    expect(tierServiceSource).not.toContain('datamyneService');
+    expect(tierServiceSource).toContain('@/utils/cityUtils');
+  });
 });
 

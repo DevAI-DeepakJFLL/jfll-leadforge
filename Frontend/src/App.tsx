@@ -77,9 +77,93 @@ import {
 } from '@/services/approachLogService';
 import { LeadStatusTrackerView, QuickAddLeadModal } from '@/components/tracker';
 import { createTrackedLead, clearLeadTrackerCache } from '@/services/leadTrackerService';
-import { LeadTrackerCreatePayload } from '@/types/leadTracker';
+import { LeadTrackerCreatePayload, STANDARD_SALES_REPS } from '@/types/leadTracker';
 import { GatewayHubId } from '@/types/freightCommodities';
 import { HotLead, HotLeadSegment, HotLeadRegionId } from '@/types/hotLeads';
+
+export const MAX_SELECTION_CACHE_SIZE = 500;
+export const BULK_STATUS_THROTTLE_MS = 60_000;
+
+export function updateBoundedSelectionMap<T extends { id: string }>(
+  map: Map<string, T>,
+  entries: T[],
+  selectedIds: Set<string>,
+  maxSize: number = MAX_SELECTION_CACHE_SIZE
+): void {
+  for (const item of entries) {
+    map.delete(item.id);
+    map.set(item.id, item);
+  }
+  if (map.size <= maxSize) return;
+  for (const key of map.keys()) {
+    if (map.size <= maxSize) break;
+    if (!selectedIds.has(key)) {
+      map.delete(key);
+    }
+  }
+}
+
+export function shouldRefreshBulkStatus(
+  lastFetchedAt: Record<string, number>,
+  entityType: ApproachEntityType,
+  nowMs: number = Date.now(),
+  ttlMs: number = BULK_STATUS_THROTTLE_MS
+): boolean {
+  const prev = lastFetchedAt[entityType];
+  return !prev || nowMs - prev >= ttlMs;
+}
+
+export function buildTrackerAssignPayload(
+  lead: DatamyneLead | ApolloLead,
+  currentUser?: UserSession | null
+): LeadTrackerCreatePayload {
+  const isApollo = 'organization_name' in lead;
+  const companyName = isApollo ? lead.organization_name : lead.company_name;
+  const phone = lead.phone || null;
+  const email = !isApollo && (lead as DatamyneLead).email ? (lead as DatamyneLead).email : null;
+  const entityId = isApollo
+    ? (lead as ApolloLead).organization_id || null
+    : (lead as DatamyneLead).id
+    ? String((lead as DatamyneLead).id)
+    : null;
+
+  const userName = currentUser?.name?.trim() || '';
+  const userEmail = currentUser?.email?.trim() || '';
+  const matchedRep = STANDARD_SALES_REPS.find(
+    (r) =>
+      (userName && r.name.toLowerCase() === userName.toLowerCase()) ||
+      (userEmail && r.email.toLowerCase() === userEmail.toLowerCase())
+  );
+  const resolvedBranch = matchedRep
+    ? matchedRep.branch === 'Delhi'
+      ? 'Delhi NCR'
+      : matchedRep.branch
+    : 'Mumbai';
+  const assignee = userName || userEmail || 'Sales Coordinator';
+
+  return {
+    company_name: companyName,
+    assigned_to: assignee,
+    assigned_to_email: userEmail || null,
+    branch: resolvedBranch,
+    contact_person:
+      !isApollo && (lead as DatamyneLead).directors
+        ? extractFirstDirectorName((lead as DatamyneLead).directors)
+        : null,
+    contact_phone: phone,
+    contact_email: email,
+    status: 'Assigned',
+    transport_mode:
+      !isApollo && (lead as DatamyneLead).transport_mode === 'Ocean'
+        ? 'Ocean FCL'
+        : 'Air Freight',
+    routing_type: 'Not Specified',
+    assigned_by: userName || userEmail || '',
+    linked_entity_type: isApollo ? 'apollo' : 'datamyne',
+    linked_entity_id: entityId,
+    feedback_notes: `Assigned from ${isApollo ? 'Apollo database' : 'DataMyne intelligence'}.`,
+  };
+}
 
 
 const DEFAULT_ADMIN_TOP_TAB = 'jfll-customers';
@@ -438,10 +522,18 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     setRowSelection({});
   };
 
+  const rowSelectionRef = useRef<RowSelectionState>(rowSelection);
+  rowSelectionRef.current = rowSelection;
   const selectedPeopleMapRef = useRef<Map<string, Lead>>(new Map());
   useEffect(() => {
-    (data?.items || []).forEach((l) => selectedPeopleMapRef.current.set(l.id, l));
-    items.forEach((l) => selectedPeopleMapRef.current.set(l.id, l));
+    const activeIds = new Set(
+      Object.keys(rowSelectionRef.current).filter((id) => rowSelectionRef.current[id])
+    );
+    updateBoundedSelectionMap(
+      selectedPeopleMapRef.current,
+      [...(data?.items || []), ...items],
+      activeIds
+    );
   }, [data?.items, items]);
 
   // Indexed unified map of leads in memory for O(1) lookups during batch operations
@@ -582,9 +674,14 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 
   // JFLL Selection calculations + cross-page selection cache
   const jfllItems = jfllQuery.items;
+  const jfllRowSelectionRef = useRef<RowSelectionState>(jfllRowSelection);
+  jfllRowSelectionRef.current = jfllRowSelection;
   const selectedJfllMapRef = useRef<Map<string, JfllCustomer>>(new Map());
   useEffect(() => {
-    jfllItems.forEach((c) => selectedJfllMapRef.current.set(c.id, c));
+    const activeIds = new Set(
+      Object.keys(jfllRowSelectionRef.current).filter((id) => jfllRowSelectionRef.current[id])
+    );
+    updateBoundedSelectionMap(selectedJfllMapRef.current, jfllItems, activeIds);
   }, [jfllItems]);
 
   const selectedJfllIds = useMemo(
@@ -721,27 +818,45 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     }
   }, [canViewJfllCustomers, topTab, activeNav]);
 
-  // Trigger bulk statuses when currentUser becomes available or changes (e.g. user logs in)
+  // Throttled bulk status refresh across login & tab switches
+  const bulkStatusFetchedAtRef = useRef<Record<string, number>>({});
+  const bulkStatusUserRef = useRef<string | null>(null);
   useEffect(() => {
-    if (currentUser) {
-      fetchBulkStatuses('datamyne').catch(() => {});
-      if (canViewJfllCustomers) {
-        fetchBulkStatuses('jfll_customer').catch(() => {});
-      }
-      fetchBulkStatuses('hot_leads').catch(() => {});
+    if (!currentUser) {
+      bulkStatusFetchedAtRef.current = {};
+      bulkStatusUserRef.current = null;
+      return;
     }
-  }, [currentUser, canViewJfllCustomers]);
+    const userKey = currentUser.email || currentUser.name || 'active';
+    if (bulkStatusUserRef.current !== userKey) {
+      bulkStatusFetchedAtRef.current = {};
+      bulkStatusUserRef.current = userKey;
+    }
 
-  // Trigger bulk statuses when topTab switches to 'datamyne', 'hot-leads' or 'tracker'
-  useEffect(() => {
-    if (topTab === 'datamyne' || topTab === 'hot-leads' || topTab === 'tracker') {
-      fetchBulkStatuses('datamyne').catch(() => {});
-      if (canViewJfllCustomers) {
-        fetchBulkStatuses('jfll_customer').catch(() => {});
-      }
-      fetchBulkStatuses('hot_leads').catch(() => {});
+    const isRelevantTab =
+      topTab === 'datamyne' ||
+      topTab === 'hot-leads' ||
+      topTab === 'tracker' ||
+      topTab === 'jfll-customers';
+    if (!isRelevantTab && Object.keys(bulkStatusFetchedAtRef.current).length > 0) {
+      return;
     }
-  }, [topTab, canViewJfllCustomers]);
+
+    const typesToCheck: ApproachEntityType[] = ['datamyne', 'hot_leads'];
+    if (canViewJfllCustomers) {
+      typesToCheck.push('jfll_customer');
+    }
+
+    const now = Date.now();
+    for (const entityType of typesToCheck) {
+      if (shouldRefreshBulkStatus(bulkStatusFetchedAtRef.current, entityType, now)) {
+        bulkStatusFetchedAtRef.current[entityType] = now;
+        fetchBulkStatuses(entityType).catch(() => {
+          delete bulkStatusFetchedAtRef.current[entityType];
+        });
+      }
+    }
+  }, [currentUser, topTab, canViewJfllCustomers]);
 
   // Listen for approach status updates to ensure tables re-query with latest data
   useEffect(() => {
@@ -1129,44 +1244,18 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     }
   };
 
+  const handleAudienceTabChangeRef = useRef(handleAudienceTabChange);
+  handleAudienceTabChangeRef.current = handleAudienceTabChange;
+
   const handleAssignToTracker = useCallback(
     async (lead: DatamyneLead | ApolloLead) => {
       try {
-        const isApollo = 'organization_name' in lead;
-        const companyName = isApollo ? lead.organization_name : lead.company_name;
-        const phone = lead.phone || null;
-        const email = !isApollo && (lead as DatamyneLead).email ? (lead as DatamyneLead).email : null;
-        const entityId = isApollo
-          ? (lead as ApolloLead).organization_id || null
-          : (lead as DatamyneLead).id ? String((lead as DatamyneLead).id) : null;
-
-        const payload: LeadTrackerCreatePayload = {
-          company_name: companyName,
-          assigned_to: 'Edward',
-          branch: 'Mumbai',
-          contact_person:
-            !isApollo && (lead as DatamyneLead).directors
-              ? extractFirstDirectorName((lead as DatamyneLead).directors)
-              : null,
-          contact_phone: phone,
-          contact_email: email,
-          status: 'Assigned',
-          transport_mode:
-            !isApollo && (lead as DatamyneLead).transport_mode === 'Ocean'
-              ? 'Ocean FCL'
-              : 'Air Freight',
-          routing_type: 'Not Specified',
-          assigned_by: currentUser?.name || 'Tyra Theknath',
-          linked_entity_type: isApollo ? 'apollo' : 'datamyne',
-          linked_entity_id: entityId,
-          feedback_notes: `Assigned from ${isApollo ? 'Apollo database' : 'DataMyne intelligence'}.`,
-        };
-
+        const payload = buildTrackerAssignPayload(lead, currentUser);
         await createTrackedLead(payload);
-        showToast(`Assigned "${companyName}" to Lead Tracker`);
+        showToast(`Assigned "${payload.company_name}" to Lead Tracker`);
         setSelectedDatamyneLead(null);
         setSelectedApolloDbLead(null);
-        handleAudienceTabChange('tracker');
+        handleAudienceTabChangeRef.current('tracker');
       } catch {
         showToast('Failed to assign lead to tracker', 'error');
       }
@@ -1355,6 +1444,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           initialLeadId={selectedReportTarget?.id}
           initialSource={selectedReportTarget?.source}
           currentUser={currentUser}
+          onSignInAgain={onLogout}
         />
       ) : isCommodityRadarCategory ? (
         <CommodityRadarView
@@ -1620,9 +1710,6 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         isOpen={!!selectedEmailLead}
         lead={selectedEmailLead}
         onClose={() => setSelectedEmailLead(null)}
-        onCopy={(_text, _type) => {}}
-        onComposeEmail={(_l) => {}}
-        onAddToSequence={(_l) => {}}
         onViewProfile={(l) => {
           setSelectedEmailLead(null);
           setSelectedDrawerLead(l);

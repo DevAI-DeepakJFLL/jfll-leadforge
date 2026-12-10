@@ -1,7 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { ReportView } from '../components/views/ReportView';
-import { createEmptyReportDraft } from '../services/reportService';
+import { createEmptyReportDraft, saveDraftToSession } from '../services/reportService';
+import { SESSION_REVOKED_EVENT, SESSION_SUPERSEDED_EVENT } from '../services/authService';
 
 describe('ReportView Component Suite', () => {
   it('renders company selector, search input, and generate button in empty initial state', () => {
@@ -39,8 +41,8 @@ describe('ReportView Component Suite', () => {
 
     // Export actions
     expect(html).toContain('Export Word (.docx)');
-    // Gemini web search enrichment affordance (disabled)
-    expect(html).toContain('Enrich with Gemini (Web)');
+    // Permanently disabled Gemini enrichment button stays hidden until active
+    expect(html).not.toContain('Enrich with Gemini (Web)');
     expect(html).toContain('JFLL strength');
     expect(html).not.toContain('Cargo → JFLL strength');
   });
@@ -238,5 +240,229 @@ describe('ReportView Component Suite', () => {
     expect(html).toContain('border-l-emerald-600');
     expect(html).toContain('title="Updated by sales team"');
     expect(html).toContain('Updated');
+  });
+
+  describe('Task 9: ReportView Error Preservation & Normal Re-Login', () => {
+    function renderInteractive<P>(Component: React.FC<P>, initialProps: P) {
+      const hooks: any[] = [];
+      let hookIndex = 0;
+      let cleanups: (((() => void) | void)[]) = [];
+      let pendingEffects: Array<{ idx: number; effect: () => (() => void) | void }> = [];
+      let currentProps = initialProps;
+      let lastTree: React.ReactNode = null;
+      let isRendering = false;
+      let needsRerender = false;
+
+      const dispatcher: any = {
+        useState<S>(initialState: S | (() => S)) {
+          const idx = hookIndex++;
+          if (hooks[idx] === undefined) {
+            hooks[idx] = typeof initialState === 'function' ? (initialState as () => S)() : initialState;
+          }
+          const setState = (action: S | ((prevState: S) => S)) => {
+            const next = typeof action === 'function' ? (action as (prev: S) => S)(hooks[idx]) : action;
+            if (!Object.is(next, hooks[idx])) {
+              hooks[idx] = next;
+              if (isRendering) needsRerender = true;
+              else render(currentProps);
+            }
+          };
+          return [hooks[idx], setState];
+        },
+        useRef<T>(initialValue: T) {
+          const idx = hookIndex++;
+          if (hooks[idx] === undefined) hooks[idx] = { current: initialValue };
+          return hooks[idx];
+        },
+        useEffect(effect: () => (() => void) | void, deps?: readonly any[]) {
+          const idx = hookIndex++;
+          const prev = hooks[idx];
+          const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+          if (hasChanged) {
+            hooks[idx] = { deps };
+            pendingEffects.push({ idx, effect });
+          }
+        },
+        useMemo<T>(factory: () => T, deps?: readonly any[]): T {
+          const idx = hookIndex++;
+          const prev = hooks[idx];
+          const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+          if (hasChanged) {
+            const value = factory();
+            hooks[idx] = { value, deps };
+            return value;
+          }
+          return prev.value;
+        },
+      };
+
+      function runOnce(props: P) {
+        currentProps = props;
+        hookIndex = 0;
+        pendingEffects = [];
+        const reactInternals = (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+        const prevDispatcher = reactInternals.ReactCurrentDispatcher.current;
+        reactInternals.ReactCurrentDispatcher.current = dispatcher;
+        isRendering = true;
+        try {
+          lastTree = Component(props);
+        } finally {
+          isRendering = false;
+          reactInternals.ReactCurrentDispatcher.current = prevDispatcher;
+        }
+        const effects = [...pendingEffects];
+        pendingEffects = [];
+        for (const item of effects) {
+          if (cleanups[item.idx]) cleanups[item.idx]!();
+          cleanups[item.idx] = item.effect();
+        }
+      }
+
+      function render(props: P) {
+        runOnce(props);
+        let guard = 0;
+        while (needsRerender && guard++ < 25) {
+          needsRerender = false;
+          runOnce(currentProps);
+        }
+      }
+
+      render(currentProps);
+      return {
+        getTree: () => lastTree,
+        unmount: () => {
+          cleanups.forEach((c) => {
+            if (typeof c === 'function') c();
+          });
+        },
+      };
+    }
+
+    function findElements(
+      node: React.ReactNode,
+      predicate: (el: React.ReactElement<any>) => boolean
+    ): React.ReactElement<any>[] {
+      const results: React.ReactElement<any>[] = [];
+      const visit = (n: React.ReactNode) => {
+        if (!n || typeof n === 'boolean' || typeof n === 'string' || typeof n === 'number') return;
+        if (Array.isArray(n)) {
+          n.forEach(visit);
+          return;
+        }
+        if (React.isValidElement(n)) {
+          const el = n as React.ReactElement<any>;
+          if (predicate(el)) results.push(el);
+          if (el.props?.children) visit(el.props.children);
+        }
+      };
+      visit(node);
+      return results;
+    }
+
+    function extractText(node: React.ReactNode): string {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(extractText).join(' ');
+      if (React.isValidElement(node)) return extractText((node as React.ReactElement<any>).props?.children);
+      return '';
+    }
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+
+    const originalWindow = (globalThis as any).window;
+    const originalDocument = (globalThis as any).document;
+    const originalFetch = globalThis.fetch;
+    const originalSessionStorage = (globalThis as any).sessionStorage;
+    const store: Record<string, string> = {};
+
+    beforeEach(() => {
+      Object.keys(store).forEach((k) => delete store[k]);
+      const mockStorage = {
+        getItem: (k: string) => store[k] ?? null,
+        setItem: (k: string, v: string) => { store[k] = v; },
+        removeItem: (k: string) => { delete store[k]; },
+        clear: () => { Object.keys(store).forEach((k) => delete store[k]); },
+      };
+      (globalThis as any).sessionStorage = mockStorage;
+      (globalThis as any).window = {
+        sessionStorage: mockStorage,
+        dispatchEvent: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+      (globalThis as any).document = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      (globalThis as any).window = originalWindow;
+      (globalThis as any).document = originalDocument;
+      (globalThis as any).sessionStorage = originalSessionStorage;
+    });
+
+    it('preserves matching pre-seeded customs contacts in prev draft when report generation fails', async () => {
+      const preSeeded = createEmptyReportDraft('Titan Laboratories Pvt Ltd', 'Mumbai Branch', 'Sales Team', [
+        {
+          name: 'Customs Filing Desk',
+          designation: 'Customs Contact',
+          phone: '+91 98200 12345',
+          email: 'customs@titanlab.com',
+          notes: 'Customs Filing',
+        },
+      ]);
+      saveDraftToSession(preSeeded);
+
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error('Network offline'));
+
+      const view = renderInteractive(ReportView, {
+        initialCompany: 'Titan Laboratories Pvt Ltd',
+      });
+      await flush();
+
+      const contactInputs = findElements(
+        view.getTree(),
+        (el) => el.type === 'input' && el.props['aria-label'] === 'Contact 1 Name'
+      );
+      expect(contactInputs.length).toBe(1);
+      expect(contactInputs[0].props.value).toBe('Customs Filing Desk');
+      view.unmount();
+    });
+
+    it('triggers normal re-login flow instead of dispatching leadforge:session-superseded on auth errors', async () => {
+      const dispatchedEvents: string[] = [];
+      (globalThis as any).window.dispatchEvent = vi.fn((evt: any) => {
+        dispatchedEvents.push(evt?.type || String(evt));
+        return true;
+      });
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 401,
+        json: async () => ({ detail: 'Invalid or expired session' }),
+      } as unknown as Response);
+
+      const view = renderInteractive(ReportView, {
+        initialCompany: 'Titan Laboratories Pvt Ltd',
+      });
+      await flush();
+
+      const signInBtn = findElements(
+        view.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Sign In Again')
+      )[0];
+      expect(signInBtn).toBeDefined();
+      signInBtn.props.onClick();
+
+      expect(dispatchedEvents).not.toContain(SESSION_SUPERSEDED_EVENT);
+      expect(dispatchedEvents).toContain(SESSION_REVOKED_EVENT);
+      view.unmount();
+    });
   });
 });

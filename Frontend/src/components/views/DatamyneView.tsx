@@ -237,6 +237,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
     ],
     queryFn: () => fetchTierCounts(tierFilterParams),
     placeholderData: (prev) => prev ?? queryTierCountsLocal(tierFilterParams),
+    enabled: perspective === 'tiers',
     staleTime: 60000,
   });
 

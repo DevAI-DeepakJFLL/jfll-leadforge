@@ -64,44 +64,13 @@ export const ApolloDetailDrawer: React.FC<ApolloDetailDrawerProps> = ({
   const [contactsFilter, setContactsFilter] = useState<'all' | 'logistics' | 'email'>('all');
   const [contactsSearch, setContactsSearch] = useState<string>('');
   const debouncedContactsSearch = useDebounce(contactsSearch, 250);
+  const effectiveContactsSearch = contactsSearch.trim() ? debouncedContactsSearch.trim() : '';
+  const contactsSearchRef = useRef(contactsSearch);
+  contactsSearchRef.current = contactsSearch;
+  const prevOrgIdRef = useRef<string | undefined>(lead?.organization_id);
   const [activeTab, setActiveTab] = useState<'contacts' | 'cargo' | 'organization'>('contacts');
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const moreMenuRef = useRef<HTMLDivElement>(null);
-
-  // Fetch company contacts from API with starter data fallback (debounced to avoid network churn on keystrokes)
-  useEffect(() => {
-    if (!isOpen || !lead?.organization_id) {
-      setContacts([]);
-      setTotalContacts(0);
-      return;
-    }
-
-    let isMounted = true;
-    setIsLoadingContacts(true);
-
-    fetchCompanyContacts(lead.organization_id, lead.organization_name, {
-      logisticsOnly: contactsFilter === 'logistics' ? true : undefined,
-      hasEmailOnly: contactsFilter === 'email' ? true : undefined,
-      search: debouncedContactsSearch.trim() || undefined,
-      limit: 20,
-    })
-      .then((res) => {
-        if (isMounted) {
-          setContacts(res.items);
-          setTotalContacts(res.totalRecords);
-          setIsLoadingContacts(false);
-        }
-      })
-      .catch(() => {
-        if (isMounted) {
-          setIsLoadingContacts(false);
-        }
-      });
-
-    return () => {
-      isMounted = false;
-    };
-  }, [lead?.organization_id, lead?.organization_name, contactsFilter, debouncedContactsSearch]);
 
   // Close on Escape key
   useEffect(() => {
@@ -128,13 +97,59 @@ export const ApolloDetailDrawer: React.FC<ApolloDetailDrawerProps> = ({
   // Click outside and Escape listener to close More menu
   useClickOutside(moreMenuRef, () => setIsMoreMenuOpen(false), isMoreMenuOpen);
 
-  // Reset tab and menu when lead changes
+  // Reset tab, contact filters, and menu when lead changes
   useEffect(() => {
     if (lead) {
       setActiveTab('contacts');
+      setContactsFilter('all');
+      setContactsSearch('');
       setIsMoreMenuOpen(false);
     }
   }, [lead?.organization_id]);
+
+  // Fetch company contacts from API with starter data fallback (debounced to avoid network churn on keystrokes)
+  useEffect(() => {
+    const orgChanged = prevOrgIdRef.current !== lead?.organization_id;
+    prevOrgIdRef.current = lead?.organization_id;
+
+    if (!isOpen || !lead?.organization_id) {
+      setContacts((prev) => (prev.length === 0 ? prev : []));
+      setTotalContacts((prev) => (prev === 0 ? prev : 0));
+      setIsLoadingContacts(false);
+      return;
+    }
+
+    // Wait for the reset effect above to clear stale filter/search before fetching the new organization
+    if (orgChanged && (contactsFilter !== 'all' || contactsSearchRef.current !== '')) {
+      return;
+    }
+
+    let isMounted = true;
+    setIsLoadingContacts(true);
+
+    fetchCompanyContacts(lead.organization_id, lead.organization_name, {
+      logisticsOnly: contactsFilter === 'logistics' ? true : undefined,
+      hasEmailOnly: contactsFilter === 'email' ? true : undefined,
+      search: effectiveContactsSearch || undefined,
+      limit: 20,
+    })
+      .then((res) => {
+        if (isMounted) {
+          setContacts(res.items);
+          setTotalContacts(res.totalRecords);
+          setIsLoadingContacts(false);
+        }
+      })
+      .catch(() => {
+        if (isMounted) {
+          setIsLoadingContacts(false);
+        }
+      });
+
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen, lead?.organization_id, lead?.organization_name, contactsFilter, effectiveContactsSearch]);
 
   if (!isOpen || !lead) return null;
 

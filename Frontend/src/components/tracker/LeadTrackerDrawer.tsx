@@ -102,7 +102,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   onLeadUpdated,
   onLeadCreated,
   onLeadDeleted,
-  currentUser = { name: 'Tyra Theknath', email: 'tyra@jfll.com' },
+  currentUser = { name: '', email: '' },
   className = '',
 }) => {
   // Form state
@@ -180,6 +180,9 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
     setTouchNotes('');
     setTouchNewStatus('');
     setTouchNextDate('');
+    setIsDeleting(false);
+    setIsSaving(false);
+    setIsLoggingTouchpoint(false);
     setShowDeleteConfirm(false);
     setBannerMessage(null);
   }, [lead, mode, isOpen]);
@@ -331,6 +334,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       onClose();
     } catch (err) {
       setBannerMessage(`Delete failed: ${String(err)}`);
+    } finally {
       setIsDeleting(false);
     }
   };

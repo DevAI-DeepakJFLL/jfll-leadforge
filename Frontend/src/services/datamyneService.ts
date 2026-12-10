@@ -11,10 +11,14 @@ import { createCsvBlob } from '@/utils/csv';
 import { setLoadedTierDataset } from '@/services/tierService';
 import { TieredLead } from '@/types/tierSegmentation';
 import { getCachedApproachStatus, getCachedApproachLatestNote } from '@/services/approachLogService';
+import { normalizeCityString } from '@/utils/cityUtils';
+
+export { normalizeCityString };
 
 // In-memory leads storage, starts with the bundled starter set and upgrades if full JSON is loaded
 let cachedFullDataset: DatamyneLead[] | null = null;
 let isLoadingFullData = false;
+let inFlightDatasetPromise: Promise<DatamyneLead[]> | null = null;
 
 type DatasetListener = () => void;
 const datasetListeners: Set<DatasetListener> = new Set();
@@ -45,65 +49,43 @@ export function setLoadedDatamyneDataset(data: DatamyneLead[]): void {
   notifyDatasetListeners();
 }
 
-const cityNormCache = new Map<string, string>();
-
 /**
- * Normalizes city names by folding Turkish-specific letters and stripping
- * diacritics/accents before converting to uppercase for cross-geographic
- * matching (e.g. SÃO PAULO <-> SAO PAULO, İSTANBUL <-> ISTANBUL, TEKİRDAĞ <-> TEKIRDAG).
- * Results are cached in a Map to avoid repeated Unicode decomposition.
+ * Lazily load full 37,273 records from public JSON in the background.
+ * Concurrent callers share a single in-flight Promise.
  */
-export function normalizeCityString(str: string): string {
-  if (!str) return '';
-  const cached = cityNormCache.get(str);
-  if (cached !== undefined) return cached;
-  const turkishFolded = str
-    .replace(/İ/g, 'I')
-    .replace(/ı/g, 'I')
-    .replace(/[Şş]/g, 'S')
-    .replace(/[Ğğ]/g, 'G')
-    .replace(/[Üü]/g, 'U')
-    .replace(/[Öö]/g, 'O')
-    .replace(/[Çç]/g, 'C');
-  const normalized = turkishFolded
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toUpperCase();
-  cityNormCache.set(str, normalized);
-  return normalized;
-}
-
-/**
- * Lazily load full 37,273 records from public JSON in the background
- */
-export async function loadFullDatamyneDataset(): Promise<DatamyneLead[]> {
-  if (cachedFullDataset) return cachedFullDataset;
-  if (isLoadingFullData) return DATAMYNE_STARTER_DATA;
+export function loadFullDatamyneDataset(): Promise<DatamyneLead[]> {
+  if (cachedFullDataset) return Promise.resolve(cachedFullDataset);
+  if (inFlightDatasetPromise) return inFlightDatasetPromise;
 
   isLoadingFullData = true;
   notifyDatasetListeners();
-  try {
-    const res = await fetch('/data/datamyne_tier_segments.json');
-    if (res.ok) {
-      const rawData: Array<Partial<DatamyneLead> & Record<string, unknown>> = await res.json();
-      const data: DatamyneLead[] = rawData.map((d) => ({
-        ...d,
-        country: (d.country as string) || 'India',
-        _normCity: d.city ? normalizeCityString(d.city as string) : '',
-      } as DatamyneLead));
-      cachedFullDataset = data;
-      setLoadedTierDataset(data as unknown as TieredLead[]);
-      logger.info('DATAMYNE', `Loaded full dataset with ${data.length} records into memory.`);
-      return data;
+
+  inFlightDatasetPromise = (async () => {
+    try {
+      const res = await fetch('/data/datamyne_tier_segments.json');
+      if (res.ok) {
+        const rawData: Array<Partial<DatamyneLead> & Record<string, unknown>> = await res.json();
+        const data: DatamyneLead[] = rawData.map((d) => ({
+          ...d,
+          country: (d.country as string) || 'India',
+          _normCity: d.city ? normalizeCityString(d.city as string) : '',
+        } as DatamyneLead));
+        cachedFullDataset = data;
+        setLoadedTierDataset(data as unknown as TieredLead[]);
+        logger.info('DATAMYNE', `Loaded full dataset with ${data.length} records into memory.`);
+        return data;
+      }
+    } catch (err) {
+      logger.warn('DATAMYNE', 'Failed to fetch /data/datamyne_tier_segments.json, continuing with starter dataset', { err });
+    } finally {
+      isLoadingFullData = false;
+      inFlightDatasetPromise = null;
+      notifyDatasetListeners();
     }
-  } catch (err) {
-    logger.warn('DATAMYNE', 'Failed to fetch /data/datamyne_tier_segments.json, continuing with starter dataset', { err });
-  } finally {
-    isLoadingFullData = false;
-    notifyDatasetListeners();
-  }
-  return DATAMYNE_STARTER_DATA;
+    return DATAMYNE_STARTER_DATA;
+  })();
+
+  return inFlightDatasetPromise;
 }
 
 export function getLoadedDatamyneDataset(): DatamyneLead[] {

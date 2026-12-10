@@ -1,4 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import {
   LeadStatusTrackerView,
@@ -552,6 +553,346 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
         />
       );
       expect(adminHtml).toContain('Assign Owner (Coordinator / Admin)');
+    });
+  });
+
+  describe('Task 9: LeadTrackerDrawer Delete Reset & LeadStatusTrackerView Error Handling', () => {
+    function renderInteractive<P>(
+      Component: React.FC<P>,
+      initialProps: P,
+      onToast?: (msg: string, type?: string) => void
+    ) {
+      const hooks: any[] = [];
+      let hookIndex = 0;
+      let cleanups: (((() => void) | void)[]) = [];
+      let pendingEffects: Array<{ idx: number; effect: () => (() => void) | void }> = [];
+      let currentProps = initialProps;
+      let lastTree: React.ReactNode = null;
+      let isRendering = false;
+      let needsRerender = false;
+
+      const dispatcher: any = {
+        useState<S>(initialState: S | (() => S)) {
+          const idx = hookIndex++;
+          if (hooks[idx] === undefined) {
+            hooks[idx] = typeof initialState === 'function' ? (initialState as () => S)() : initialState;
+          }
+          const setState = (action: S | ((prev: S) => S)) => {
+            const next = typeof action === 'function' ? (action as (prev: S) => S)(hooks[idx]) : action;
+            if (!Object.is(next, hooks[idx])) {
+              hooks[idx] = next;
+              if (isRendering) {
+                needsRerender = true;
+              } else {
+                render(currentProps);
+              }
+            }
+          };
+          return [hooks[idx], setState];
+        },
+        useRef<T>(initialValue: T) {
+          const idx = hookIndex++;
+          if (hooks[idx] === undefined) {
+            hooks[idx] = { current: initialValue };
+          }
+          return hooks[idx];
+        },
+        useEffect(effect: () => (() => void) | void, deps?: readonly any[]) {
+          const idx = hookIndex++;
+          const prev = hooks[idx];
+          const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+          if (hasChanged) {
+            hooks[idx] = { deps };
+            pendingEffects.push({ idx, effect });
+          }
+        },
+        useLayoutEffect(effect: () => (() => void) | void, deps?: readonly any[]) {
+          dispatcher.useEffect(effect, deps);
+        },
+        useCallback<T extends Function>(callback: T, deps?: readonly any[]): T {
+          const idx = hookIndex++;
+          const prev = hooks[idx];
+          const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+          if (hasChanged) {
+            hooks[idx] = { callback, deps };
+            return callback;
+          }
+          return prev.callback;
+        },
+        useMemo<T>(factory: () => T, deps?: readonly any[]): T {
+          const idx = hookIndex++;
+          const prev = hooks[idx];
+          const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+          if (hasChanged) {
+            const value = factory();
+            hooks[idx] = { value, deps };
+            return value;
+          }
+          return prev.value;
+        },
+        useContext<T>(context: any): T {
+          if (context?._currentValue !== undefined) return context._currentValue as T;
+          return {
+            toasts: [],
+            showToast: onToast ?? (() => {}),
+            removeToast: () => {},
+          } as unknown as T;
+        },
+      };
+
+      function runOnce(props: P) {
+        currentProps = props;
+        hookIndex = 0;
+        pendingEffects = [];
+        const reactInternals = (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+        const prevDispatcher = reactInternals.ReactCurrentDispatcher.current;
+        reactInternals.ReactCurrentDispatcher.current = dispatcher;
+        isRendering = true;
+        try {
+          lastTree = Component(props);
+        } finally {
+          isRendering = false;
+          reactInternals.ReactCurrentDispatcher.current = prevDispatcher;
+        }
+        const effectsToRun = [...pendingEffects];
+        pendingEffects = [];
+        for (const item of effectsToRun) {
+          if (cleanups[item.idx]) {
+            cleanups[item.idx]!();
+          }
+          cleanups[item.idx] = item.effect();
+        }
+      }
+
+      function render(props: P) {
+        runOnce(props);
+        let guard = 0;
+        while (needsRerender && guard++ < 25) {
+          needsRerender = false;
+          runOnce(currentProps);
+        }
+      }
+
+      render(currentProps);
+      return {
+        getTree: () => lastTree,
+        rerender: (nextProps: P) => render(nextProps),
+        unmount: () => {
+          cleanups.forEach((c) => {
+            if (typeof c === 'function') c();
+          });
+          cleanups = [];
+        },
+      };
+    }
+
+    function findElements(
+      node: React.ReactNode,
+      predicate: (el: React.ReactElement<any>) => boolean
+    ): React.ReactElement<any>[] {
+      const results: React.ReactElement<any>[] = [];
+      const visit = (n: React.ReactNode) => {
+        if (!n || typeof n === 'boolean' || typeof n === 'string' || typeof n === 'number') return;
+        if (Array.isArray(n)) {
+          n.forEach(visit);
+          return;
+        }
+        if (React.isValidElement(n)) {
+          const el = n as React.ReactElement<any>;
+          if (predicate(el)) results.push(el);
+          if (el.props?.children) visit(el.props.children);
+        }
+      };
+      visit(node);
+      return results;
+    }
+
+    function extractText(node: React.ReactNode): string {
+      if (node == null || typeof node === 'boolean') return '';
+      if (typeof node === 'string' || typeof node === 'number') return String(node);
+      if (Array.isArray(node)) return node.map(extractText).join(' ');
+      if (React.isValidElement(node)) {
+        return extractText((node as React.ReactElement<any>).props?.children);
+      }
+      return '';
+    }
+
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await new Promise((r) => setTimeout(r, 0));
+    };
+
+    const originalWindow = (globalThis as any).window;
+    const originalDocument = (globalThis as any).document;
+    const originalFetch = globalThis.fetch;
+
+    beforeEach(() => {
+      (globalThis as any).window = {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      };
+      (globalThis as any).document = {
+        body: { style: { overflow: '' } },
+        visibilityState: 'visible',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      };
+    });
+
+    afterEach(() => {
+      globalThis.fetch = originalFetch;
+      (globalThis as any).window = originalWindow;
+      (globalThis as any).document = originalDocument;
+    });
+
+    it('allows deleting two leads sequentially in LeadTrackerDrawer without leaving isDeleting locked', async () => {
+      const lead1: LeadTrackerItem = { ...MOCK_TRACKER_STARTER_LEADS[0], id: 'trk_seq_1', company_name: 'First Freight Co' };
+      const lead2: LeadTrackerItem = { ...MOCK_TRACKER_STARTER_LEADS[1], id: 'trk_seq_2', company_name: 'Second Cargo Co' };
+
+      const deletedIds: string[] = [];
+      const onClose = vi.fn();
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ deleted: true }),
+      } as Response);
+
+      const drawer = renderInteractive(LeadTrackerDrawer, {
+        isOpen: true,
+        lead: lead1,
+        mode: 'edit' as const,
+        onClose,
+        onLeadDeleted: (id: string) => deletedIds.push(id),
+      });
+
+      // Open delete confirm on lead1
+      const deleteBtn1 = findElements(
+        drawer.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Delete Lead')
+      )[0];
+      expect(deleteBtn1).toBeDefined();
+      deleteBtn1.props.onClick();
+
+      const confirmBtn1 = findElements(
+        drawer.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Yes, Delete')
+      )[0];
+      expect(confirmBtn1).toBeDefined();
+      await confirmBtn1.props.onClick();
+      await flush();
+
+      expect(deletedIds).toEqual(['trk_seq_1']);
+      expect(onClose).toHaveBeenCalledTimes(1);
+
+      // Simulate parent closing and reopening drawer for lead2
+      drawer.rerender({
+        isOpen: false,
+        lead: null,
+        mode: 'edit' as const,
+        onClose,
+        onLeadDeleted: (id: string) => deletedIds.push(id),
+      });
+      drawer.rerender({
+        isOpen: true,
+        lead: lead2,
+        mode: 'edit' as const,
+        onClose,
+        onLeadDeleted: (id: string) => deletedIds.push(id),
+      });
+
+      const deleteBtn2 = findElements(
+        drawer.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Delete Lead')
+      )[0];
+      expect(deleteBtn2).toBeDefined();
+      deleteBtn2.props.onClick();
+
+      const confirmBtn2 = findElements(
+        drawer.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Yes, Delete')
+      )[0];
+      expect(confirmBtn2).toBeDefined();
+      expect(confirmBtn2.props.disabled).toBe(false);
+      expect(extractText(confirmBtn2)).toContain('Yes, Delete');
+
+      await confirmBtn2.props.onClick();
+      await flush();
+
+      expect(deletedIds).toEqual(['trk_seq_1', 'trk_seq_2']);
+      drawer.unmount();
+    });
+
+    it('surfaces error toast and banner when LeadStatusTrackerView loadTrackerData fails', async () => {
+      const toastSpy = vi.fn();
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+        json: async () => ({ detail: 'Database unreachable' }),
+      } as Response);
+
+      const view = renderInteractive(LeadStatusTrackerView, {}, toastSpy);
+      await flush();
+
+      expect(toastSpy).toHaveBeenCalledWith(expect.stringContaining('Database unreachable'), 'error');
+      const alertBanners = findElements(
+        view.getTree(),
+        (el) => el.props?.role === 'alert'
+      );
+      expect(alertBanners.length).toBeGreaterThan(0);
+      expect(extractText(alertBanners[0])).toContain('Database unreachable');
+      view.unmount();
+    });
+
+    it('reverts optimistic status and surfaces error toast when handleInlineStatusChange fails', async () => {
+      const toastSpy = vi.fn();
+      const lead = { ...MOCK_TRACKER_STARTER_LEADS[0], id: 'trk_status_1', status: 'Assigned' as const };
+      seedTrackerLocalCacheForTesting([lead]);
+
+      globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          return Promise.resolve({
+            ok: false,
+            status: 500,
+            statusText: 'Internal Server Error',
+            json: async () => ({ detail: 'Status update failed on server' }),
+          } as Response);
+        }
+        if (url.includes('/kpis')) {
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => computeTrackerKPIsInMemory([lead]),
+          } as Response);
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: async () => [lead],
+        } as Response);
+      });
+
+      const view = renderInteractive(LeadStatusTrackerView, {}, toastSpy);
+      await flush();
+
+      const tableEl = findElements(view.getTree(), (el) => el.type === LeadTrackerTable)[0];
+      expect(tableEl).toBeDefined();
+      expect(tableEl.props.leads[0].status).toBe('Assigned');
+
+      // Trigger inline status change -> should optimistically switch, then revert on rejection
+      const updatePromise = tableEl.props.onStatusChange('trk_status_1', 'Quoted');
+      const optimisticTable = findElements(view.getTree(), (el) => el.type === LeadTrackerTable)[0];
+      expect(optimisticTable.props.leads[0].status).toBe('Quoted');
+
+      await updatePromise;
+      await flush();
+
+      const revertedTable = findElements(view.getTree(), (el) => el.type === LeadTrackerTable)[0];
+      expect(revertedTable.props.leads[0].status).toBe('Assigned');
+      expect(toastSpy).toHaveBeenCalledWith(expect.stringContaining('Status update failed on server'), 'error');
+      view.unmount();
     });
   });
 });

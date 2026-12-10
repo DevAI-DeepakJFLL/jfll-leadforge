@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Building2,
   Users,
@@ -29,6 +29,7 @@ import { LeadTrackerKanban } from './LeadTrackerKanban';
 import { LeadTrackerDrawer } from './LeadTrackerDrawer';
 import { LeadTrackerFilterSidebar } from './LeadTrackerFilterSidebar';
 import { QuickAddLeadModal } from './QuickAddLeadModal';
+import { useToastOptional } from '@/components/ui';
 
 export type TrackerLeadScope = 'all' | 'direct' | 'mine';
 
@@ -70,6 +71,10 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   });
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [trackerError, setTrackerError] = useState<string | null>(null);
+  const toast = useToastOptional();
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
 
   // Filters & Scope Tabs state
   const [leadScope, setLeadScope] = useState<TrackerLeadScope>(initialScope);
@@ -101,6 +106,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const loadTrackerData = useCallback(async (silent = false) => {
     if (!silent) setIsLoading(true);
     else setIsRefreshing(true);
+    setTrackerError(null);
 
     try {
       const filters: LeadTrackerFilterParams = {
@@ -131,8 +137,10 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 
       setRawLeads(resultLeads);
       setKpis(loadedKpis);
-    } catch {
-      // Error logging handled by leadTrackerService
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to load tracked leads.';
+      setTrackerError(msg);
+      toastRef.current?.showToast(msg, 'error');
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -267,13 +275,28 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     loadTrackerData(true);
   };
 
-  // Quick inline status change handler
+  // Quick inline status change handler with optimistic update and rollback on error
   const handleInlineStatusChange = async (leadId: string, newStatus: TrackerStatus) => {
+    const previousStatus = rawLeads.find((l) => l.id === leadId)?.status;
+    if (previousStatus === newStatus) return;
+
+    setTrackerError(null);
+    setRawLeads((prev) =>
+      prev.map((l) => (l.id === leadId ? { ...l, status: newStatus } : l))
+    );
+
     try {
       await updateTrackedLead(leadId, { status: newStatus });
       loadTrackerData(true);
-    } catch {
-      // Error handled by service
+    } catch (err) {
+      if (previousStatus !== undefined) {
+        setRawLeads((prev) =>
+          prev.map((l) => (l.id === leadId ? { ...l, status: previousStatus } : l))
+        );
+      }
+      const msg = err instanceof Error ? err.message : 'Failed to update lead status.';
+      setTrackerError(msg);
+      toastRef.current?.showToast(msg, 'error');
     }
   };
 
@@ -591,6 +614,27 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
             {selectedRep !== 'All' && ` (${selectedRep})`}
           </div>
         </div>
+
+        {/* Error Banner */}
+        {trackerError && (
+          <div
+            role="alert"
+            className="mx-3 sm:mx-4 mt-3 px-3.5 py-2 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-2 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+              <span className="truncate">{trackerError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTrackerError(null)}
+              className="text-rose-600 hover:text-rose-800 font-semibold text-[11px] shrink-0 cursor-pointer"
+              aria-label="Dismiss tracker error"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* 3. Main Data Content Area (Scrollable flex container) */}
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col p-3 sm:p-4">

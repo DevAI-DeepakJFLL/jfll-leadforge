@@ -8,7 +8,7 @@ import { TIER_STARTER_DATA } from '@/data/tierStarterData';
 import { logger } from '@/utils/logger';
 import { API_BASE_URL } from '@/config/api';
 import { getAuthHeaders } from '@/services/authService';
-import { normalizeCityString } from '@/services/datamyneService';
+import { normalizeCityString } from '@/utils/cityUtils';
 
 const TIER_API_URL = `${API_BASE_URL}/api/v1/tiers`;
 
@@ -34,39 +34,9 @@ export const DEFAULT_STARTER_TIER_COUNTS: TierCountsResponse = {
 
 // In-memory tiered leads storage: starts with bundled starter set and upgrades if full JSON is loaded
 let cachedFullTierDataset: TieredLead[] | null = null;
-let isLoadingFullTierData = false;
 
 export function setLoadedTierDataset(data: TieredLead[]): void {
   cachedFullTierDataset = data;
-}
-
-/**
- * Lazily load full 37,273 scored records from public JSON in the background
- */
-export async function loadFullTierDataset(): Promise<TieredLead[]> {
-  if (cachedFullTierDataset) return cachedFullTierDataset;
-  if (isLoadingFullTierData) return TIER_STARTER_DATA;
-
-  isLoadingFullTierData = true;
-  try {
-    const res = await fetch('/data/datamyne_tier_segments.json');
-    if (res.ok) {
-      const raw: Array<Partial<TieredLead> & Record<string, unknown>> = await res.json();
-      const data: TieredLead[] = raw.map((d) => ({
-        ...d,
-        country: (d.country as string) || 'India',
-        _normCity: d.city ? normalizeCityString(d.city as string) : '',
-      } as TieredLead));
-      cachedFullTierDataset = data;
-      logger.info('TIER SERVICE', `Loaded full tier dataset with ${data.length} records into memory.`);
-      return data;
-    }
-  } catch (err) {
-    logger.warn('TIER SERVICE', 'Failed to fetch /data/datamyne_tier_segments.json, continuing with starter dataset', { error: String(err) });
-  } finally {
-    isLoadingFullTierData = false;
-  }
-  return TIER_STARTER_DATA;
 }
 
 export function getLoadedTierDataset(): TieredLead[] {

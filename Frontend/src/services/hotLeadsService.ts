@@ -139,6 +139,8 @@ export function filterHotLeadsInMemory(
     contactFilter,
     sortBy = 'turnover',
     sortOrder = 'desc',
+    page = 1,
+    pageSize = 100,
   } = params;
   const metrics = computeHotLeadsMetrics(effectiveItems, region);
 
@@ -218,21 +220,44 @@ export function filterHotLeadsInMemory(
     return sortOrder === 'asc' ? -comparison : comparison;
   });
 
+  const safePage = Math.max(1, page);
+  const safePageSize = Math.max(1, pageSize);
+  const totalRecords = sorted.length;
+  const totalPages = totalRecords > 0 ? Math.ceil(totalRecords / safePageSize) : 0;
+  const start = (safePage - 1) * safePageSize;
+  const paginatedItems = sorted.slice(start, start + safePageSize);
+
   return {
-    items: sorted,
-    totalRecords: sorted.length,
+    items: paginatedItems,
+    totalRecords,
+    page: safePage,
+    pageSize: safePageSize,
+    totalPages,
+    hasNext: safePage < totalPages,
     metrics,
   };
 }
 
 export async function fetchHotLeads(
-  params: HotLeadsFilterParams = {}
+  params: HotLeadsFilterParams = {},
+  options?: { signal?: AbortSignal }
 ): Promise<HotLeadsResponse> {
-  const { q, region = 'all', segment = 'all', sortBy = 'turnover', sortOrder = 'desc' } = params;
+  const {
+    q,
+    region = 'all',
+    segment = 'all',
+    sortBy = 'turnover',
+    sortOrder = 'desc',
+    page = 1,
+    pageSize = 100,
+    signal,
+  } = params;
+  const effectiveSignal = options?.signal ?? signal;
 
   try {
     const searchParams = new URLSearchParams();
-    searchParams.set('page_size', '100');
+    searchParams.set('page', String(page));
+    searchParams.set('page_size', String(pageSize));
     if (region && region !== 'all') searchParams.set('region', region);
     if (segment && segment !== 'all') searchParams.set('segment', segment);
     if (q && q.trim()) searchParams.set('search', q.trim());
@@ -243,6 +268,7 @@ export async function fetchHotLeads(
     const response = await fetch(`${API_BASE_URL}/api/v1/hot-leads?${searchParams.toString()}`, {
       method: 'GET',
       headers,
+      signal: effectiveSignal,
     });
 
     if (!response.ok) {
@@ -282,10 +308,19 @@ export async function fetchHotLeads(
     const activeCount = rawMetrics.active_count ?? 0;
     const withContactsCount = rawMetrics.with_contacts_count ?? rawMetrics.decision_makers_count ?? 0;
     const withoutContactsCount = rawMetrics.without_contacts_count ?? (items.length - withContactsCount);
+    const totalRecords = payload.total_records ?? items.length;
+    const resolvedPage = payload.page ?? page;
+    const resolvedPageSize = payload.page_size ?? pageSize;
+    const resolvedTotalPages =
+      payload.total_pages ?? (totalRecords > 0 ? Math.ceil(totalRecords / resolvedPageSize) : 0);
 
     return {
       items,
-      totalRecords: payload.total_records ?? items.length,
+      totalRecords,
+      page: resolvedPage,
+      pageSize: resolvedPageSize,
+      totalPages: resolvedTotalPages,
+      hasNext: payload.has_next ?? resolvedPage < resolvedTotalPages,
       metrics: {
         totalTurnover: rawMetrics.total_turnover ?? 0,
         totalCount: rawMetrics.total_count ?? items.length,
@@ -306,6 +341,9 @@ export async function fetchHotLeads(
       },
     };
   } catch (err) {
+    if (effectiveSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw err;
+    }
     logger.debug('HOT_LEADS', 'Backend API offline or unreachable, using local dataset fallback', {
       error: err instanceof Error ? err.message : String(err),
     });

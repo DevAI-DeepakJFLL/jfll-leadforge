@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Flame,
   Search,
@@ -16,6 +16,8 @@ import {
   Copy,
   Eye,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   MapPin,
   Globe,
@@ -29,6 +31,7 @@ import {
   FileSpreadsheet,
   ShieldCheck,
 } from 'lucide-react';
+import { useDebounce } from '@/hooks/useDebounce';
 import {
   HotLead,
   HotLeadSegment,
@@ -115,7 +118,13 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     if (!initialRegion || initialRegion === 'all') return HOT_LEADS_DATA;
     return HOT_LEADS_DATA.filter((l) => (l.regionId || 'delhi') === initialRegion);
   });
+  const recordsRef = useRef<HotLead[]>(records);
+  recordsRef.current = records;
+  const [totalRecords, setTotalRecords] = useState<number>(() => records.length);
+  const [currentPage, setCurrentPage] = useState<number>(1);
+  const [pageSize, setPageSize] = useState<number>(100);
   const [metrics, setMetrics] = useState(() => computeHotLeadsMetrics(HOT_LEADS_DATA, initialRegion || 'all'));
+  const debouncedSearchQuery = useDebounce(searchQuery, 300);
   const [, setCopiedKey] = useState<string | null>(null);
   const [, setTrackerVersion] = useState(0);
   const [, setApproachVersion] = useState(0);
@@ -213,21 +222,19 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
       };
       await updateHotLeadContact(editingCell.srNo, payload);
 
-      setRecords((prev) => {
-        const next = prev.map((item) => {
-          if (item.srNo === editingCell.srNo) {
-            const updated = { ...item };
-            if (editingCell.field === 'phone') updated.phone = val;
-            if (editingCell.field === 'contactPerson') updated.contactPerson = val;
-            if (editingCell.field === 'email') updated.email = val;
-            updated.isCustomContact = true;
-            return updated;
-          }
-          return item;
-        });
-        setMetrics(computeHotLeadsMetrics(next, selectedRegion));
-        return next;
+      const nextRecords = recordsRef.current.map((item) => {
+        if (item.srNo === editingCell.srNo) {
+          const updated = { ...item };
+          if (editingCell.field === 'phone') updated.phone = val;
+          if (editingCell.field === 'contactPerson') updated.contactPerson = val;
+          if (editingCell.field === 'email') updated.email = val;
+          updated.isCustomContact = true;
+          return updated;
+        }
+        return item;
       });
+      setRecords(nextRecords);
+      setMetrics(computeHotLeadsMetrics(nextRecords, selectedRegion));
 
       if (selectedLead?.srNo === editingCell.srNo) {
         setSelectedLead((prev) => {
@@ -286,28 +293,69 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     return category;
   }, [category, contactFilter]);
 
-  const loadData = useCallback(async () => {
-    try {
-      const res = await fetchHotLeads({
-        q: searchQuery,
-        category,
-        contactFilter,
-        segment: currentSegment,
-        region: selectedRegion,
-        sortBy,
-        sortOrder,
-      });
-      setRecords(res.items);
-      setMetrics(res.metrics);
-    } catch {
-      // Handled in service fallback
-    }
-  }, [searchQuery, category, contactFilter, currentSegment, selectedRegion, sortBy, sortOrder]);
+  const requestSeqRef = useRef(0);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const prevFilterKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    loadData();
-    onFilterChangeRef.current?.(currentSegment, searchQuery, selectedRegion);
-  }, [loadData, currentSegment, searchQuery, selectedRegion]);
+    const filterKey = `${debouncedSearchQuery}|${category}|${contactFilter}|${selectedRegion}|${sortBy}|${sortOrder}`;
+    if (prevFilterKeyRef.current !== null && prevFilterKeyRef.current !== filterKey && currentPage !== 1) {
+      prevFilterKeyRef.current = filterKey;
+      setCurrentPage(1);
+      return;
+    }
+    prevFilterKeyRef.current = filterKey;
+
+    const seq = ++requestSeqRef.current;
+    abortControllerRef.current?.abort();
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    abortControllerRef.current = controller;
+    let isActive = true;
+
+    fetchHotLeads({
+      q: debouncedSearchQuery,
+      category,
+      contactFilter,
+      segment: currentSegment,
+      region: selectedRegion,
+      sortBy,
+      sortOrder,
+      page: currentPage,
+      pageSize,
+      signal: controller?.signal,
+    })
+      .then((res) => {
+        if (!isActive || seq !== requestSeqRef.current || controller?.signal.aborted) {
+          return;
+        }
+        setRecords(res.items);
+        setTotalRecords(res.totalRecords);
+        if (res.pageSize && res.pageSize !== pageSize) {
+          setPageSize(res.pageSize);
+        }
+        setMetrics(res.metrics);
+      })
+      .catch(() => {
+        // Aborted or unreachable requests handled gracefully without clobbering newer results
+      });
+
+    onFilterChangeRef.current?.(currentSegment, debouncedSearchQuery, selectedRegion);
+
+    return () => {
+      isActive = false;
+      controller?.abort();
+    };
+  }, [
+    debouncedSearchQuery,
+    category,
+    contactFilter,
+    currentSegment,
+    selectedRegion,
+    sortBy,
+    sortOrder,
+    currentPage,
+    pageSize,
+  ]);
 
   const activeRegionMeta = useMemo(() => {
     return HOT_LEAD_REGIONS.find((r) => r.id === selectedRegion) || HOT_LEAD_REGIONS[0];
@@ -1588,6 +1636,46 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
               </tbody>
             </table>
           </div>
+          {totalRecords > pageSize && (
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-3 text-xs text-slate-600 shrink-0">
+              <span>
+                Showing{' '}
+                <strong className="text-slate-900">
+                  {`${(currentPage - 1) * pageSize + 1}–${Math.min(currentPage * pageSize, totalRecords)}`}
+                </strong>{' '}
+                of <strong className="text-slate-900">{totalRecords}</strong> accounts
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage <= 1}
+                  aria-label="Previous hot leads page"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-medium"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Previous</span>
+                </button>
+                <span className="px-2 font-medium text-slate-700">
+                  {`Page ${currentPage} of ${Math.max(1, Math.ceil(totalRecords / pageSize))}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCurrentPage((p) =>
+                      Math.min(Math.max(1, Math.ceil(totalRecords / pageSize)), p + 1)
+                    )
+                  }
+                  disabled={currentPage >= Math.max(1, Math.ceil(totalRecords / pageSize))}
+                  aria-label="Next hot leads page"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer font-medium"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -1603,11 +1691,11 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
         currentUser={currentUser}
         onLeadUpdated={(updatedLead) => {
           setSelectedLead(updatedLead);
-          setRecords((prev) => {
-            const next = prev.map((item) => (item.srNo === updatedLead.srNo ? updatedLead : item));
-            setMetrics(computeHotLeadsMetrics(next, selectedRegion));
-            return next;
-          });
+          const nextRecords = recordsRef.current.map((item) =>
+            item.srNo === updatedLead.srNo ? updatedLead : item
+          );
+          setRecords(nextRecords);
+          setMetrics(computeHotLeadsMetrics(nextRecords, selectedRegion));
         }}
       />
     </div>

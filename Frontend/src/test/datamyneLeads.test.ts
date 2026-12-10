@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   queryDatamyneLeads,
   getLoadedDatamyneDataset,
@@ -14,6 +14,7 @@ import {
   getDatamyneCategoryFacets,
   getDatamyneSubcategoryFacets,
 } from '@/services/datamyneService';
+import { normalizeCityString, MAX_CITY_NORM_CACHE, getCityNormCacheSize, clearCityNormCache } from '@/utils/cityUtils';
 import {
   DatamyneLeadSchema,
   DatamyneLead,
@@ -502,6 +503,80 @@ describe('DataMyne Leads Service & Schemas', () => {
       expect(isDatamyneDatasetLoading()).toBe(false);
 
       unsubscribe();
+    });
+
+    it('shares one in-flight Promise across concurrent loadFullDatamyneDataset calls', async () => {
+      vi.resetModules();
+      const freshService = await import('@/services/datamyneService');
+      const originalFetch = globalThis.fetch;
+
+      let resolveFetch!: (res: Response) => void;
+      const fetchSpy = vi.fn().mockImplementation(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFetch = resolve;
+          })
+      );
+      globalThis.fetch = fetchSpy;
+
+      try {
+        const p1 = freshService.loadFullDatamyneDataset();
+        const p2 = freshService.loadFullDatamyneDataset();
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+        const remoteRows = [
+          {
+            id: 'dm-concurrent-1',
+            company_name: 'CONCURRENT LOGISTICS PVT LTD',
+            role: 'Exporter',
+            category: 'Perishables',
+            subcategory: 'Produce',
+            contact_type: 'Email only',
+            phone: '',
+            email: 'ops@concurrent.in',
+            tax_id: '0123',
+            city: 'İstanbul',
+            address: 'Test',
+            pin_code: '400001',
+            directors: '',
+            trade_lanes: 'India-Turkey',
+            top_hs_codes: '0806',
+            total_shipments: 12,
+            total_value_usd: 50000,
+            total_weight_kg: 1000,
+            website: '',
+            linked_partners: '',
+            latest_activity_date: '2026-10-01',
+            dataset_type: 'valid',
+          },
+        ];
+
+        resolveFetch(
+          new Response(JSON.stringify(remoteRows), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+
+        const [r1, r2] = await Promise.all([p1, p2]);
+        expect(r1.length).toBe(1);
+        expect(r1[0].id).toBe('dm-concurrent-1');
+        expect(r2).toBe(r1);
+      } finally {
+        globalThis.fetch = originalFetch;
+        vi.resetModules();
+      }
+    });
+
+    it('bounds normalizeCityString cache size at MAX_CITY_NORM_CACHE', () => {
+      clearCityNormCache();
+      expect(MAX_CITY_NORM_CACHE).toBe(5000);
+      for (let i = 0; i < MAX_CITY_NORM_CACHE + 25; i++) {
+        normalizeCityString(`City_${i}_İstanbul`);
+      }
+      expect(getCityNormCacheSize()).toBeLessThanOrEqual(MAX_CITY_NORM_CACHE);
+      expect(normalizeCityString('São Paulo')).toBe('SAO PAULO');
     });
   });
 });

@@ -28,6 +28,7 @@ import {
   loadDraftFromSession,
 } from '@/services/reportService';
 import { UserSession, isViewerUser } from '@/types/auth';
+import { clearStoredSession, SESSION_REVOKED_EVENT } from '@/services/authService';
 
 export interface ReportViewProps {
   initialCompany?: string | null;
@@ -36,6 +37,8 @@ export interface ReportViewProps {
   initialReport?: ClientReportData | null;
   currentUser?: UserSession | null;
   initialIsLoading?: boolean;
+  onSignInAgain?: () => void;
+  enableWebEnrichment?: boolean;
 }
 
 interface ReportFieldRowProps {
@@ -118,6 +121,8 @@ export const ReportView: React.FC<ReportViewProps> = ({
   initialReport = null,
   currentUser = null,
   initialIsLoading = false,
+  onSignInAgain,
+  enableWebEnrichment = false,
 }) => {
   const defaultPreparedBy = currentUser?.name || 'Jet Freight Sales Team';
   const isViewer = isViewerUser(currentUser);
@@ -210,7 +215,6 @@ export const ReportView: React.FC<ReportViewProps> = ({
     setIsLoading(true);
     setShowSuggestions(false);
     setErrorMessage(null);
-    setRemovedSections(new Set());
     try {
       const data = await generateClientReport({
         company_name_or_id: target.trim(),
@@ -219,6 +223,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
         prepared_for: preparedFor,
         prepared_by: preparedBy,
       });
+      setRemovedSections(new Set());
       setReport(data);
       setSearchQuery(data.header.company_name);
       if (data.lead_id) {
@@ -226,7 +231,17 @@ export const ReportView: React.FC<ReportViewProps> = ({
       }
     } catch (err) {
       console.error('[REPORT VIEW] Generation error:', err);
-      setReport(createEmptyReportDraft(target.trim(), preparedFor, preparedBy));
+      const normalizedTarget = target.trim().toLowerCase();
+      setReport((prev) => {
+        if (prev.header?.company_name?.trim().toLowerCase() === normalizedTarget) {
+          return prev;
+        }
+        const cached = loadDraftFromSession(target.trim());
+        if (cached) {
+          return cached;
+        }
+        return createEmptyReportDraft(target.trim(), preparedFor, preparedBy);
+      });
       const message = err instanceof Error ? err.message : 'Unable to connect to live customs server.';
       setErrorMessage(message);
     } finally {
@@ -427,21 +442,23 @@ export const ReportView: React.FC<ReportViewProps> = ({
 
           {/* Action Export Buttons */}
           <div className="flex items-center gap-2.5 shrink-0 flex-wrap sm:flex-nowrap">
-            <button
-              type="button"
-              onClick={handleEnrichWeb}
-              disabled={true}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 text-slate-400 border border-slate-200 rounded-lg text-xs font-semibold shadow-2xs opacity-60 cursor-not-allowed focus:outline-none"
-              title="Enrichment currently disabled"
-              aria-label="Enrich with Gemini (Web) (Disabled)"
-            >
-              {isEnrichingWeb ? (
-                <RefreshCw className="w-4 h-4 text-slate-400 animate-spin" />
-              ) : (
-                <Globe className="w-4 h-4 text-slate-400" />
-              )}
-              <span>Enrich with Gemini (Web)</span>
-            </button>
+            {enableWebEnrichment && (
+              <button
+                type="button"
+                onClick={handleEnrichWeb}
+                disabled={isEnrichingWeb || isViewer}
+                className="inline-flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-lg text-xs font-semibold shadow-2xs disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                title="Enrich report with live web research"
+                aria-label="Enrich with Gemini (Web)"
+              >
+                {isEnrichingWeb ? (
+                  <RefreshCw className="w-4 h-4 text-slate-500 animate-spin" />
+                ) : (
+                  <Globe className="w-4 h-4 text-slate-500" />
+                )}
+                <span>Enrich with Gemini (Web)</span>
+              </button>
+            )}
 
             {isViewer && (
               <span
@@ -727,7 +744,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
             {(errorMessage.toLowerCase().includes('sign in') || errorMessage.toLowerCase().includes('session')) ? (
               <button
                 onClick={() => {
-                  window.dispatchEvent(new CustomEvent('leadforge:session-superseded'));
+                  if (onSignInAgain) {
+                    onSignInAgain();
+                  } else {
+                    clearStoredSession();
+                    window.dispatchEvent(new CustomEvent(SESSION_REVOKED_EVENT));
+                  }
                 }}
                 className="px-2 py-0.5 bg-red-100 hover:bg-red-200 text-red-800 rounded font-medium underline text-xs cursor-pointer focus:outline-none focus:ring-1 focus:ring-red-400"
               >

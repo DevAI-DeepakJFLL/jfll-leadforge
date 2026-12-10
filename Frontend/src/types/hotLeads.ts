@@ -126,11 +126,18 @@ export interface HotLeadsFilterParams {
   contactFilter?: HotLeadContactFilter;
   sortBy?: 'turnover' | 'name' | 'status' | 'region';
   sortOrder?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+  signal?: AbortSignal;
 }
 
 export interface HotLeadsResponse {
   items: HotLead[];
   totalRecords: number;
+  page?: number;
+  pageSize?: number;
+  totalPages?: number;
+  hasNext?: boolean;
   metrics: HotLeadsMetrics;
 }
 

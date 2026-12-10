@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Briefcase,
@@ -76,21 +76,38 @@ export const SalesApproachTimeline: React.FC<SalesApproachTimelineProps> = ({
 }) => {
   const [history, setHistory] = useState<EntityApproachHistory | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const isMountedRef = useRef(true);
+  const requestSeqRef = useRef(0);
 
-  const loadHistory = async () => {
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const loadHistory = useCallback(async (isCancelled?: () => boolean) => {
+    const seq = ++requestSeqRef.current;
     setIsLoading(true);
     try {
       const data = await fetchEntityApproachHistory(entityType, entityId, companyName);
+      if (!isMountedRef.current || isCancelled?.() || seq !== requestSeqRef.current) {
+        return;
+      }
       setHistory(data);
     } catch {
       // Fallback handled in service
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && !isCancelled?.() && seq === requestSeqRef.current) {
+        setIsLoading(false);
+      }
     }
-  };
+  }, [entityType, entityId, companyName]);
 
   useEffect(() => {
-    loadHistory();
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+    void loadHistory(isCancelled);
 
     const handleUpdate = (e: Event) => {
       const customEvt = e as CustomEvent;
@@ -102,13 +119,16 @@ export const SalesApproachTimeline: React.FC<SalesApproachTimelineProps> = ({
         customEvt.detail?.companyName &&
         customEvt.detail.companyName.trim().toLowerCase() === companyName.trim().toLowerCase();
       if (isEntityMatch || isCompanyMatch || customEvt.detail?.bulk) {
-        loadHistory();
+        void loadHistory(isCancelled);
       }
     };
 
     window.addEventListener(APPROACH_STATUS_CHANGED_EVENT, handleUpdate);
-    return () => window.removeEventListener(APPROACH_STATUS_CHANGED_EVENT, handleUpdate);
-  }, [entityType, entityId, companyName]);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(APPROACH_STATUS_CHANGED_EVENT, handleUpdate);
+    };
+  }, [entityType, entityId, companyName, loadHistory]);
 
   const currentStatus = history?.current_status || 'Not Contacted';
   const isConverted = history?.is_active_converted || currentStatus === 'Converted to Active';
@@ -152,7 +172,7 @@ export const SalesApproachTimeline: React.FC<SalesApproachTimelineProps> = ({
             Activity Timeline ({history?.logs.length || 0})
           </h4>
           <button
-            onClick={loadHistory}
+            onClick={() => void loadHistory()}
             disabled={isLoading}
             className="p-1 text-slate-400 hover:text-slate-600 rounded-md transition-colors"
             title="Refresh timeline"

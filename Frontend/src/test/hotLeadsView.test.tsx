@@ -1,10 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import React from 'react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { HOT_LEADS_DATA } from '@/data/hotLeadsData';
 import {
   computeHotLeadsMetrics,
   exportHotLeadsCsv,
   exportHotLeadsSummaryReportCsv,
+  fetchHotLeads,
   filterHotLeadsInMemory,
   formatInrCurrency,
   hasHotLeadContact,
@@ -536,5 +538,356 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(unsafeViewerDrawerHtml).not.toContain('Edit Contacts');
     expect(unsafeViewerDrawerHtml).not.toContain('javascript:alert(1)');
     expect(unsafeViewerDrawerHtml).not.toContain('Log Sales Activity');
+  });
+});
+
+describe('Task 9: HotLeadsView Debounce, AbortController & Pagination Suite', () => {
+  function renderInteractive<P>(Component: React.FC<P>, initialProps: P) {
+    const hooks: any[] = [];
+    let hookIndex = 0;
+    let cleanups: (((() => void) | void)[]) = [];
+    let pendingEffects: Array<{ idx: number; effect: () => (() => void) | void }> = [];
+    let currentProps = initialProps;
+    let lastTree: React.ReactNode = null;
+    let isRendering = false;
+    let needsRerender = false;
+
+    const dispatcher: any = {
+      useState<S>(initialState: S | (() => S)) {
+        const idx = hookIndex++;
+        if (hooks[idx] === undefined) {
+          hooks[idx] = typeof initialState === 'function' ? (initialState as () => S)() : initialState;
+        }
+        const setState = (action: S | ((prevState: S) => S)) => {
+          const next = typeof action === 'function' ? (action as (prev: S) => S)(hooks[idx]) : action;
+          if (!Object.is(next, hooks[idx])) {
+            hooks[idx] = next;
+            if (isRendering) needsRerender = true;
+            else render(currentProps);
+          }
+        };
+        return [hooks[idx], setState];
+      },
+      useRef<T>(initialValue: T) {
+        const idx = hookIndex++;
+        if (hooks[idx] === undefined) hooks[idx] = { current: initialValue };
+        return hooks[idx];
+      },
+      useEffect(effect: () => (() => void) | void, deps?: readonly any[]) {
+        const idx = hookIndex++;
+        const prev = hooks[idx];
+        const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+        if (hasChanged) {
+          hooks[idx] = { deps };
+          pendingEffects.push({ idx, effect });
+        }
+      },
+      useCallback<T extends Function>(callback: T, deps?: readonly any[]): T {
+        const idx = hookIndex++;
+        const prev = hooks[idx];
+        const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+        if (hasChanged) {
+          hooks[idx] = { callback, deps };
+          return callback;
+        }
+        return prev.callback;
+      },
+      useMemo<T>(factory: () => T, deps?: readonly any[]): T {
+        const idx = hookIndex++;
+        const prev = hooks[idx];
+        const hasChanged = !prev || !deps || !deps.every((dep, i) => Object.is(dep, prev.deps[i]));
+        if (hasChanged) {
+          const value = factory();
+          hooks[idx] = { value, deps };
+          return value;
+        }
+        return prev.value;
+      },
+      useContext<T>(context: any): T {
+        return (context?._currentValue as T) || ({ showToast: () => {} } as unknown as T);
+      },
+    };
+
+    function runOnce(props: P) {
+      currentProps = props;
+      hookIndex = 0;
+      pendingEffects = [];
+      const reactInternals = (React as any).__SECRET_INTERNALS_DO_NOT_USE_OR_YOU_WILL_BE_FIRED;
+      const prevDispatcher = reactInternals.ReactCurrentDispatcher.current;
+      reactInternals.ReactCurrentDispatcher.current = dispatcher;
+      isRendering = true;
+      try {
+        lastTree = Component(props);
+      } finally {
+        isRendering = false;
+        reactInternals.ReactCurrentDispatcher.current = prevDispatcher;
+      }
+      const effects = [...pendingEffects];
+      pendingEffects = [];
+      for (const item of effects) {
+        if (cleanups[item.idx]) cleanups[item.idx]!();
+        cleanups[item.idx] = item.effect();
+      }
+    }
+
+    function render(props: P) {
+      runOnce(props);
+      let guard = 0;
+      while (needsRerender && guard++ < 25) {
+        needsRerender = false;
+        runOnce(currentProps);
+      }
+    }
+
+    render(currentProps);
+    return {
+      getTree: () => lastTree,
+      unmount: () => {
+        cleanups.forEach((c) => {
+          if (typeof c === 'function') c();
+        });
+      },
+    };
+  }
+
+  function findElements(
+    node: React.ReactNode,
+    predicate: (el: React.ReactElement<any>) => boolean
+  ): React.ReactElement<any>[] {
+    const results: React.ReactElement<any>[] = [];
+    const visit = (n: React.ReactNode) => {
+      if (!n || typeof n === 'boolean' || typeof n === 'string' || typeof n === 'number') return;
+      if (Array.isArray(n)) {
+        n.forEach(visit);
+        return;
+      }
+      if (React.isValidElement(n)) {
+        const el = n as React.ReactElement<any>;
+        if (predicate(el)) results.push(el);
+        if (el.props?.children) visit(el.props.children);
+      }
+    };
+    visit(node);
+    return results;
+  }
+
+  function extractText(node: React.ReactNode): string {
+    if (node == null || typeof node === 'boolean') return '';
+    if (typeof node === 'string' || typeof node === 'number') return String(node);
+    if (Array.isArray(node)) return node.map(extractText).join(' ');
+    if (React.isValidElement(node)) return extractText((node as React.ReactElement<any>).props?.children);
+    return '';
+  }
+
+  const originalWindow = (globalThis as any).window;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    (globalThis as any).window = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    };
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    globalThis.fetch = originalFetch;
+    (globalThis as any).window = originalWindow;
+  });
+
+  it('fetchHotLeads forwards signal/page/pageSize and rethrows AbortError instead of falling back', async () => {
+    const controller = new AbortController();
+    let capturedUrl = '';
+    let capturedSignal: AbortSignal | undefined;
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      capturedUrl = url;
+      capturedSignal = init?.signal as AbortSignal | undefined;
+      controller.abort();
+      const abortErr = new Error('The operation was aborted');
+      abortErr.name = 'AbortError';
+      return Promise.reject(abortErr);
+    });
+
+    await expect(
+      fetchHotLeads({ q: 'RICO', page: 2, pageSize: 25, signal: controller.signal } as any)
+    ).rejects.toThrow();
+
+    expect(capturedUrl).toContain('page=2');
+    expect(capturedUrl).toContain('page_size=25');
+    expect(capturedSignal).toBe(controller.signal);
+  });
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 12; i++) {
+      await Promise.resolve();
+    }
+  };
+
+  it('debounces searchQuery by 300ms, aborts prior request, and ignores out-of-order responses', async () => {
+    type Deferred = { resolve: (r: Response) => void; signal?: AbortSignal; url: string };
+    const requests: Deferred[] = [];
+
+    const makeApiPayload = (name: string) => ({
+      page: 1,
+      page_size: 100,
+      total_records: 1,
+      data: [
+        {
+          sr_no: name === 'NEW_CO' ? 999 : 888,
+          gstin: '07AAAAA0000A1Z5',
+          customer_name: name,
+          taxable_turnover_inr: 50000000,
+          jfll_crm_status: 'Fresh Data',
+          jfll_sales_rep: 'Edward',
+          jfll_contact_person: '-',
+          jfll_direct_phone: '-',
+          jfll_direct_email: '-',
+          datamyne_trade_activity: '-',
+          apollo_matched_entity: '-',
+          apollo_corporate_domain: '-',
+          apollo_employees: '-',
+          apollo_decision_maker: '-',
+          decision_maker_title: '-',
+          decision_maker_direct_email: '-',
+          email_status: '-',
+          linkedin_profile: '-',
+        },
+      ],
+      metrics: { total_count: 1, total_turnover: 50000000, fresh_count: 1 },
+    });
+
+    globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      return new Promise<Response>((resolve) => {
+        requests.push({ resolve, signal: init?.signal as AbortSignal | undefined, url });
+      });
+    });
+
+    const view = renderInteractive(HotLeadsView, {});
+    expect(requests.length).toBe(1); // initial load
+
+    // Resolve initial request cleanly
+    requests[0].resolve(
+      new Response(JSON.stringify(makeApiPayload('INITIAL_CO')), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await flushMicrotasks();
+
+    const searchInput = findElements(
+      view.getTree(),
+      (el) => el.type === 'input' && el.props.placeholder?.includes('Search company')
+    )[0];
+    expect(searchInput).toBeDefined();
+
+    // Type query 1 -> must NOT fire immediately (300ms debounce)
+    searchInput.props.onChange({ target: { value: 'stale_query' } });
+    expect(requests.length).toBe(1);
+
+    vi.advanceTimersByTime(299);
+    expect(requests.length).toBe(1);
+
+    vi.advanceTimersByTime(1);
+    expect(requests.length).toBe(2);
+    const staleReq = requests[1];
+    expect(staleReq.url).toContain('search=stale_query');
+
+    // Type query 2 before query 1 finishes
+    const searchInput2 = findElements(
+      view.getTree(),
+      (el) => el.type === 'input' && el.props.placeholder?.includes('Search company')
+    )[0];
+    searchInput2.props.onChange({ target: { value: 'fresh_query' } });
+    vi.advanceTimersByTime(300);
+
+    expect(requests.length).toBe(3);
+    expect(staleReq.signal?.aborted).toBe(true);
+    const freshReq = requests[2];
+    expect(freshReq.url).toContain('search=fresh_query');
+
+    // Resolve fresh request first
+    freshReq.resolve(
+      new Response(JSON.stringify(makeApiPayload('NEW_CO')), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await flushMicrotasks();
+
+    // Now resolve stale request late -> must NOT overwrite NEW_CO
+    staleReq.resolve(
+      new Response(JSON.stringify(makeApiPayload('STALE_CO')), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    await flushMicrotasks();
+
+    const tableText = extractText(view.getTree());
+    expect(tableText).toContain('NEW_CO');
+    expect(tableText).not.toContain('STALE_CO');
+    view.unmount();
+  });
+
+  it('displays pagination indicator and controls when totalRecords exceeds pageSize', async () => {
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      const parsed = new URL(url, 'http://localhost');
+      const page = Number(parsed.searchParams.get('page') || '1');
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            page,
+            page_size: 25,
+            total_records: 60,
+            total_pages: 3,
+            has_next: page < 3,
+            data: HOT_LEADS_DATA.slice((page - 1) * 25, page * 25).map((l) => ({
+              sr_no: l.srNo,
+              gstin: l.gstin,
+              customer_name: l.customerName,
+              taxable_turnover_inr: l.taxableTurnover,
+              jfll_crm_status: l.crmStatus,
+              jfll_sales_rep: l.salesRep,
+              jfll_contact_person: l.contactPerson,
+              jfll_direct_phone: l.phone,
+              jfll_direct_email: l.email,
+              datamyne_trade_activity: l.datamyneTradeActivity,
+              apollo_matched_entity: l.apolloMatchedEntity,
+              apollo_corporate_domain: l.apolloDomain,
+              apollo_employees: l.apolloEmployees,
+              apollo_decision_maker: l.apolloDecisionMaker,
+              decision_maker_title: l.decisionMakerTitle,
+              decision_maker_direct_email: l.decisionMakerEmail,
+              email_status: l.emailStatus,
+              linkedin_profile: l.linkedinProfile,
+            })),
+            metrics: { total_count: 60, total_turnover: 476606748, fresh_count: 38, active_count: 14, inactive_count: 8, with_contacts_count: 39 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      );
+    });
+
+    const view = renderInteractive(HotLeadsView, {});
+    await flushMicrotasks();
+
+    const text = extractText(view.getTree()).replace(/\s+/g, ' ');
+    expect(text).toContain('1–25 of 60');
+    const nextBtn = findElements(
+      view.getTree(),
+      (el) => el.type === 'button' && el.props['aria-label'] === 'Next hot leads page'
+    )[0];
+    expect(nextBtn).toBeDefined();
+    expect(nextBtn.props.disabled).toBe(false);
+
+    nextBtn.props.onClick();
+    await flushMicrotasks();
+
+    const page2Text = extractText(view.getTree()).replace(/\s+/g, ' ');
+    expect(page2Text).toContain('26–50 of 60');
+    view.unmount();
   });
 });
