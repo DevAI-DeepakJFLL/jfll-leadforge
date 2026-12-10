@@ -40,6 +40,7 @@ def run_batch_segmentation(data_dir: Path | None = None):
 
         # Query DataMyne leads
         print(f"Reading DataMyne leads from {datamyne_path}...")
+        escaped_datamyne = str(datamyne_path).replace("'", "''")
         dm_leads = con.execute(f"""
             SELECT 
                 id,
@@ -53,7 +54,7 @@ def run_batch_segmentation(data_dir: Path | None = None):
                 total_shipments,
                 total_value_usd,
                 latest_activity_date
-            FROM '{datamyne_path}'
+            FROM '{escaped_datamyne}'
         """).fetchall()
         
         total_leads = len(dm_leads)
@@ -165,20 +166,21 @@ def run_batch_segmentation(data_dir: Path | None = None):
             )
         """)
         
-        con.executemany("""
-            INSERT INTO tier_segments VALUES (
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-            )
-        """, [
-            (
-                r["id"], r["company_name"], r["segment_status"], r["tier_reason"],
-                r["total_score"], r["base_score"], r["bonus_points"],
-                r["frequency_score"], r["freight_control_score"], r["lane_score"],
-                r["commodity_score"], r["mode_score"], r["volume_trend_score"],
-                r["recency_score"], r["regulated_plant_bonus"], r["cluster_bonus"],
-                r["missing_fields"], r["scored_at"], r["rules_version"]
-            ) for r in scored_records
-        ])
+        if scored_records:
+            con.executemany("""
+                INSERT INTO tier_segments VALUES (
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                )
+            """, [
+                (
+                    r["id"], r["company_name"], r["segment_status"], r["tier_reason"],
+                    r["total_score"], r["base_score"], r["bonus_points"],
+                    r["frequency_score"], r["freight_control_score"], r["lane_score"],
+                    r["commodity_score"], r["mode_score"], r["volume_trend_score"],
+                    r["recency_score"], r["regulated_plant_bonus"], r["cluster_bonus"],
+                    r["missing_fields"], r["scored_at"], r["rules_version"]
+                ) for r in scored_records
+            ])
 
         escaped_output = str(output_path).replace("'", "''")
         con.execute(f"""

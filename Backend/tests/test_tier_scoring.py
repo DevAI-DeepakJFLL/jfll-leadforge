@@ -433,3 +433,36 @@ def test_generate_tier_segments_no_phantom_defaults_and_norm_name_exclusion(tmp_
     assert rows["dm-test-00002"]["status"] == "Excluded"
     assert rows["dm-test-00002"]["reason"] == "existing_customer"
     assert rows["dm-test-00003"]["status"] == "Tier A"
+
+
+def test_generate_tier_segments_empty_input_writes_empty_parquet(tmp_path):
+    """Empty 0-row datamyne_leads_zstd.parquet must produce a valid empty tier_segments parquet without crashing."""
+    import duckdb
+    import pandas as pd
+
+    from scripts.generate_tier_segments import run_batch_segmentation
+    from src.etl.common import STANDARD_COLUMNS, standardize_datamyne_dataframe
+
+    empty_df = standardize_datamyne_dataframe(
+        pd.DataFrame(columns=STANDARD_COLUMNS),
+        columns=STANDARD_COLUMNS,
+    )
+    empty_df.to_parquet(tmp_path / "datamyne_leads_zstd.parquet", index=False)
+
+    run_batch_segmentation(data_dir=tmp_path)
+
+    out_path = tmp_path / "datamyne_tier_segments_zstd.parquet"
+    assert out_path.exists()
+    con = duckdb.connect()
+    try:
+        escaped_out = str(out_path).replace("'", "''")
+        count = con.execute(f"SELECT COUNT(*) FROM '{escaped_out}'").fetchone()[0]
+        cols = [d[0] for d in con.execute(f"SELECT * FROM '{escaped_out}' LIMIT 0").description]
+    finally:
+        con.close()
+
+    assert count == 0
+    assert "id" in cols
+    assert "segment_status" in cols
+    assert "rules_version" in cols
+
