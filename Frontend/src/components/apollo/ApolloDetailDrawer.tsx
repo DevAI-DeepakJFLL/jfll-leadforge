@@ -65,8 +65,6 @@ export const ApolloDetailDrawer: React.FC<ApolloDetailDrawerProps> = ({
   const [contactsSearch, setContactsSearch] = useState<string>('');
   const debouncedContactsSearch = useDebounce(contactsSearch, 250);
   const effectiveContactsSearch = contactsSearch.trim() ? debouncedContactsSearch.trim() : '';
-  const contactsSearchRef = useRef(contactsSearch);
-  contactsSearchRef.current = contactsSearch;
   const prevOrgIdRef = useRef<string | undefined>(lead?.organization_id);
   const [activeTab, setActiveTab] = useState<'contacts' | 'cargo' | 'organization'>('contacts');
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -120,7 +118,7 @@ export const ApolloDetailDrawer: React.FC<ApolloDetailDrawerProps> = ({
     }
 
     // Wait for the reset effect above to clear stale filter/search before fetching the new organization
-    if (orgChanged && (contactsFilter !== 'all' || contactsSearchRef.current !== '')) {
+    if (orgChanged && (contactsFilter !== 'all' || effectiveContactsSearch !== '')) {
       return;
     }
 

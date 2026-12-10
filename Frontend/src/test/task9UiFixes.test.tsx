@@ -386,6 +386,91 @@ describe('Task 9: DatamyneView, Drawers, Timeline & App State Fixes', () => {
     drawer.unmount();
   });
 
+  it('fetches Org B contacts when switching lead during whitespace-only or pre-debounce contactsSearch', async () => {
+    const leadA: ApolloLead = {
+      organization_id: 'org-a',
+      organization_name: 'Alpha Cargo',
+      domain: 'alphacargo.com',
+      website_url: 'https://alphacargo.com',
+      phone: '+91 98200 11111',
+      employee_count: 100,
+      revenue_usd: 1000000,
+      founded_year: 2010,
+      industry: 'logistics',
+      specialties: 'Air freight',
+      job_functions_json: null,
+      linkedin_url: null,
+      hq_city: 'Mumbai',
+      hq_state: 'MH',
+      hq_country: 'India',
+      hq_postal_code: '400001',
+    };
+    const leadB: ApolloLead = {
+      ...leadA,
+      organization_id: 'org-b',
+      organization_name: 'Beta Shipping',
+    };
+    const leadC: ApolloLead = {
+      ...leadA,
+      organization_id: 'org-c',
+      organization_name: 'Gamma Logistics',
+    };
+
+    const fetchUrls: string[] = [];
+    globalThis.fetch = vi.fn().mockImplementation((url: string) => {
+      fetchUrls.push(url);
+      return Promise.resolve(
+        new Response(JSON.stringify({ items: [], total: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+    });
+
+    const drawer = renderInteractive(ApolloDetailDrawer, {
+      isOpen: true,
+      lead: leadA,
+      onClose: vi.fn(),
+    });
+    await flush();
+    expect(fetchUrls.length).toBe(1);
+
+    // 1. Type whitespace-only search on Org A, then switch to Org B
+    const searchInputA = findElements(
+      drawer.getTree(),
+      (el) => el.type === 'input' && el.props.placeholder?.toLowerCase().includes('search')
+    )[0];
+    searchInputA.props.onChange({ target: { value: '   ' } });
+
+    drawer.rerender({
+      isOpen: true,
+      lead: leadB,
+      onClose: vi.fn(),
+    });
+    await flush();
+
+    expect(fetchUrls.some((u) => u.includes('/companies/org-b/contacts'))).toBe(true);
+
+    // 2. Type 'alice' inside the 250ms debounce window on Org B, then immediately switch to Org C
+    const searchInputB = findElements(
+      drawer.getTree(),
+      (el) => el.type === 'input' && el.props.placeholder?.toLowerCase().includes('search')
+    )[0];
+    searchInputB.props.onChange({ target: { value: 'alice' } });
+
+    drawer.rerender({
+      isOpen: true,
+      lead: leadC,
+      onClose: vi.fn(),
+    });
+    await flush();
+
+    const orgCFetch = fetchUrls.find((u) => u.includes('/companies/org-c/contacts'));
+    expect(orgCFetch).toBeDefined();
+    expect(orgCFetch).not.toContain('search=alice');
+    drawer.unmount();
+  });
+
   it('ignores stale SalesApproachTimeline loadHistory response after entityId change or unmount', async () => {
     let resolveFirst!: (res: Response) => void;
     let callCount = 0;
