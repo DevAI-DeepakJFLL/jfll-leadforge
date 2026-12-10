@@ -200,3 +200,52 @@ def test_duckdb_sets_writable_temp_dir_and_recovers_invalidated_connection(monke
     assert recovered.execute("SELECT 42").fetchone()[0] == 42
 
 
+def test_duckdb_credential_rotation_drops_shared_connection_without_closing_active_cursors(monkeypatch):
+    """Rotating STS credentials swaps _SHARED_CONNECTION = None without closing active cursors."""
+    import src.api.database as db_mod
+    from src.api.config import settings
+
+    monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "sts_token_before_rotation")
+    monkeypatch.setattr(db_mod, "_SHARED_CONNECTION", None)
+    monkeypatch.setattr(db_mod, "_LAST_AWS_CREDS", None)
+
+    cursor_before = get_db_connection()
+    conn_before = db_mod._SHARED_CONNECTION
+    assert conn_before is not None
+
+    close_calls = {"count": 0}
+    orig_close = conn_before.close
+
+    class CloseSpyWrapper:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def cursor(self):
+            return self._inner.cursor()
+
+        def execute(self, *args, **kwargs):
+            return self._inner.execute(*args, **kwargs)
+
+        def close(self):
+            close_calls["count"] += 1
+            return orig_close()
+
+    spy_conn = CloseSpyWrapper(conn_before)
+    monkeypatch.setattr(db_mod, "_SHARED_CONNECTION", spy_conn)
+
+    # Rotate STS session token while cursor_before is still active
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "sts_token_after_rotation")
+    cursor_after = get_db_connection()
+
+    assert close_calls["count"] == 0, "Shared connection must NOT be closed underneath concurrent cursors"
+    assert db_mod._SHARED_CONNECTION is not None
+    assert db_mod._SHARED_CONNECTION is not spy_conn
+    assert db_mod._SHARED_CONNECTION is not conn_before
+    # Active pre-rotation cursor continues executing cleanly
+    assert cursor_before.execute("SELECT 7").fetchone()[0] == 7
+    assert cursor_after.execute("SELECT current_setting('s3_session_token')").fetchone()[0] == "sts_token_after_rotation"
+    cursor_before.close()
+    cursor_after.close()
+
+

@@ -263,6 +263,166 @@ def test_apollo_multi_tab_same_device_fingerprint_works_across_apollo_routes(tmp
     assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
 
 
+def test_apollo_contacts_filters_by_company_and_search_together():
+    """Passing both company and search filters contacts within that company by the search query."""
+    res_all = client.get("/api/v1/apollo/contacts?company=Boeing&page_size=20")
+    assert res_all.status_code == 200
+    all_items = res_all.json()["data"]
+    assert len(all_items) > 0
+    assert any("avionics" not in (c.get("job_title") or "").lower() for c in all_items)
 
+    res_filtered = client.get("/api/v1/apollo/contacts?company=Boeing&search=Avionics&page_size=20")
+    assert res_filtered.status_code == 200
+    filtered_data = res_filtered.json()
+    assert filtered_data["total_records"] > 0
+    assert len(filtered_data["data"]) > 0
+    for contact in filtered_data["data"]:
+        haystack = " ".join(
+            [
+                contact.get("person_name") or "",
+                contact.get("job_title") or "",
+                contact.get("email") or "",
+            ]
+        ).lower()
+        assert "avionics" in haystack, f"Contact {contact} did not match search='Avionics'"
+        assert "boeing" in (contact.get("employer_name") or "").lower() or "boeing" in (contact.get("email") or "").lower()
+
+
+def test_apollo_and_tier_endpoints_always_close_duckdb_cursors(monkeypatch):
+    """All DuckDB-backed routes in routes.py and tier_routes.py close cursors on success, cache hit, and error."""
+    from src.api.auth import create_token
+    from src.api.cache import clear_complex_query_cache
+    from src.api.database import get_db_connection as real_get_db_connection
+
+    clear_complex_query_cache()
+    token, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak Naidu", "role": "Tech Lead"})
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "Mozilla/5.0"}
+
+    tracker = {"opened": 0, "closed": 0}
+
+    class TrackedCursor:
+        def __init__(self, inner):
+            self._inner = inner
+            self._closed = False
+
+        def execute(self, *args, **kwargs):
+            self._inner.execute(*args, **kwargs)
+            return self
+
+        def executemany(self, *args, **kwargs):
+            self._inner.executemany(*args, **kwargs)
+            return self
+
+        def fetchone(self):
+            return self._inner.fetchone()
+
+        def fetchall(self):
+            return self._inner.fetchall()
+
+        @property
+        def description(self):
+            return self._inner.description
+
+        def close(self):
+            if not self._closed:
+                self._closed = True
+                tracker["closed"] += 1
+            return self._inner.close()
+
+    def tracked_get_db_connection():
+        tracker["opened"] += 1
+        return TrackedCursor(real_get_db_connection())
+
+    monkeypatch.setattr("src.api.routes.get_db_connection", tracked_get_db_connection)
+    monkeypatch.setattr("src.api.tier_routes.get_db_connection", tracked_get_db_connection)
+
+    assert client.get("/api/v1/apollo/leads?page=1&page_size=2", headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    assert client.get("/api/v1/apollo/stats", headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    assert (
+        client.get(
+            "/api/v1/apollo/companies/54a1229169702d9a8b695403/contacts?page=1&page_size=2",
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    assert tracker["opened"] == tracker["closed"]
+
+    # Call search_apollo_contacts twice: second call hits early cache return and must still close cursor
+    contacts_url = "/api/v1/apollo/contacts?organization_id=54a1229169702d9a8b695403&page_size=2"
+    assert client.get(contacts_url, headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get(contacts_url, headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    assert client.get("/api/v1/hot-leads?page=1&page_size=2", headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    assert (
+        client.patch(
+            "/api/v1/hot-leads/9999/contact",
+            json={"phone": "+91 98765 00000"},
+            headers=headers,
+        ).status_code
+        == 404
+    )
+    assert tracker["opened"] == tracker["closed"]
+
+    assert client.get("/api/v1/tiers/counts", headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    tier_res = client.get("/api/v1/tiers/leads?status=Tier+A&page=1&page_size=2", headers=headers)
+    assert tier_res.status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+
+    lead_id = tier_res.json()["items"][0]["id"]
+    assert client.get(f"/api/v1/tiers/{lead_id}/breakdown", headers=headers).status_code == 200
+    assert tracker["opened"] == tracker["closed"]
+    assert tracker["opened"] >= 10
+
+    # Also verify cursors close when DuckDB raises mid-query across routes and tier_routes
+    class FailingCursor:
+        def __init__(self):
+            self._closed = False
+
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("simulated duckdb execution failure")
+
+        def executemany(self, *args, **kwargs):
+            raise RuntimeError("simulated duckdb execution failure")
+
+        def close(self):
+            if not self._closed:
+                self._closed = True
+                tracker["closed"] += 1
+
+    def failing_get_db_connection():
+        tracker["opened"] += 1
+        return FailingCursor()
+
+    monkeypatch.setattr("src.api.routes.get_db_connection", failing_get_db_connection)
+    monkeypatch.setattr("src.api.tier_routes.get_db_connection", failing_get_db_connection)
+
+    assert client.get("/api/v1/apollo/leads?page=1&page_size=2", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/apollo/stats", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/apollo/companies/abc/contacts", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/apollo/contacts?search=x_uncached_err_999", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/hot-leads?page=1&page_size=2", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.patch("/api/v1/hot-leads/1/contact", json={"phone": "123"}, headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/tiers/counts", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/tiers/leads", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
+    assert client.get("/api/v1/tiers/dm-val-01111/breakdown", headers=headers).status_code == 500
+    assert tracker["opened"] == tracker["closed"]
 
 

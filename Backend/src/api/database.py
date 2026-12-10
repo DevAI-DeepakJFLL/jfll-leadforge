@@ -14,91 +14,20 @@ logger = logging.getLogger(__name__)
 _SHARED_CONNECTION: duckdb.DuckDBPyConnection | None = None
 _INIT_LOCK = threading.RLock()
 _LAST_AWS_CREDS: tuple[str | None, str | None, str | None] | None = None
+_LAST_ENV: str | None = None
 
 
 def get_db_connection() -> duckdb.DuckDBPyConnection:
     """Returns a thread-safe cursor from the persistent singleton DuckDB connection."""
-    global _SHARED_CONNECTION, _LAST_AWS_CREDS
+    global _SHARED_CONNECTION, _LAST_AWS_CREDS, _LAST_ENV
     with _INIT_LOCK:
-        if _SHARED_CONNECTION is None:
-            con = duckdb.connect(":memory:")
-            try:
-                con.execute("SET home_directory = '/tmp';")
-                con.execute("SET extension_directory = '/tmp/duckdb_extensions';")
-                temp_dir = Path("/tmp/duckdb_temp") if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else (settings.cache_dir / ".duckdb_temp")
-                temp_dir.mkdir(parents=True, exist_ok=True)
-                clean_temp_dir = str(temp_dir).replace("'", "''")
-                con.execute(f"SET temp_directory = '{clean_temp_dir}';")
-            except Exception as err:
-                logger.debug("Non-critical DuckDB directory PRAGMA notice: %s", err)
+        if _SHARED_CONNECTION is not None and _LAST_ENV is not None and settings.env != _LAST_ENV:
+            # Drop reference without calling .close() so active cursors finish safely before GC.
+            _SHARED_CONNECTION = None
+            _LAST_AWS_CREDS = None
 
-            # Performance & Memory PRAGMAs for Serverless Lambda
-            try:
-                con.execute("SET max_memory = '380MB';")
-                con.execute("SET threads = 1;")
-                con.execute("SET preserve_insertion_order = false;")
-                con.execute("SET enable_http_metadata_cache = true;")
-                con.execute("SET http_keep_alive = true;")
-            except Exception as err:
-                logger.debug("Non-critical DuckDB serverless PRAGMA notice: %s", err)
-
-            try:
-                con.execute("LOAD httpfs;")
-            except Exception:
-                try:
-                    con.execute("INSTALL httpfs; LOAD httpfs;")
-                except Exception as err:
-                    logger.warning("Could not load DuckDB httpfs extension: %s", err)
-
-            # Fail-fast S3 HTTPFS timeouts so stalled range requests never trip Lambda timeouts
-            for http_pragma in (
-                "SET http_timeout = 8;",
-                "SET http_retries = 1;",
-                "SET http_retry_wait_ms = 100;",
-            ):
-                try:
-                    con.execute(http_pragma)
-                except Exception as err:
-                    logger.debug("Non-critical DuckDB HTTPFS timeout PRAGMA notice (%s): %s", http_pragma, err)
-
-            if settings.env == "local":
-                try:
-                    clean_endpoint = settings.floci_endpoint.replace("'", "''")
-                    clean_access_key = settings.aws_access_key_id.replace("'", "''")
-                    clean_secret_key = settings.aws_secret_access_key.replace("'", "''")
-                    con.execute(f"""
-                        SET s3_endpoint = '{clean_endpoint}';
-                        SET s3_use_ssl = false;
-                        SET s3_url_style = 'path';
-                        SET s3_access_key_id = '{clean_access_key}';
-                        SET s3_secret_access_key = '{clean_secret_key}';
-                    """)
-                except Exception as err:
-                    logger.warning("Error configuring local S3/Floci credentials: %s", err)
-            else:
-                try:
-                    clean_region = settings.aws_region.replace("'", "''")
-                    con.execute(f"SET s3_region = '{clean_region}';")
-                    access_key = os.getenv("AWS_ACCESS_KEY_ID")
-                    secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
-                    session_token = os.getenv("AWS_SESSION_TOKEN")
-                    if access_key and secret_key:
-                        clean_ak = access_key.replace("'", "''")
-                        clean_sk = secret_key.replace("'", "''")
-                        for scope in ("GLOBAL ", ""):
-                            con.execute(f"SET {scope}s3_access_key_id = '{clean_ak}';")
-                            con.execute(f"SET {scope}s3_secret_access_key = '{clean_sk}';")
-                    if session_token:
-                        clean_st = session_token.replace("'", "''")
-                        for scope in ("GLOBAL ", ""):
-                            con.execute(f"SET {scope}s3_session_token = '{clean_st}';")
-                    _LAST_AWS_CREDS = (access_key, secret_key, session_token)
-                except Exception as err:
-                    logger.warning("Error configuring AWS S3 credentials in DuckDB: %s", err)
-
-            _SHARED_CONNECTION = con
-
-        # In AWS environments, handle IAM STS credential rotation dynamically (ak, sk, and session token)
+        # In AWS environments, rotate _SHARED_CONNECTION on IAM STS credential change by dropping
+        # the reference instead of calling .close() or mutating settings under concurrent cursors.
         if settings.env != "local" and _SHARED_CONNECTION is not None:
             current_creds = (
                 os.getenv("AWS_ACCESS_KEY_ID"),
@@ -106,32 +35,98 @@ def get_db_connection() -> duckdb.DuckDBPyConnection:
                 os.getenv("AWS_SESSION_TOKEN"),
             )
             if current_creds != _LAST_AWS_CREDS:
-                try:
-                    access_key, secret_key, session_token = current_creds
-                    if access_key and secret_key:
-                        clean_ak = access_key.replace("'", "''")
-                        clean_sk = secret_key.replace("'", "''")
-                        for scope in ("GLOBAL ", ""):
-                            _SHARED_CONNECTION.execute(f"SET {scope}s3_access_key_id = '{clean_ak}';")
-                            _SHARED_CONNECTION.execute(f"SET {scope}s3_secret_access_key = '{clean_sk}';")
-                    clean_st = session_token.replace("'", "''") if session_token else ""
-                    for scope in ("GLOBAL ", ""):
-                        _SHARED_CONNECTION.execute(f"SET {scope}s3_session_token = '{clean_st}';")
-                    _LAST_AWS_CREDS = current_creds
-                except Exception as err:
-                    logger.warning("Error updating DuckDB AWS STS credentials: %s", err)
+                _SHARED_CONNECTION = None
+                _LAST_AWS_CREDS = None
 
-        try:
-            return _SHARED_CONNECTION.cursor()
-        except Exception as err:
-            logger.warning("Resetting invalidated DuckDB connection: %s", err)
+        for attempt in range(2):
+            if _SHARED_CONNECTION is None:
+                con = duckdb.connect(":memory:")
+                try:
+                    con.execute("SET home_directory = '/tmp';")
+                    con.execute("SET extension_directory = '/tmp/duckdb_extensions';")
+                    temp_dir = Path("/tmp/duckdb_temp") if os.getenv("AWS_LAMBDA_FUNCTION_NAME") else (settings.cache_dir / ".duckdb_temp")
+                    temp_dir.mkdir(parents=True, exist_ok=True)
+                    clean_temp_dir = str(temp_dir).replace("'", "''")
+                    con.execute(f"SET temp_directory = '{clean_temp_dir}';")
+                except Exception as err:
+                    logger.debug("Non-critical DuckDB directory PRAGMA notice: %s", err)
+
+                # Performance & Memory PRAGMAs for Serverless Lambda
+                try:
+                    con.execute("SET max_memory = '380MB';")
+                    con.execute("SET threads = 1;")
+                    con.execute("SET preserve_insertion_order = false;")
+                    con.execute("SET enable_http_metadata_cache = true;")
+                    con.execute("SET http_keep_alive = true;")
+                except Exception as err:
+                    logger.debug("Non-critical DuckDB serverless PRAGMA notice: %s", err)
+
+                try:
+                    con.execute("LOAD httpfs;")
+                except Exception:
+                    try:
+                        con.execute("INSTALL httpfs; LOAD httpfs;")
+                    except Exception as err:
+                        logger.warning("Could not load DuckDB httpfs extension: %s", err)
+
+                # Fail-fast S3 HTTPFS timeouts so stalled range requests never trip Lambda timeouts
+                for http_pragma in (
+                    "SET http_timeout = 8;",
+                    "SET http_retries = 1;",
+                    "SET http_retry_wait_ms = 100;",
+                ):
+                    try:
+                        con.execute(http_pragma)
+                    except Exception as err:
+                        logger.debug("Non-critical DuckDB HTTPFS timeout PRAGMA notice (%s): %s", http_pragma, err)
+
+                if settings.env == "local":
+                    try:
+                        clean_endpoint = settings.floci_endpoint.replace("'", "''")
+                        clean_access_key = settings.aws_access_key_id.replace("'", "''")
+                        clean_secret_key = settings.aws_secret_access_key.replace("'", "''")
+                        con.execute(f"""
+                            SET s3_endpoint = '{clean_endpoint}';
+                            SET s3_use_ssl = false;
+                            SET s3_url_style = 'path';
+                            SET s3_access_key_id = '{clean_access_key}';
+                            SET s3_secret_access_key = '{clean_secret_key}';
+                        """)
+                    except Exception as err:
+                        logger.warning("Error configuring local S3/Floci credentials: %s", err)
+                else:
+                    try:
+                        clean_region = settings.aws_region.replace("'", "''")
+                        con.execute(f"SET s3_region = '{clean_region}';")
+                        access_key = os.getenv("AWS_ACCESS_KEY_ID")
+                        secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
+                        session_token = os.getenv("AWS_SESSION_TOKEN")
+                        if access_key and secret_key:
+                            clean_ak = access_key.replace("'", "''")
+                            clean_sk = secret_key.replace("'", "''")
+                            for scope in ("GLOBAL ", ""):
+                                con.execute(f"SET {scope}s3_access_key_id = '{clean_ak}';")
+                                con.execute(f"SET {scope}s3_secret_access_key = '{clean_sk}';")
+                        if session_token:
+                            clean_st = session_token.replace("'", "''")
+                            for scope in ("GLOBAL ", ""):
+                                con.execute(f"SET {scope}s3_session_token = '{clean_st}';")
+                        _LAST_AWS_CREDS = (access_key, secret_key, session_token)
+                    except Exception as err:
+                        logger.warning("Error configuring AWS S3 credentials in DuckDB: %s", err)
+
+                _LAST_ENV = settings.env
+                _SHARED_CONNECTION = con
+
             try:
-                _SHARED_CONNECTION.close()
-            except Exception as close_err:
-                logger.debug("Non-critical error closing broken DuckDB connection: %s", close_err)
-            _SHARED_CONNECTION = None
-            _LAST_AWS_CREDS = None
-            return get_db_connection()
+                return _SHARED_CONNECTION.cursor()
+            except Exception as err:
+                logger.warning("Resetting invalidated DuckDB connection: %s", err)
+                _SHARED_CONNECTION = None
+                _LAST_AWS_CREDS = None
+                _LAST_ENV = None
+                if attempt == 1:
+                    raise
 
 
 def get_cached_parquet_path(dataset: str = "active") -> Path:

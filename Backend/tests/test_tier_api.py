@@ -307,3 +307,95 @@ def test_tier_leads_column_safe_legacy_parquet_fallback(tmp_path, monkeypatch):
     assert bd["linked_partners"] is None
 
 
+def test_get_available_columns_is_ttl_memoized(monkeypatch):
+    """_get_available_columns caches DESCRIBE results per path until TTL expiry."""
+    import time
+
+    import src.api.tier_routes as tr
+    from src.api.database import get_cached_parquet_path, get_db_connection
+
+    if hasattr(tr, "clear_available_columns_cache"):
+        tr.clear_available_columns_cache()
+
+    now = [2000.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    dm_path = get_cached_parquet_path("datamyne")
+    exec_calls = {"count": 0}
+
+    class SpyConn:
+        def __init__(self, real):
+            self._real = real
+
+        def execute(self, sql, *args, **kwargs):
+            if "DESCRIBE" in sql:
+                exec_calls["count"] += 1
+            return self._real.execute(sql, *args, **kwargs)
+
+    con = get_db_connection()
+    spy = SpyConn(con)
+    try:
+        cols1 = tr._get_available_columns(spy, dm_path)
+        cols2 = tr._get_available_columns(spy, dm_path)
+        assert cols1 is not None
+        assert cols1 == cols2
+        assert exec_calls["count"] == 1
+
+        # Advance past TTL -> cache entry expires and DESCRIBE executes again
+        now[0] = 2400.0
+        cols3 = tr._get_available_columns(spy, dm_path)
+        assert cols3 == cols1
+        assert exec_calls["count"] == 2
+    finally:
+        con.close()
+
+
+def test_tier_multi_tab_same_device_fingerprint_allowed_and_wrong_fp_rejected(tmp_path, monkeypatch):
+    """Tab 1 remains authorized on all tier endpoints when Tab 2 logs in on the same device."""
+    from src.api.access_control import DEFAULT_INITIAL_PASSWORD
+    from src.api.session_store import clear_all_sessions
+
+    monkeypatch.setenv("ACCESS_CONTROL_PATH", str(tmp_path / "tier_tab_access.json"))
+    clear_all_sessions()
+    fp = "fp-tier-multi-tab"
+
+    res1 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res1.status_code == 200
+    token_1 = res1.json()["token"]
+
+    res2 = client.post(
+        "/api/v1/auth/login",
+        json={"email": "deepak@jfll.com", "password": DEFAULT_INITIAL_PASSWORD},
+        headers={"User-Agent": "Mozilla/5.0", "X-Device-Fingerprint": fp},
+    )
+    assert res2.status_code == 200
+    token_2 = res2.json()["token"]
+    assert token_1 != token_2
+
+    tab1_headers = {
+        "Authorization": f"Bearer {token_1}",
+        "User-Agent": "Mozilla/5.0",
+        "X-Device-Fingerprint": fp,
+    }
+    assert client.get("/api/v1/tiers/counts", headers=tab1_headers).status_code == 200
+    leads_res = client.get("/api/v1/tiers/leads?page=1&page_size=2", headers=tab1_headers)
+    assert leads_res.status_code == 200
+    lead_id = leads_res.json()["items"][0]["id"]
+    assert client.get(f"/api/v1/tiers/{lead_id}/breakdown", headers=tab1_headers).status_code == 200
+
+    bad_res = client.get(
+        "/api/v1/tiers/counts",
+        headers={
+            "Authorization": f"Bearer {token_2}",
+            "User-Agent": "Mozilla/5.0",
+            "X-Device-Fingerprint": "fp-wrong-device",
+        },
+    )
+    assert bad_res.status_code == 401
+    assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
+
+

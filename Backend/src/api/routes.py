@@ -1,5 +1,4 @@
 import re
-import uuid
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
@@ -11,11 +10,12 @@ from src.api.cache import (
     resolve_company_ids_cached,
     set_cached_complex_query,
 )
-from src.api.config import settings
 from src.api.database import get_data_source, get_db_connection
 from src.api.helpers import (
     FREE_WEBMAIL_DOMAINS,
     SQL_EXTRACT_EMPLOYER_NAME,
+    _close_cursor,
+    _handle_db_exception,
     build_company_search_sql,
     build_employee_tier_sql,
     clean_corporate_term,
@@ -52,25 +52,6 @@ router = APIRouter(prefix="/api/v1", tags=["Leads"])
 
 ALLOWED_STATUSES = {"Active", "Not Active", "All", "all"}
 ALLOWED_TABS = {"all", "shippers", "subagents", "overseas", "with-contacts"}
-
-
-def _handle_db_exception(context_msg: str, err: Exception, source: str = "unknown") -> HTTPException:
-    incident_id = str(uuid.uuid4())[:8]
-    logger.error(f"[Incident {incident_id}] {context_msg} from {source}: {err}", exc_info=True)
-    if settings.env == "production":
-        return HTTPException(
-            status_code=500,
-            detail=f"{context_msg}. Please contact support with incident reference: {incident_id}",
-        )
-    return HTTPException(status_code=500, detail=f"{context_msg}: {err!s}")
-
-
-def _close_cursor(con: Any) -> None:
-    if con is not None and hasattr(con, "close"):
-        try:
-            con.close()
-        except Exception as err:
-            logger.debug("Ignoring DuckDB cursor close notice: %s", err)
 
 
 _JFLL_COLUMN_DEFAULTS: tuple[tuple[str, str], ...] = (
@@ -157,13 +138,39 @@ def _safe_jfll_count(con: Any, dataset_name: str) -> int | None:
         return None
 
 
-def _finite_double_expr(col_quoted: str, alias: str) -> str:
+def _finite_double_predicate(col_quoted: str) -> str:
     return (
-        f"CASE WHEN {col_quoted} IS NOT NULL "
+        f"({col_quoted} IS NOT NULL "
         f"AND NOT isnan(CAST({col_quoted} AS DOUBLE)) "
-        f"AND NOT isinf(CAST({col_quoted} AS DOUBLE)) "
-        f"THEN CAST({col_quoted} AS DOUBLE) ELSE NULL END as {alias}"
+        f"AND NOT isinf(CAST({col_quoted} AS DOUBLE)))"
     )
+
+
+def _finite_double_expr(col_quoted: str, alias: str) -> str:
+    return f"CASE WHEN {_finite_double_predicate(col_quoted)} THEN CAST({col_quoted} AS DOUBLE) ELSE NULL END as {alias}"
+
+
+def _append_contact_search_filter(
+    conditions: list[str],
+    params: list[Any],
+    search: str | None,
+    reference_names: list[str],
+) -> None:
+    """Apply person/title/email search filter unless search only echoes the selected company or domain."""
+    if not search or not search.strip():
+        return
+    s_clean = search.strip().lower()
+    clean_s_corp = clean_corporate_term(s_clean)
+    for ref in reference_names:
+        ref_clean = (ref or "").strip().lower()
+        if not ref_clean:
+            continue
+        clean_ref_corp = clean_corporate_term(ref_clean)
+        if s_clean == ref_clean or (clean_s_corp and clean_s_corp == clean_ref_corp):
+            return
+    pat = f"%{s_clean}%"
+    conditions.append("(lower(c.person_name) LIKE ? OR lower(c.job_title) LIKE ? OR lower(COALESCE(c.email, '')) LIKE ?)")
+    params.extend([pat, pat, pat])
 
 
 @router.get("/leads", response_model=PaginatedResponse, summary="Retrieve paginated customer leads")
@@ -227,139 +234,149 @@ def list_leads(
         )
 
     offset = (page - 1) * page_size
-    con = get_db_connection()
-
+    con = None
+    data_source = "unknown"
     try:
-        from src.api.approach_routes import get_converted_active_entity_ids
-        converted_active_ids = sorted(get_converted_active_entity_ids("jfll_customer"))
-    except Exception as err:
-        logger.debug("Non-critical converted active IDs resolution notice: %s", err)
-        converted_active_ids = []
+        con = get_db_connection()
 
-    # Use parameterized / safely escaped queries to prevent SQL injection
-    base_conditions = ["1=1"]
-    base_params = []
+        try:
+            from src.api.approach_routes import get_converted_active_entity_ids
+            converted_active_ids = sorted(get_converted_active_entity_ids("jfll_customer"))
+        except Exception as err:
+            logger.debug("Non-critical converted active IDs resolution notice: %s", err)
+            converted_active_ids = []
 
-    if status and status.lower() not in ("all",):
-        if status == "Not Active":
-            if converted_active_ids:
-                placeholders = ", ".join(["?"] * len(converted_active_ids))
-                base_conditions.append(f'("Status" = ? AND "id" NOT IN ({placeholders}))')
-                base_params.append("Not Active")
-                base_params.extend(converted_active_ids)
+        # Use parameterized / safely escaped queries to prevent SQL injection
+        base_conditions = ["1=1"]
+        base_params = []
+
+        if status and status.lower() not in ("all",):
+            if status == "Not Active":
+                if converted_active_ids:
+                    placeholders = ", ".join(["?"] * len(converted_active_ids))
+                    base_conditions.append(f'("Status" = ? AND "id" NOT IN ({placeholders}))')
+                    base_params.append("Not Active")
+                    base_params.extend(converted_active_ids)
+                else:
+                    base_conditions.append('"Status" = ?')
+                    base_params.append("Not Active")
+            elif status == "Active":
+                if converted_active_ids:
+                    placeholders = ", ".join(["?"] * len(converted_active_ids))
+                    base_conditions.append(f'("Status" = ? OR "id" IN ({placeholders}))')
+                    base_params.append("Active")
+                    base_params.extend(converted_active_ids)
+                else:
+                    base_conditions.append('"Status" = ?')
+                    base_params.append("Active")
+
+        # Customer Group multi-select or single
+        combined_groups = list(customer_groups or [])
+        if customer_group and customer_group not in combined_groups:
+            combined_groups.append(customer_group)
+        if combined_groups:
+            placeholders = ", ".join(["?"] * len(combined_groups))
+            base_conditions.append(f'"Customer Group" IN ({placeholders})')
+            base_params.extend(combined_groups)
+
+        # Legal Types multi-select
+        if types:
+            placeholders = ", ".join(["?"] * len(types))
+            base_conditions.append(f'"Type" IN ({placeholders})')
+            base_params.extend(types)
+
+        # Credit Status multi-select or single
+        combined_credit = list(credit_statuses or [])
+        if credit_status and credit_status not in combined_credit:
+            combined_credit.append(credit_status)
+        if combined_credit:
+            placeholders = ", ".join(["?"] * len(combined_credit))
+            base_conditions.append(f'"Credit Status" IN ({placeholders})')
+            base_params.extend(combined_credit)
+
+        # Sales Person multi-select or single
+        combined_sales = list(sales_persons or [])
+        if sales_person and sales_person not in combined_sales:
+            combined_sales.append(sales_person)
+        if combined_sales:
+            placeholders = ", ".join(["?"] * len(combined_sales))
+            base_conditions.append(f'"Sales Person" IN ({placeholders})')
+            base_params.extend(combined_sales)
+
+        # Revenue Ranges / Thresholds (explicitly guard against IEEE 754 NaN/Inf)
+        if revenue_ranges or min_revenue is not None or max_revenue is not None:
+            if status == "Not Active" or (status and status.lower() in ("all",)):
+                rev_col = '"Total Business from 1.04.2024 till date"'
             else:
-                base_conditions.append('"Status" = ?')
-                base_params.append("Not Active")
-        elif status == "Active":
-            if converted_active_ids:
-                placeholders = ", ".join(["?"] * len(converted_active_ids))
-                base_conditions.append(f'("Status" = ? OR "id" IN ({placeholders}))')
-                base_params.append("Active")
-                base_params.extend(converted_active_ids)
-            else:
-                base_conditions.append('"Status" = ?')
-                base_params.append("Active")
+                rev_col = '"Total Business Received From Cusomer In Last 3 Month"'
 
-    # Customer Group multi-select or single
-    combined_groups = list(customer_groups or [])
-    if customer_group and customer_group not in combined_groups:
-        combined_groups.append(customer_group)
-    if combined_groups:
-        placeholders = ", ".join(["?"] * len(combined_groups))
-        base_conditions.append(f'"Customer Group" IN ({placeholders})')
-        base_params.extend(combined_groups)
+            applied_rev_filter = False
+            if revenue_ranges:
+                range_conditions = []
+                for r in revenue_ranges:
+                    if r == "1cr_plus":
+                        range_conditions.append(f"{rev_col} >= 10000000")
+                    elif r == "25l_1cr":
+                        range_conditions.append(f"({rev_col} >= 2500000 AND {rev_col} < 10000000)")
+                    elif r == "5l_25l":
+                        range_conditions.append(f"({rev_col} >= 500000 AND {rev_col} < 2500000)")
+                    elif r == "1l_5l":
+                        range_conditions.append(f"({rev_col} >= 100000 AND {rev_col} < 500000)")
+                    elif r == "under_1l":
+                        range_conditions.append(f"{rev_col} < 100000")
+                if range_conditions:
+                    base_conditions.append(f"({' OR '.join(range_conditions)})")
+                    applied_rev_filter = True
 
-    # Legal Types multi-select
-    if types:
-        placeholders = ", ".join(["?"] * len(types))
-        base_conditions.append(f'"Type" IN ({placeholders})')
-        base_params.extend(types)
+            if min_revenue is not None:
+                base_conditions.append(f"{rev_col} >= ?")
+                base_params.append(min_revenue)
+                applied_rev_filter = True
 
-    # Credit Status multi-select or single
-    combined_credit = list(credit_statuses or [])
-    if credit_status and credit_status not in combined_credit:
-        combined_credit.append(credit_status)
-    if combined_credit:
-        placeholders = ", ".join(["?"] * len(combined_credit))
-        base_conditions.append(f'"Credit Status" IN ({placeholders})')
-        base_params.extend(combined_credit)
+            if max_revenue is not None:
+                base_conditions.append(f"{rev_col} <= ?")
+                base_params.append(max_revenue)
+                applied_rev_filter = True
 
-    # Sales Person multi-select or single
-    combined_sales = list(sales_persons or [])
-    if sales_person and sales_person not in combined_sales:
-        combined_sales.append(sales_person)
-    if combined_sales:
-        placeholders = ", ".join(["?"] * len(combined_sales))
-        base_conditions.append(f'"Sales Person" IN ({placeholders})')
-        base_params.extend(combined_sales)
+            if applied_rev_filter:
+                base_conditions.append(_finite_double_predicate(rev_col))
 
-    # Revenue Ranges / Thresholds
-    if revenue_ranges or min_revenue is not None or max_revenue is not None:
-        if status == "Not Active" or (status and status.lower() in ("all",)):
-            rev_col = '"Total Business from 1.04.2024 till date"'
-        else:
-            rev_col = '"Total Business Received From Cusomer In Last 3 Month"'
+        # Contact readiness
+        if has_phone:
+            base_conditions.append('("Mobile Number" IS NOT NULL AND length(trim("Mobile Number")) > 0 AND trim("Mobile Number") NOT IN (\'-\', \'--\', \'---\', \'+91-\', \'+91\', \'N/A\', \'NA\', \'null\', \'none\'))')
+        if has_email:
+            base_conditions.append('("Email" IS NOT NULL AND length(trim("Email")) > 0)')
+        if has_contact_person:
+            base_conditions.append('("Contact Person Name" IS NOT NULL AND length(trim("Contact Person Name")) > 0)')
 
-        if revenue_ranges:
-            range_conditions = []
-            for r in revenue_ranges:
-                if r == "1cr_plus":
-                    range_conditions.append(f'{rev_col} >= 10000000')
-                elif r == "25l_1cr":
-                    range_conditions.append(f'({rev_col} >= 2500000 AND {rev_col} < 10000000)')
-                elif r == "5l_25l":
-                    range_conditions.append(f'({rev_col} >= 500000 AND {rev_col} < 2500000)')
-                elif r == "1l_5l":
-                    range_conditions.append(f'({rev_col} >= 100000 AND {rev_col} < 500000)')
-                elif r == "under_1l":
-                    range_conditions.append(f'{rev_col} < 100000')
-            if range_conditions:
-                base_conditions.append(f"({' OR '.join(range_conditions)})")
+        # Full-text / substring search across name, contact person, email, phone, and sales person
+        if search:
+            search_pattern = f"%{search.strip()}%"
+            base_conditions.append(
+                '("Full Name" ILIKE ? OR "Contact Person Name" ILIKE ? OR "Email" ILIKE ? OR "Mobile Number" ILIKE ? OR "Sales Person" ILIKE ?)'
+            )
+            base_params.extend([search_pattern] * 5)
 
-        if min_revenue is not None:
-            base_conditions.append(f'{rev_col} >= ?')
-            base_params.append(min_revenue)
+        where_base_sql = " AND ".join(base_conditions)
 
-        if max_revenue is not None:
-            base_conditions.append(f'{rev_col} <= ?')
-            base_params.append(max_revenue)
+        # Tab shortcut filters for records pagination
+        conditions = list(base_conditions)
+        params = list(base_params)
 
-    # Contact readiness
-    if has_phone:
-        base_conditions.append('("Mobile Number" IS NOT NULL AND length(trim("Mobile Number")) > 0 AND trim("Mobile Number") NOT IN (\'-\', \'--\', \'---\', \'+91-\', \'+91\', \'N/A\', \'NA\', \'null\', \'none\'))')
-    if has_email:
-        base_conditions.append('("Email" IS NOT NULL AND length(trim("Email")) > 0)')
-    if has_contact_person:
-        base_conditions.append('("Contact Person Name" IS NOT NULL AND length(trim("Contact Person Name")) > 0)')
+        if tab == "shippers":
+            conditions.append('"Customer Group" = ?')
+            params.append("Shipper / Consignee")
+        elif tab == "subagents":
+            conditions.append('"Customer Group" = ?')
+            params.append("Subagent")
+        elif tab == "overseas":
+            conditions.append('"Customer Group" = ?')
+            params.append("Overseas Agent")
+        elif tab == "with-contacts":
+            conditions.append('("Contact Person Name" IS NOT NULL OR "Email" IS NOT NULL OR "Mobile Number" IS NOT NULL)')
 
-    # Full-text / substring search across name, contact person, email, phone, and sales person
-    if search:
-        search_pattern = f"%{search.strip()}%"
-        base_conditions.append(
-            '("Full Name" ILIKE ? OR "Contact Person Name" ILIKE ? OR "Email" ILIKE ? OR "Mobile Number" ILIKE ? OR "Sales Person" ILIKE ?)'
-        )
-        base_params.extend([search_pattern] * 5)
+        where_sql = " AND ".join(conditions)
 
-    where_base_sql = " AND ".join(base_conditions)
-
-    # Tab shortcut filters for records pagination
-    conditions = list(base_conditions)
-    params = list(base_params)
-
-    if tab == "shippers":
-        conditions.append('"Customer Group" = ?')
-        params.append("Shipper / Consignee")
-    elif tab == "subagents":
-        conditions.append('"Customer Group" = ?')
-        params.append("Subagent")
-    elif tab == "overseas":
-        conditions.append('"Customer Group" = ?')
-        params.append("Overseas Agent")
-    elif tab == "with-contacts":
-        conditions.append('("Contact Person Name" IS NOT NULL OR "Email" IS NOT NULL OR "Mobile Number" IS NOT NULL)')
-
-    where_sql = " AND ".join(conditions)
-    try:
         if status and status.lower() in ("all",):
             dataset_name = "all_customers"
         elif status == "Not Active":
@@ -370,11 +387,7 @@ def list_leads(
             dataset_name = "active"
         source_rel, data_source = _resolve_jfll_source(con, dataset_name)
 
-        # 1. Total Count Query (Prepared statement)
-        count_query = f"SELECT count(*) FROM {source_rel} WHERE {where_sql}"
-        total_records = con.execute(count_query, params).fetchone()[0]
-
-        # 2. Audience Tab Aggregate Counts (Single-pass table scan matching base filters)
+        # 1. Single-pass Audience Tab Aggregate Counts (reused for total_records to avoid double scan)
         agg_row = con.execute(f"""
             SELECT 
                 count(*) as all_count,
@@ -385,6 +398,14 @@ def list_leads(
             FROM {source_rel}
             WHERE {where_base_sql}
         """, base_params).fetchone()
+
+        tab_count_map = {
+            "shippers": agg_row[1],
+            "subagents": agg_row[2],
+            "overseas": agg_row[3],
+            "with-contacts": agg_row[4],
+        }
+        total_records = tab_count_map.get(tab, agg_row[0])
 
         active_total = _safe_jfll_count(con, "active")
         inactive_total = _safe_jfll_count(con, "inactive")
@@ -519,7 +540,7 @@ def list_leads(
     except HTTPException:
         raise
     except Exception as e:
-        raise _handle_db_exception("Database query failure", e, data_source if 'data_source' in locals() else 'unknown')
+        raise _handle_db_exception("Database query failure", e, data_source)
     finally:
         _close_cursor(con)
 
@@ -588,10 +609,11 @@ def list_apollo_leads(
         raise HTTPException(status_code=400, detail=f"Invalid tab. Allowed values: {sorted(ALLOWED_APOLLO_TABS)}")
 
     offset = (page - 1) * page_size
-    con = get_db_connection()
-    data_source = get_data_source(con, dataset="apollo")
-
+    con = None
+    data_source = "apollo"
     try:
+        con = get_db_connection()
+        data_source = get_data_source(con, dataset="apollo")
         base_conditions = ["1=1"]
         base_params = []
 
@@ -769,6 +791,8 @@ def list_apollo_leads(
         raise
     except Exception as e:
         raise _handle_db_exception("Apollo database query failure", e, data_source)
+    finally:
+        _close_cursor(con)
 
 
 @router.get("/apollo/stats", summary="Retrieve aggregated dataset statistics for Apollo freight leads")
@@ -777,9 +801,11 @@ def get_apollo_stats(
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ):
     require_auth(authorization, "Apollo stats", x_device_fingerprint=x_device_fingerprint)
-    con = get_db_connection()
-    data_source = get_data_source(con, dataset="apollo")
+    con = None
+    data_source = "apollo"
     try:
+        con = get_db_connection()
+        data_source = get_data_source(con, dataset="apollo")
         top_industries = con.execute(f"""
             SELECT industry, count(*) as count 
             FROM '{data_source}' 
@@ -808,6 +834,8 @@ def get_apollo_stats(
         raise
     except Exception as e:
         raise _handle_db_exception("Failed to retrieve stats", e, data_source)
+    finally:
+        _close_cursor(con)
 
 
 @router.get(
@@ -838,11 +866,12 @@ def list_company_contacts(
     search = normalize_query(search)
 
     offset = (page - 1) * page_size
-    con = get_db_connection()
-    data_source = get_data_source(con, dataset="apollo_contacts_profile")
-    apollo_source = get_data_source(con, dataset="apollo")
-
+    con = None
+    data_source = "apollo_contacts_profile"
     try:
+        con = get_db_connection()
+        data_source = get_data_source(con, dataset="apollo_contacts_profile")
+        apollo_source = get_data_source(con, dataset="apollo")
         clean_org_id = organization_id.strip()
         matched_org_ids = resolve_target_org_ids(
             con=con,
@@ -924,6 +953,8 @@ def list_company_contacts(
         raise
     except Exception as e:
         raise _handle_db_exception(f"Database query failure for organization {organization_id}", e, data_source)
+    finally:
+        _close_cursor(con)
 
 
 @router.get(
@@ -975,11 +1006,12 @@ def search_apollo_contacts(
     search = normalize_query(search)
 
     offset = (page - 1) * page_size
-    con = get_db_connection()
-    data_source = get_data_source(con, dataset="apollo_contacts_profile")
-    apollo_source = get_data_source(con, dataset="apollo")
-
+    con = None
+    data_source = "apollo_contacts_profile"
     try:
+        con = get_db_connection()
+        data_source = get_data_source(con, dataset="apollo_contacts_profile")
+        apollo_source = get_data_source(con, dataset="apollo")
         conditions = ["1=1"]
         params = []
 
@@ -1008,23 +1040,13 @@ def search_apollo_contacts(
                     f"SELECT organization_name, domain FROM '{apollo_source}' WHERE organization_id = ?",
                     [clean_org_id]
                 ).fetchone()
-                is_company_self = False
+                ref_names: list[str] = []
                 if org_info:
-                    org_name = (org_info[0] or "").strip().lower()
-                    org_dom = (org_info[1] or "").strip().lower()
-                    s_clean = search.strip().lower()
-                    clean_s_corp = clean_corporate_term(s_clean)
-                    clean_org_corp = clean_corporate_term(org_name)
-                    if (
-                        s_clean == org_name
-                        or (clean_s_corp and clean_s_corp == clean_org_corp)
-                        or (org_dom and s_clean == org_dom)
-                    ):
-                        is_company_self = True
-                if not is_company_self:
-                    pat = f"%{search.strip().lower()}%"
-                    conditions.append("(lower(c.person_name) LIKE ? OR lower(c.job_title) LIKE ? OR lower(COALESCE(c.email, '')) LIKE ?)")
-                    params.extend([pat, pat, pat])
+                    if org_info[0]:
+                        ref_names.append(org_info[0])
+                    if org_info[1]:
+                        ref_names.append(org_info[1])
+                _append_contact_search_filter(conditions, params, search, ref_names)
 
         elif company and company.strip():
             matched_org_ids = resolve_company_ids_cached(company, apollo_source)
@@ -1039,6 +1061,8 @@ def search_apollo_contacts(
                     params.append(f"%@{clean_comp.replace(' ', '')}%")
                 else:
                     conditions.append("1=0")
+
+            _append_contact_search_filter(conditions, params, search, [company])
 
         elif search and search.strip():
             raw_term = search.strip().lower()
@@ -1317,6 +1341,8 @@ def search_apollo_contacts(
         raise
     except Exception as e:
         raise _handle_db_exception("Database query failure", e, data_source)
+    finally:
+        _close_cursor(con)
 
 
 @router.get("/leads/facets", summary="Retrieve JFLL customer sidebar facet counts (admin only)")
@@ -1332,8 +1358,9 @@ def get_leads_facets(
             status_code=400,
             detail=f"Invalid status '{status}'. Must be one of: {list(ALLOWED_STATUSES)}",
         )
-    con = get_db_connection()
+    con = None
     try:
+        con = get_db_connection()
         if status and status.lower() == "all":
             dataset_name = "all_customers"
             rev_col = '"Total Business from 1.04.2024 till date"'
@@ -1351,26 +1378,49 @@ def get_leads_facets(
         if all_total is None:
             all_total = active_total + inactive_total
 
-        def _facet(col_expr: str) -> list[dict[str, Any]]:
-            q_rows = con.execute(
-                f"SELECT {col_expr} as lbl, count(*) as cnt FROM {source_rel} "
-                f"WHERE {col_expr} IS NOT NULL AND length(trim(CAST({col_expr} AS VARCHAR))) > 0 "
-                f"GROUP BY lbl ORDER BY cnt DESC, lbl ASC"
-            ).fetchall()
-            return [{"label": str(r[0]), "count": int(r[1])} for r in q_rows]
-
-        rev_row = con.execute(f"""
+        facet_rows = con.execute(f"""
             SELECT
-                count(CASE WHEN {rev_col} >= 10000000 THEN 1 END),
-                count(CASE WHEN {rev_col} >= 2500000 AND {rev_col} < 10000000 THEN 1 END),
-                count(CASE WHEN {rev_col} >= 500000 AND {rev_col} < 2500000 THEN 1 END),
-                count(CASE WHEN {rev_col} >= 100000 AND {rev_col} < 500000 THEN 1 END),
-                count(CASE WHEN {rev_col} < 100000 THEN 1 END)
+                CASE
+                    WHEN GROUPING("Customer Group") = 0 THEN 'customer_group'
+                    WHEN GROUPING("Type") = 0 THEN 'type'
+                    WHEN GROUPING("Credit Status") = 0 THEN 'credit_status'
+                    WHEN GROUPING("Sales Person") = 0 THEN 'sales_person'
+                END AS facet_key,
+                CASE
+                    WHEN GROUPING("Customer Group") = 0 THEN CAST("Customer Group" AS VARCHAR)
+                    WHEN GROUPING("Type") = 0 THEN CAST("Type" AS VARCHAR)
+                    WHEN GROUPING("Credit Status") = 0 THEN CAST("Credit Status" AS VARCHAR)
+                    WHEN GROUPING("Sales Person") = 0 THEN CAST("Sales Person" AS VARCHAR)
+                END AS lbl,
+                count(*) AS cnt
             FROM {source_rel}
-        """).fetchone()
+            GROUP BY GROUPING SETS (
+                ("Customer Group"),
+                ("Type"),
+                ("Credit Status"),
+                ("Sales Person")
+            )
+        """).fetchall()
+        facets_by_key: dict[str, list[dict[str, Any]]] = {
+            "customer_group": [],
+            "type": [],
+            "credit_status": [],
+            "sales_person": [],
+        }
+        for facet_key, lbl, cnt in facet_rows:
+            if facet_key in facets_by_key and lbl is not None and len(str(lbl).strip()) > 0:
+                facets_by_key[facet_key].append({"label": str(lbl), "count": int(cnt)})
+        for bucket in facets_by_key.values():
+            bucket.sort(key=lambda item: (-item["count"], item["label"]))
 
-        contact_row = con.execute(f"""
+        rev_finite = _finite_double_predicate(rev_col)
+        summary_row = con.execute(f"""
             SELECT
+                count(CASE WHEN {rev_finite} AND {rev_col} >= 10000000 THEN 1 END),
+                count(CASE WHEN {rev_finite} AND {rev_col} >= 2500000 AND {rev_col} < 10000000 THEN 1 END),
+                count(CASE WHEN {rev_finite} AND {rev_col} >= 500000 AND {rev_col} < 2500000 THEN 1 END),
+                count(CASE WHEN {rev_finite} AND {rev_col} >= 100000 AND {rev_col} < 500000 THEN 1 END),
+                count(CASE WHEN {rev_finite} AND {rev_col} < 100000 THEN 1 END),
                 count(CASE WHEN "Mobile Number" IS NOT NULL AND length(trim("Mobile Number")) > 0 AND trim("Mobile Number") NOT IN ('-', '--', '---', '+91-', '+91', 'N/A', 'NA', 'null', 'none') THEN 1 END),
                 count(CASE WHEN "Email" IS NOT NULL AND length(trim("Email")) > 0 THEN 1 END),
                 count(CASE WHEN "Contact Person Name" IS NOT NULL AND length(trim("Contact Person Name")) > 0 THEN 1 END)
@@ -1381,21 +1431,21 @@ def get_leads_facets(
             "active_total": int(active_total),
             "inactive_total": int(inactive_total),
             "all_total": int(all_total),
-            "customer_groups": _facet('"Customer Group"'),
-            "types": _facet('"Type"'),
-            "credit_statuses": _facet('"Credit Status"'),
-            "sales_persons": _facet('"Sales Person"'),
+            "customer_groups": facets_by_key["customer_group"],
+            "types": facets_by_key["type"],
+            "credit_statuses": facets_by_key["credit_status"],
+            "sales_persons": facets_by_key["sales_person"],
             "revenue_ranges": [
-                {"id": "1cr_plus", "label": "₹1 Cr+", "count": int(rev_row[0])},
-                {"id": "25l_1cr", "label": "₹25 L – ₹1 Cr", "count": int(rev_row[1])},
-                {"id": "5l_25l", "label": "₹5 L – ₹25 L", "count": int(rev_row[2])},
-                {"id": "1l_5l", "label": "₹1 L – ₹5 L", "count": int(rev_row[3])},
-                {"id": "under_1l", "label": "Under ₹1 L", "count": int(rev_row[4])},
+                {"id": "1cr_plus", "label": "₹1 Cr+", "count": int(summary_row[0])},
+                {"id": "25l_1cr", "label": "₹25 L – ₹1 Cr", "count": int(summary_row[1])},
+                {"id": "5l_25l", "label": "₹5 L – ₹25 L", "count": int(summary_row[2])},
+                {"id": "1l_5l", "label": "₹1 L – ₹5 L", "count": int(summary_row[3])},
+                {"id": "under_1l", "label": "Under ₹1 L", "count": int(summary_row[4])},
             ],
             "contact_readiness": {
-                "with_phone": int(contact_row[0]),
-                "with_email": int(contact_row[1]),
-                "with_contact_person": int(contact_row[2]),
+                "with_phone": int(summary_row[5]),
+                "with_email": int(summary_row[6]),
+                "with_contact_person": int(summary_row[7]),
             },
         }
     except HTTPException:
@@ -1473,127 +1523,129 @@ def list_hot_leads(
             metrics=HotLeadsMetrics(region=normalized_region),
         )
 
-    con = get_db_connection()
-    data_source = get_data_source(con, "client_tax_cross_reference")
-
-    # Load custom contact overrides persisted to SQLite database by sales coordinators
-    contact_overrides = get_all_hot_lead_contacts()
-    if contact_overrides:
-        con.execute("""
-            CREATE OR REPLACE TEMP TABLE hot_lead_contact_overrides (
-                sr_no INTEGER PRIMARY KEY,
-                override_phone TEXT,
-                override_contact_person TEXT,
-                override_email TEXT,
-                override_updated_at TEXT,
-                override_updated_by TEXT
-            );
-        """)
-        override_rows = [
-            (
-                c["sr_no"],
-                c.get("phone") or "",
-                c.get("contact_person") or "",
-                c.get("email") or "",
-                c.get("updated_at") or "",
-                c.get("updated_by") or "",
-            )
-            for c in contact_overrides.values()
-        ]
-        con.executemany("INSERT INTO hot_lead_contact_overrides VALUES (?, ?, ?, ?, ?, ?)", override_rows)
-        con.execute(f"""
-            CREATE OR REPLACE TEMP VIEW v_client_tax_cross_reference AS
-            SELECT
-                t.sr_no,
-                t.gstin,
-                t.customer_name,
-                t.taxable_turnover_inr,
-                t.jfll_crm_status,
-                t.jfll_sales_rep,
-                coalesce(nullif(trim(o.override_contact_person), ''), t.jfll_contact_person) as jfll_contact_person,
-                coalesce(nullif(trim(o.override_phone), ''), t.jfll_direct_phone) as jfll_direct_phone,
-                coalesce(nullif(trim(o.override_email), ''), t.jfll_direct_email) as jfll_direct_email,
-                t.datamyne_trade_activity,
-                t.apollo_matched_entity,
-                t.apollo_corporate_domain,
-                t.apollo_employees,
-                t.apollo_decision_maker,
-                t.decision_maker_title,
-                t.decision_maker_direct_email,
-                t.email_status,
-                t.linkedin_profile,
-                (o.sr_no IS NOT NULL) as is_custom_contact,
-                o.override_updated_at as contact_updated_at,
-                o.override_updated_by as contact_updated_by
-            FROM '{data_source}' t
-            LEFT JOIN hot_lead_contact_overrides o ON t.sr_no = o.sr_no;
-        """)
-    else:
-        con.execute(f"""
-            CREATE OR REPLACE TEMP VIEW v_client_tax_cross_reference AS
-            SELECT
-                *,
-                false as is_custom_contact,
-                cast(null as text) as contact_updated_at,
-                cast(null as text) as contact_updated_by
-            FROM '{data_source}';
-        """)
-
-    source_relation = "v_client_tax_cross_reference"
-
-    where_clauses = ["1=1"]
-    params = []
-
-    has_contact_sql = """(
-        (apollo_decision_maker IS NOT NULL AND apollo_decision_maker != '-' AND trim(apollo_decision_maker) != '')
-        OR (jfll_direct_phone IS NOT NULL AND jfll_direct_phone != '-' AND trim(jfll_direct_phone) != '')
-        OR (jfll_direct_email IS NOT NULL AND jfll_direct_email != '-' AND trim(jfll_direct_email) != '')
-        OR (decision_maker_direct_email IS NOT NULL AND decision_maker_direct_email != '-' AND trim(decision_maker_direct_email) != '')
-        OR (jfll_contact_person IS NOT NULL AND jfll_contact_person != '-' AND trim(jfll_contact_person) != '')
-    )"""
-    no_contact_sql = f"(NOT {has_contact_sql})"
-
-    # Segment taxonomy: JFLL Active | JFLL Inactive | Fresh Data (split by With Contacts / Without Contacts)
-    if segment in ("prospects", "fresh"):
-        where_clauses.append("jfll_crm_status = 'Prospect (Not in JFLL)'")
-    elif segment in ("reactivations", "inactive"):
-        where_clauses.append("jfll_crm_status = 'Not Active Customer'")
-    elif segment == "active":
-        where_clauses.append("jfll_crm_status = 'Active Customer'")
-    elif segment in ("with-decision-makers", "with-contacts"):
-        where_clauses.append(has_contact_sql)
-    elif segment == "without-contacts":
-        where_clauses.append(no_contact_sql)
-    elif segment in ("active-with-contacts", "active_with_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Active Customer' AND {has_contact_sql}")
-    elif segment in ("active-without-contacts", "active_without_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Active Customer' AND {no_contact_sql}")
-    elif segment in ("inactive-with-contacts", "inactive_with_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Not Active Customer' AND {has_contact_sql}")
-    elif segment in ("inactive-without-contacts", "inactive_without_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Not Active Customer' AND {no_contact_sql}")
-    elif segment in ("fresh-with-contacts", "fresh_with_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Prospect (Not in JFLL)' AND {has_contact_sql}")
-    elif segment in ("fresh-without-contacts", "fresh_without_contacts"):
-        where_clauses.append(f"jfll_crm_status = 'Prospect (Not in JFLL)' AND {no_contact_sql}")
-
-    if search:
-        search_pattern = f"%{search.strip().lower()}%"
-        where_clauses.append("""(
-            lower(customer_name) LIKE ? OR
-            lower(gstin) LIKE ? OR
-            lower(jfll_sales_rep) LIKE ? OR
-            lower(apollo_decision_maker) LIKE ? OR
-            lower(apollo_corporate_domain) LIKE ? OR
-            lower(jfll_contact_person) LIKE ? OR
-            lower(jfll_direct_phone) LIKE ? OR
-            lower(jfll_direct_email) LIKE ?
-        )""")
-        params.extend([search_pattern] * 8)
-
-    where_sql = " AND ".join(where_clauses)
-
+    con = None
+    data_source = "client_tax_cross_reference"
     try:
+        con = get_db_connection()
+        data_source = get_data_source(con, "client_tax_cross_reference")
+
+        # Load custom contact overrides persisted to SQLite database by sales coordinators
+        contact_overrides = get_all_hot_lead_contacts()
+        if contact_overrides:
+            con.execute("""
+                CREATE OR REPLACE TEMP TABLE hot_lead_contact_overrides (
+                    sr_no INTEGER PRIMARY KEY,
+                    override_phone TEXT,
+                    override_contact_person TEXT,
+                    override_email TEXT,
+                    override_updated_at TEXT,
+                    override_updated_by TEXT
+                );
+            """)
+            override_rows = [
+                (
+                    c["sr_no"],
+                    c.get("phone") or "",
+                    c.get("contact_person") or "",
+                    c.get("email") or "",
+                    c.get("updated_at") or "",
+                    c.get("updated_by") or "",
+                )
+                for c in contact_overrides.values()
+            ]
+            con.executemany("INSERT INTO hot_lead_contact_overrides VALUES (?, ?, ?, ?, ?, ?)", override_rows)
+            con.execute(f"""
+                CREATE OR REPLACE TEMP VIEW v_client_tax_cross_reference AS
+                SELECT
+                    t.sr_no,
+                    t.gstin,
+                    t.customer_name,
+                    t.taxable_turnover_inr,
+                    t.jfll_crm_status,
+                    t.jfll_sales_rep,
+                    coalesce(nullif(trim(o.override_contact_person), ''), t.jfll_contact_person) as jfll_contact_person,
+                    coalesce(nullif(trim(o.override_phone), ''), t.jfll_direct_phone) as jfll_direct_phone,
+                    coalesce(nullif(trim(o.override_email), ''), t.jfll_direct_email) as jfll_direct_email,
+                    t.datamyne_trade_activity,
+                    t.apollo_matched_entity,
+                    t.apollo_corporate_domain,
+                    t.apollo_employees,
+                    t.apollo_decision_maker,
+                    t.decision_maker_title,
+                    t.decision_maker_direct_email,
+                    t.email_status,
+                    t.linkedin_profile,
+                    (o.sr_no IS NOT NULL) as is_custom_contact,
+                    o.override_updated_at as contact_updated_at,
+                    o.override_updated_by as contact_updated_by
+                FROM '{data_source}' t
+                LEFT JOIN hot_lead_contact_overrides o ON t.sr_no = o.sr_no;
+            """)
+        else:
+            con.execute(f"""
+                CREATE OR REPLACE TEMP VIEW v_client_tax_cross_reference AS
+                SELECT
+                    *,
+                    false as is_custom_contact,
+                    cast(null as text) as contact_updated_at,
+                    cast(null as text) as contact_updated_by
+                FROM '{data_source}';
+            """)
+
+        source_relation = "v_client_tax_cross_reference"
+
+        where_clauses = ["1=1"]
+        params = []
+
+        has_contact_sql = """(
+            (apollo_decision_maker IS NOT NULL AND apollo_decision_maker != '-' AND trim(apollo_decision_maker) != '')
+            OR (jfll_direct_phone IS NOT NULL AND jfll_direct_phone != '-' AND trim(jfll_direct_phone) != '')
+            OR (jfll_direct_email IS NOT NULL AND jfll_direct_email != '-' AND trim(jfll_direct_email) != '')
+            OR (decision_maker_direct_email IS NOT NULL AND decision_maker_direct_email != '-' AND trim(decision_maker_direct_email) != '')
+            OR (jfll_contact_person IS NOT NULL AND jfll_contact_person != '-' AND trim(jfll_contact_person) != '')
+        )"""
+        no_contact_sql = f"(NOT {has_contact_sql})"
+
+        # Segment taxonomy: JFLL Active | JFLL Inactive | Fresh Data (split by With Contacts / Without Contacts)
+        if segment in ("prospects", "fresh"):
+            where_clauses.append("jfll_crm_status = 'Prospect (Not in JFLL)'")
+        elif segment in ("reactivations", "inactive"):
+            where_clauses.append("jfll_crm_status = 'Not Active Customer'")
+        elif segment == "active":
+            where_clauses.append("jfll_crm_status = 'Active Customer'")
+        elif segment in ("with-decision-makers", "with-contacts"):
+            where_clauses.append(has_contact_sql)
+        elif segment == "without-contacts":
+            where_clauses.append(no_contact_sql)
+        elif segment in ("active-with-contacts", "active_with_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Active Customer' AND {has_contact_sql}")
+        elif segment in ("active-without-contacts", "active_without_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Active Customer' AND {no_contact_sql}")
+        elif segment in ("inactive-with-contacts", "inactive_with_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Not Active Customer' AND {has_contact_sql}")
+        elif segment in ("inactive-without-contacts", "inactive_without_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Not Active Customer' AND {no_contact_sql}")
+        elif segment in ("fresh-with-contacts", "fresh_with_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Prospect (Not in JFLL)' AND {has_contact_sql}")
+        elif segment in ("fresh-without-contacts", "fresh_without_contacts"):
+            where_clauses.append(f"jfll_crm_status = 'Prospect (Not in JFLL)' AND {no_contact_sql}")
+
+        if search:
+            search_pattern = f"%{search.strip().lower()}%"
+            where_clauses.append("""(
+                lower(customer_name) LIKE ? OR
+                lower(gstin) LIKE ? OR
+                lower(jfll_sales_rep) LIKE ? OR
+                lower(apollo_decision_maker) LIKE ? OR
+                lower(apollo_corporate_domain) LIKE ? OR
+                lower(jfll_contact_person) LIKE ? OR
+                lower(jfll_direct_phone) LIKE ? OR
+                lower(jfll_direct_email) LIKE ?
+            )""")
+            params.extend([search_pattern] * 8)
+
+        where_sql = " AND ".join(where_clauses)
+
         # Metrics query across dataset
         metrics_query = f"""
             SELECT
@@ -1699,7 +1751,7 @@ def list_hot_leads(
             for r in rows
         ]
 
-        total_pages = max(1, (total_matching + page_size - 1) // page_size)
+        total_pages = (total_matching + page_size - 1) // page_size if total_matching > 0 else 0
 
         return HotLeadsPaginatedResponse(
             page=page,
@@ -1710,8 +1762,12 @@ def list_hot_leads(
             data=items,
             metrics=metrics,
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise _handle_db_exception("Hot leads database query failure", e, data_source)
+    finally:
+        _close_cursor(con)
 
 
 @router.patch("/hot-leads/{sr_no}/contact", response_model=HotLeadContactUpdateResponse, summary="Add or update contact details for a hot lead")
@@ -1729,26 +1785,39 @@ def update_hot_lead_contact_details(
     session = require_permission(Permission.LOG_APPROACH)(authorization, x_device_fingerprint=x_device_fingerprint)
     updater = session.get("name") or session.get("sub") or session.get("email") or "Sales Coordinator"
 
+    con = None
+    data_source = "client_tax_cross_reference"
     try:
         con = get_db_connection()
         data_source = get_data_source(con, "client_tax_cross_reference")
         row = con.execute(f"SELECT customer_name, gstin FROM '{data_source}' WHERE sr_no = ?", [sr_no]).fetchone()
+    except HTTPException:
+        raise
     except Exception as e:
-        raise _handle_db_exception("Hot leads contact update query failure", e, data_source if "data_source" in locals() else "client_tax_cross_reference")
+        raise _handle_db_exception("Hot leads contact update query failure", e, data_source)
+    finally:
+        _close_cursor(con)
     if not row:
         raise HTTPException(status_code=404, detail=f"Hot lead with sr_no {sr_no} not found")
 
     customer_name, gstin = row[0], row[1]
-    res = upsert_hot_lead_contact(
-        sr_no=sr_no,
-        phone=payload.phone,
-        contact_person=payload.contact_person,
-        email=payload.email,
-        notes=payload.notes,
-        customer_name=customer_name,
-        gstin=gstin,
-        updated_by=updater,
-    )
+    try:
+        res = upsert_hot_lead_contact(
+            sr_no=sr_no,
+            phone=payload.phone,
+            contact_person=payload.contact_person,
+            email=payload.email,
+            notes=payload.notes,
+            customer_name=customer_name,
+            gstin=gstin,
+            updated_by=updater,
+        )
+    except Exception as err:
+        logger.error("Hot leads contact persistence failure for sr_no %s: %s", sr_no, err, exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to persist hot lead contact update. Please retry.",
+        ) from err
     return HotLeadContactUpdateResponse(
         success=True,
         sr_no=sr_no,

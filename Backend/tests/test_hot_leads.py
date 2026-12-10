@@ -545,5 +545,33 @@ def test_hot_leads_ddl_runs_once_per_target_and_coalesce_upsert_skips_sqlite_in_
     conn.close()
 
 
+def test_list_hot_leads_empty_search_returns_zero_total_pages():
+    """Empty hot-leads search results must report total_pages=0, matching total_records=0."""
+    res = client.get("/api/v1/hot-leads?search=NONEXISTENT_HOT_LEAD_XYZ_999")
+    assert res.status_code == 200
+    payload = res.json()
+    assert payload["total_records"] == 0
+    assert payload["total_pages"] == 0
+    assert payload["has_next"] is False
+    assert payload["data"] == []
+
+
+def test_update_hot_lead_contact_handles_persistence_runtime_error_with_503(monkeypatch):
+    """Lambda S3 backup RuntimeError in upsert_hot_lead_contact must return 503 without leaking internal details."""
+    def _boom(**kwargs):
+        raise RuntimeError("Hot Leads: Failed to persist SQLite backup to S3 on Lambda. /internal/secret/path")
+
+    monkeypatch.setattr("src.api.routes.upsert_hot_lead_contact", _boom)
+
+    res = client.patch(
+        "/api/v1/hot-leads/1/contact",
+        json={"phone": "+91 98765 43210"},
+    )
+    assert res.status_code == 503
+    detail = res.json()["detail"]
+    assert "/internal/secret/path" not in detail
+    assert "persist" in detail.lower()
+
+
 
 

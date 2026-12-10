@@ -2,16 +2,23 @@
 Directly implements Section 1, 6, 7, and 10 of tier_segmentation_spec.md.
 Cleanly decoupled from core leads, datamyne, and apollo endpoints.
 """
+import os
 import re
-import uuid
+import threading
+import time
+from collections import OrderedDict
 from typing import Any
 
 from fastapi import APIRouter, Header, HTTPException, Query
 
 from src.api.access_control import ROOT_ADMIN_EMAILS, Permission, has_permission
-from src.api.config import settings
 from src.api.database import get_cached_parquet_path, get_data_source, get_db_connection
-from src.api.helpers import require_auth
+from src.api.helpers import (
+    _close_cursor,
+    _fold_turkish_text,
+    _handle_db_exception,
+    require_auth,
+)
 from src.api.logger import logger
 from src.services.tier_scoring_engine import evaluate_capacity_threshold
 
@@ -37,17 +44,6 @@ def _resolve_tier_parquet_source(con: Any, dataset: str) -> str:
 tier_router = APIRouter(prefix="/api/v1/tiers", tags=["Tier Segmentation"])
 
 
-def _handle_tier_exception(context_msg: str, err: Exception) -> HTTPException:
-    incident_id = str(uuid.uuid4())[:8]
-    logger.error(f"[Incident {incident_id}] {context_msg}: {err}", exc_info=True)
-    if settings.env == "production":
-        return HTTPException(
-            status_code=500,
-            detail=f"{context_msg}. Please reference incident {incident_id}",
-        )
-    return HTTPException(status_code=500, detail=f"{context_msg}: {err!s}")
-
-
 def _format_score_breakdown(record: dict[str, Any], pop: bool = False) -> dict[str, int]:
     """Helper to assemble structured score breakdown dictionary from flat row."""
     extractor = record.pop if pop else record.get
@@ -64,38 +60,59 @@ def _format_score_breakdown(record: dict[str, Any], pop: bool = False) -> dict[s
     }
 
 
-_TURKISH_FOLD_TRANS = str.maketrans({
-    "İ": "i",
-    "ı": "i",
-    "ş": "s",
-    "Ş": "s",
-    "ğ": "g",
-    "Ğ": "g",
-    "ü": "u",
-    "Ü": "u",
-    "ö": "o",
-    "Ö": "o",
-    "ç": "c",
-    "Ç": "c",
-})
-
 _CITY_FOLD_SQL = (
     "replace(replace(replace(replace(replace(replace(replace("
     "lower(d.city), 'i\u0307', 'i'), 'ı', 'i'), 'ş', 's'), 'ğ', 'g'), 'ü', 'u'), 'ö', 'o'), 'ç', 'c')"
 )
 
+_AVAILABLE_COLUMNS_CACHE: OrderedDict[tuple[str, int | None], tuple[float, set[str]]] = OrderedDict()
+_AVAILABLE_COLUMNS_LOCK = threading.Lock()
+_AVAILABLE_COLUMNS_CACHE_MAXSIZE = 64
+_AVAILABLE_COLUMNS_TTL_SECONDS = 300.0
 
-def _fold_turkish_text(val: str) -> str:
-    """Fold Turkish diacritics and combining dots to ASCII-lowercase equivalents."""
-    return val.translate(_TURKISH_FOLD_TRANS).replace("\u0307", "").lower()
+
+def clear_available_columns_cache() -> None:
+    """Clear memoized Parquet schema cache (useful for test isolation)."""
+    with _AVAILABLE_COLUMNS_LOCK:
+        _AVAILABLE_COLUMNS_CACHE.clear()
+
+
+def _columns_cache_key(parquet_path: Any) -> tuple[str, int | None]:
+    path_str = str(parquet_path)
+    mtime_ns: int | None = None
+    if not path_str.startswith("s3://"):
+        try:
+            mtime_ns = os.stat(path_str).st_mtime_ns
+        except OSError:
+            mtime_ns = None
+    return (path_str, mtime_ns)
 
 
 def _get_available_columns(con: Any, parquet_path: Any) -> set[str] | None:
-    """Return lowercase column names present in a Parquet file, or None on inspection failure."""
+    """Return lowercase column names present in a Parquet file (TTL-memoized), or None on failure."""
+    key = _columns_cache_key(parquet_path)
+    now = time.time()
+    with _AVAILABLE_COLUMNS_LOCK:
+        cached = _AVAILABLE_COLUMNS_CACHE.get(key)
+        if cached is not None:
+            ts, cols = cached
+            if now - ts <= _AVAILABLE_COLUMNS_TTL_SECONDS:
+                _AVAILABLE_COLUMNS_CACHE.move_to_end(key)
+                return set(cols)
+            del _AVAILABLE_COLUMNS_CACHE[key]
+
     try:
         rows = con.execute(f"DESCRIBE SELECT * FROM '{parquet_path}'").fetchall()
         cols = {str(r[0]).lower() for r in rows if r and r[0]}
-        return cols if cols else None
+        if not cols:
+            return None
+        with _AVAILABLE_COLUMNS_LOCK:
+            if key in _AVAILABLE_COLUMNS_CACHE:
+                del _AVAILABLE_COLUMNS_CACHE[key]
+            elif len(_AVAILABLE_COLUMNS_CACHE) >= _AVAILABLE_COLUMNS_CACHE_MAXSIZE:
+                _AVAILABLE_COLUMNS_CACHE.popitem(last=False)
+            _AVAILABLE_COLUMNS_CACHE[key] = (time.time(), set(cols))
+        return cols
     except Exception as exc:
         logger.debug("Failed to inspect parquet columns for '%s': %s", parquet_path, exc)
         return None
@@ -342,6 +359,7 @@ def get_tier_counts(
 ) -> dict[str, Any]:
     """Returns real-time distribution across Tier A, Tier B, Parked, Excluded, and Unscored."""
     _authorize_tier_read(authorization, x_device_fingerprint)
+    con = None
     try:
         con = get_db_connection()
         dm_path = _resolve_tier_parquet_source(con, "datamyne")
@@ -417,8 +435,12 @@ def get_tier_counts(
             "all": all_count,
             "capacity": capacity_info,
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        raise _handle_tier_exception("Failed to compute tier counts", e)
+        raise _handle_db_exception("Failed to compute tier counts", e, "datamyne_tiers")
+    finally:
+        _close_cursor(con)
 
 
 @tier_router.get("/leads", summary="Query paginated leads enriched with Tier A/B scoring")
@@ -453,6 +475,7 @@ def get_tier_leads(
 ):
     """Returns paginated DataMyne leads joined with their Tier A / Tier B score breakdown."""
     _authorize_tier_read(authorization, x_device_fingerprint)
+    con = None
     try:
         con = get_db_connection()
         dm_path = _resolve_tier_parquet_source(con, "datamyne")
@@ -571,8 +594,12 @@ def get_tier_leads(
             "has_next": page < total_pages,
             "items": items,
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        raise _handle_tier_exception("Failed to query tiered leads", e)
+        raise _handle_db_exception("Failed to query tiered leads", e, "datamyne_tiers")
+    finally:
+        _close_cursor(con)
 
 
 @tier_router.get("/{lead_id}/breakdown", summary="Get detailed score breakdown for a lead")
@@ -583,6 +610,7 @@ def get_lead_score_breakdown(
 ) -> dict[str, Any]:
     """Returns the full criterion-by-criterion score audit for a single lead."""
     _authorize_tier_read(authorization, x_device_fingerprint)
+    con = None
     try:
         con = get_db_connection()
         tier_path = _resolve_tier_parquet_source(con, "datamyne_tiers")
@@ -625,4 +653,6 @@ def get_lead_score_breakdown(
     except HTTPException:
         raise
     except Exception as e:
-        raise _handle_tier_exception(f"Failed to fetch score breakdown for {lead_id}", e)
+        raise _handle_db_exception(f"Failed to fetch score breakdown for {lead_id}", e, "datamyne_tiers")
+    finally:
+        _close_cursor(con)

@@ -2,6 +2,7 @@ import ipaddress
 import os
 import re
 import secrets
+import uuid
 from typing import Any
 
 from fastapi import Header, HTTPException, Request
@@ -200,6 +201,10 @@ def require_auth(
     and enforces authentication in production environments.
     Automated headless bots are rejected globally by AntiBotMiddleware.
     """
+    if isinstance(authorization, HeaderType):
+        authorization = None
+    if isinstance(x_device_fingerprint, HeaderType):
+        x_device_fingerprint = None
     user = _validate_bearer_session(
         authorization,
         x_device_fingerprint=x_device_fingerprint,
@@ -211,6 +216,58 @@ def require_auth(
     if settings.env == "production" or not settings.allow_dev_auth_bypass:
         raise HTTPException(status_code=401, detail=f"Authentication required to access {resource_name}")
     return {}
+
+
+def handle_db_exception(context_msg: str, err: Exception, source: str | None = None) -> HTTPException:
+    """Log an internal DB error with a unique incident ID and return a sanitized HTTP 500."""
+    incident_id = str(uuid.uuid4())[:8]
+    source_suffix = f" from {source}" if source else ""
+    logger.error(f"[Incident {incident_id}] {context_msg}{source_suffix}: {err}", exc_info=True)
+    if settings.env == "production":
+        return HTTPException(
+            status_code=500,
+            detail=f"{context_msg}. Please contact support with incident reference: {incident_id}",
+        )
+    return HTTPException(status_code=500, detail=f"{context_msg}: {err!s}")
+
+
+_handle_db_exception = handle_db_exception
+
+
+def close_cursor(con: Any) -> None:
+    """Safely close a DuckDB cursor or connection without masking prior exceptions."""
+    if con is not None and hasattr(con, "close"):
+        try:
+            con.close()
+        except Exception as err:
+            logger.debug("Ignoring DuckDB cursor close notice: %s", err)
+
+
+_close_cursor = close_cursor
+
+
+_TURKISH_FOLD_TRANS = str.maketrans({
+    "İ": "i",
+    "ı": "i",
+    "ş": "s",
+    "Ş": "s",
+    "ğ": "g",
+    "Ğ": "g",
+    "ü": "u",
+    "Ü": "u",
+    "ö": "o",
+    "Ö": "o",
+    "ç": "c",
+    "Ç": "c",
+})
+
+
+def fold_turkish_text(val: str) -> str:
+    """Fold Turkish diacritics and combining dots to ASCII-lowercase equivalents."""
+    return val.translate(_TURKISH_FOLD_TRANS).replace("\u0307", "").lower()
+
+
+_fold_turkish_text = fold_turkish_text
 
 
 def require_permission(perm: Permission):

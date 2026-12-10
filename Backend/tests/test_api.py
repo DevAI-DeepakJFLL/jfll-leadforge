@@ -604,9 +604,177 @@ def test_list_leads_facets_admin_endpoint():
     assert set(payload["contact_readiness"].keys()) >= {"with_phone", "with_email", "with_contact_person"}
 
 
+def test_list_leads_nan_revenue_does_not_match_1cr_plus(tmp_path, monkeypatch):
+    """NaN and Inf revenue values must never match 1cr_plus, min_revenue, max_revenue, or facet buckets."""
+    import duckdb
+
+    nan_parquet = str(tmp_path / "jfll_nan_revenue.parquet")
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'jfll-valid-1cr' AS id,
+                'VALID HIGH REV LOGISTICS' AS "Full Name",
+                'Mumbai' AS "Territory",
+                'Asha Rao' AS "Contact Person Name",
+                '+91 98200 11111' AS "Mobile Number",
+                'asha@valid.example' AS "Email",
+                'Active' AS "Status",
+                'Shipper / Consignee' AS "Customer Group",
+                'Private Limited' AS "Type",
+                'approved' AS "Credit Status",
+                'Snehal' AS "Sales Person",
+                15000000.0::DOUBLE AS "Total Business Received From Cusomer In Last 3 Month",
+                20000000.0::DOUBLE AS "Total Business from 1.04.2024 till date",
+                20000000.0::DOUBLE AS "group_total_business",
+                NULL::VARCHAR AS "co_reps",
+                1 AS "merged_count",
+                NULL::VARCHAR AS "merged_aliases"
+            UNION ALL
+            SELECT
+                'jfll-nan-rev' AS id,
+                'NAN REVENUE SHIPPER' AS "Full Name",
+                'Delhi' AS "Territory",
+                'Ravi Verma' AS "Contact Person Name",
+                '+91 98200 22222' AS "Mobile Number",
+                'ravi@nan.example' AS "Email",
+                'Active' AS "Status",
+                'Shipper / Consignee' AS "Customer Group",
+                'Private Limited' AS "Type",
+                'approved' AS "Credit Status",
+                'Snehal' AS "Sales Person",
+                CAST('NaN' AS DOUBLE) AS "Total Business Received From Cusomer In Last 3 Month",
+                CAST('NaN' AS DOUBLE) AS "Total Business from 1.04.2024 till date",
+                CAST('NaN' AS DOUBLE) AS "group_total_business",
+                NULL::VARCHAR AS "co_reps",
+                1 AS "merged_count",
+                NULL::VARCHAR AS "merged_aliases"
+            UNION ALL
+            SELECT
+                'jfll-inf-rev' AS id,
+                'INF REVENUE SHIPPER' AS "Full Name",
+                'Chennai' AS "Territory",
+                'Kiran Nair' AS "Contact Person Name",
+                '+91 98200 33333' AS "Mobile Number",
+                'kiran@inf.example' AS "Email",
+                'Active' AS "Status",
+                'Shipper / Consignee' AS "Customer Group",
+                'Private Limited' AS "Type",
+                'approved' AS "Credit Status",
+                'Snehal' AS "Sales Person",
+                CAST('Inf' AS DOUBLE) AS "Total Business Received From Cusomer In Last 3 Month",
+                CAST('-Inf' AS DOUBLE) AS "Total Business from 1.04.2024 till date",
+                CAST('Inf' AS DOUBLE) AS "group_total_business",
+                NULL::VARCHAR AS "co_reps",
+                1 AS "merged_count",
+                NULL::VARCHAR AS "merged_aliases"
+        ) TO '{nan_parquet}' (FORMAT PARQUET)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr("src.api.routes.get_data_source", lambda con=None, dataset="active": nan_parquet)
+
+    # 1. 1cr_plus must return only the finite >= 1Cr row, never NaN or Inf
+    res_1cr = client.get("/api/v1/leads?status=Active&revenue_ranges=1cr_plus", headers=_admin_headers())
+    assert res_1cr.status_code == 200
+    payload_1cr = res_1cr.json()
+    assert payload_1cr["total_records"] == 1
+    assert [row["id"] for row in payload_1cr["data"]] == ["jfll-valid-1cr"]
+
+    # 2. min_revenue must exclude NaN and Inf
+    res_min = client.get("/api/v1/leads?status=Active&min_revenue=1000000", headers=_admin_headers())
+    assert res_min.status_code == 200
+    assert res_min.json()["total_records"] == 1
+    assert [row["id"] for row in res_min.json()["data"]] == ["jfll-valid-1cr"]
+
+    # 3. Facets revenue_ranges must exclude NaN and Inf
+    res_facets = client.get("/api/v1/leads/facets?status=Active", headers=_admin_headers())
+    assert res_facets.status_code == 200
+    buckets = {b["id"]: b["count"] for b in res_facets.json()["revenue_ranges"]}
+    assert buckets["1cr_plus"] == 1
+    assert buckets["under_1l"] == 0
 
 
+def test_list_leads_and_facets_consolidate_duckdb_scans(monkeypatch):
+    """list_leads combines count+aggregates into 1 scan and get_leads_facets consolidates into 2 scans."""
+    from src.api.database import get_db_connection as real_get_db_connection
+
+    executed_sqls: list[str] = []
+
+    class SpyCursor:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, sql, *args, **kwargs):
+            executed_sqls.append(sql)
+            self._inner.execute(sql, *args, **kwargs)
+            return self
+
+        def fetchone(self):
+            return self._inner.fetchone()
+
+        def fetchall(self):
+            return self._inner.fetchall()
+
+        @property
+        def description(self):
+            return self._inner.description
+
+        def close(self):
+            return self._inner.close()
+
+    monkeypatch.setattr("src.api.routes.get_db_connection", lambda: SpyCursor(real_get_db_connection()))
+
+    # 1. list_leads with tab='shippers': should NOT execute separate SELECT count(*) + SELECT count(*) as all_count
+    executed_sqls.clear()
+    res_leads = client.get("/api/v1/leads?status=Active&tab=shippers&page=1&page_size=5", headers=_admin_headers())
+    assert res_leads.status_code == 200
+    payload = res_leads.json()
+    assert payload["total_records"] == 227
+    assert payload["audience_counts"]["shippers"] == 227
+    assert payload["audience_counts"]["all"] == 574
+    main_scans = [
+        sql for sql in executed_sqls
+        if "WHERE " in sql and not sql.strip().startswith("DESCRIBE")
+    ]
+    # Single-pass agg scan + paginated data query = 2 scans (not 3!)
+    assert len(main_scans) == 2
+
+    # 2. get_leads_facets: 1 GROUPING SETS categorical scan + 1 combined revenue/contact summary scan = 2 scans (not 6!)
+    executed_sqls.clear()
+    res_facets = client.get("/api/v1/leads/facets?status=Active", headers=_admin_headers())
+    assert res_facets.status_code == 200
+    facets_scans = [
+        sql for sql in executed_sqls
+        if "GROUP BY" in sql or "CASE WHEN" in sql
+    ]
+    assert len(facets_scans) == 2
 
 
+def test_shared_helpers_handle_db_exception_and_fold_turkish_text():
+    """helpers.py exposes shared handle_db_exception and fold_turkish_text used by routes and tier_routes."""
+    from src.api.config import settings
+    from src.api.helpers import fold_turkish_text, handle_db_exception
+
+    assert fold_turkish_text("İstanbul") == "istanbul"
+    assert fold_turkish_text("Tekirdağ") == "tekirdag"
+    assert fold_turkish_text("İzmir Şişli Çankaya Ödemiş Üsküdar") == "izmir sisli cankaya odemis uskudar"
+
+    orig_env = settings.env
+    try:
+        settings.env = "local"
+        exc_local = handle_db_exception("Query failed", RuntimeError("secret details"), source="test.parquet")
+        assert exc_local.status_code == 500
+        assert "secret details" in exc_local.detail
+
+        settings.env = "production"
+        exc_prod = handle_db_exception("Query failed", RuntimeError("secret details"), source="test.parquet")
+        assert exc_prod.status_code == 500
+        assert "secret details" not in exc_prod.detail
+        assert "incident" in exc_prod.detail.lower()
+    finally:
+        settings.env = orig_env
 
 
