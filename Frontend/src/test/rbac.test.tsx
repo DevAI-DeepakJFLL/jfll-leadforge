@@ -5,6 +5,7 @@ import {
   UserSession,
   canAccessAdminPortal,
   canAccessLeadTracker,
+  canAssignTrackerLeadToOthers,
   isViewerUser,
 } from '@/types/auth';
 import { FilterParams, LeadsResponse } from '@/types/lead';
@@ -85,6 +86,78 @@ describe('Task 8 RBAC Parity & PeopleView Viewer Export Shielding', () => {
     expect(html).toContain('Viewing Mode · Contact Admin for Export Privileges');
     expect(html).toContain('disabled=""');
     expect(html).toContain('opacity-60');
+
+    const currentUserOnlyHtml = renderToString(
+      <PeopleView
+        filters={baseFilters}
+        data={sampleData}
+        isLoading={false}
+        isError={false}
+        refetch={() => {}}
+        items={[]}
+        rowSelection={{}}
+        onRowSelectionChange={() => {}}
+        selectedCount={1}
+        isAllOnPageSelected={false}
+        isSomeOnPageSelected={false}
+        onToggleSelectAllPage={() => {}}
+        onSelectAllPage={() => {}}
+        onSelectAllTotal={() => {}}
+        onDeselectAll={() => {}}
+        onExport={onExportSpy}
+        isExporting={false}
+        onSearchChange={() => {}}
+        onToggleArrayFilter={() => {}}
+        onToggleStatusFilter={() => {}}
+        onClearCategory={() => {}}
+        onRemoveFilter={() => {}}
+        onClearAllFilters={() => {}}
+        onTabChange={() => {}}
+        onPageChange={() => {}}
+        onLeadClick={() => {}}
+        onViewEmail={() => {}}
+        isMobileOpen={false}
+        onCloseMobile={() => {}}
+        currentUser={{ ...viewerSession, role: ' Viewer ' }}
+      />
+    );
+    expect(currentUserOnlyHtml).toContain('Viewing Mode · Contact Admin for Export Privileges');
+    expect(currentUserOnlyHtml).toContain('disabled=""');
+    expect(currentUserOnlyHtml).toContain('opacity-60');
+  });
+
+  it('honors explicit session.permissions overrides in canAssignTrackerLeadToOthers', () => {
+    expect(
+      canAssignTrackerLeadToOthers({
+        email: 'leader@jfll.com',
+        role: 'Leadership',
+        permissions: ['view_leads', 'log_approach'],
+      })
+    ).toBe(false);
+
+    expect(
+      canAssignTrackerLeadToOthers({
+        email: 'coord@jfll.com',
+        role: 'Sales Coordinator',
+        permissions: ['view_leads'],
+      })
+    ).toBe(false);
+
+    expect(
+      canAssignTrackerLeadToOthers({
+        email: 'coord@jfll.com',
+        role: 'Sales Coordinator',
+        permissions: ['view_leads', 'log_approach'],
+      })
+    ).toBe(true);
+
+    expect(
+      canAssignTrackerLeadToOthers({
+        email: 'delegate@jfll.com',
+        role: 'Commercial',
+        permissions: ['view_leads', 'admin_portal'],
+      })
+    ).toBe(true);
   });
 
   it('aligns canAccessAdminPortal and canAccessLeadTracker with session.permissions and denies demoted Viewer', () => {
