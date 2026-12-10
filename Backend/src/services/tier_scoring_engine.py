@@ -5,6 +5,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import lru_cache
 from typing import Any
 
 from src.core.tier_rules_config import DEFAULT_TIER_CONFIG, TierRulesConfig
@@ -122,6 +123,26 @@ def calculate_lane_score(
     return 0
 
 
+@lru_cache(maxsize=32)
+def _compile_word_boundary_pattern(terms: tuple[str, ...]) -> re.Pattern[str] | None:
+    """Compile a case-insensitive whole-word regex matching any term in `terms`."""
+    cleaned = sorted({t.strip() for t in terms if t and t.strip()}, key=len, reverse=True)
+    if not cleaned:
+        return None
+    joined = "|".join(re.escape(term) for term in cleaned)
+    return re.compile(rf"\b(?:{joined})\b", re.IGNORECASE)
+
+
+def _is_missing_volume(val: object) -> bool:
+    """Return True if a volume metric is None, non-numeric, or NaN."""
+    if val is None:
+        return True
+    try:
+        return math.isnan(float(val))
+    except (TypeError, ValueError):
+        return True
+
+
 def calculate_commodity_score(
     commodity_raw: str | None,
     subcategory_raw: str | None = None,
@@ -131,7 +152,8 @@ def calculate_commodity_score(
     """5.4 Commodity fit (max 15 points)."""
     text_corpus = f"{commodity_raw or ''} {subcategory_raw or ''} {hs_codes_raw or ''}".lower()
 
-    if any(bulk in text_corpus for bulk in config.bulk_commodities):
+    bulk_pattern = _compile_word_boundary_pattern(tuple(sorted(config.bulk_commodities)))
+    if bulk_pattern and bulk_pattern.search(text_corpus):
         return 0
     if any(k in text_corpus for k in config.tier1_commodities):
         return 15
@@ -167,13 +189,18 @@ def calculate_volume_trend_score(
     config: TierRulesConfig = DEFAULT_TIER_CONFIG
 ) -> int:
     """5.6 Volume trend (max 10 points)."""
-    if prior_6m is None or recent_6m is None:
+    if _is_missing_volume(prior_6m) or _is_missing_volume(recent_6m):
         return 5  # No earlier data to compare scores 5 (Flat)
 
-    if prior_6m == 0:
-        return 10 if recent_6m > 0 else 5
+    prior_val = float(prior_6m)  # type: ignore[arg-type]
+    recent_val = float(recent_6m)  # type: ignore[arg-type]
 
-    pct_change = (recent_6m - prior_6m) / prior_6m
+    if prior_val == 0:
+        return 10 if recent_val > 0 else 5
+
+    pct_change = (recent_val - prior_val) / prior_val
+    if math.isnan(pct_change):
+        return 5
     if pct_change > 0.10:
         return 10  # Up
     elif pct_change >= -0.10:
@@ -236,7 +263,8 @@ def calculate_bonuses(
 
     # 2. Branch cluster match bonus
     city_str = str(lead.get("city") or "").lower()
-    if any(cluster in city_str for cluster in config.eligible_branch_clusters):
+    cluster_pattern = _compile_word_boundary_pattern(tuple(sorted(config.eligible_branch_clusters)))
+    if cluster_pattern and cluster_pattern.search(city_str):
         bonuses["cluster_bonus"] = config.cluster_bonus
 
     total_bonus = sum(bonuses.values())

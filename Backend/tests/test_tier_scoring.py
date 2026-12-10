@@ -299,3 +299,137 @@ def test_word_boundary_matching_avoids_substrings():
     assert calculate_lane_score("India to US") == 15
     assert check_exclusions({"company_name": "Tech Startups India"}) == (False, None)
     assert check_exclusions({"company_name": "DHL Global Forwarding"}) == (True, "competitor_forwarder")
+
+
+def test_commodity_sand_does_not_match_sandoz_and_goa_does_not_match_alagoas():
+    """Word-boundary matching prevents 'sand'->'Sandoz', 'coal'->'Coalesce', and 'goa'->'Alagoas'."""
+    from src.services.tier_scoring_engine import calculate_bonuses, calculate_commodity_score
+
+    assert calculate_commodity_score("pharma", "Sandoz", "300490") == 15
+    assert calculate_commodity_score("Coalesce", "Chemicals") == 8
+    assert calculate_commodity_score("Quartz sand") == 0
+    assert calculate_commodity_score("bulk coal") == 0
+
+    bonus_pts, bonus_dict = calculate_bonuses({"city": "Maceio, Alagoas"})
+    assert bonus_pts == 0
+    assert bonus_dict["cluster_bonus"] == 0
+
+    bonus_goa, bonus_goa_dict = calculate_bonuses({"city": "Panaji, Goa"})
+    assert bonus_goa == 5
+    assert bonus_goa_dict["cluster_bonus"] == 5
+
+    lead = {
+        "company_name": "Sandoz Brazil Pharma",
+        "city": "Maceio, Alagoas",
+        "data_source": "datamyne",
+        "lane": "India to Latin America",
+        "mode": "air",
+        "commodity": "pharma",
+        "subcategory": "Sandoz",
+        "shipments_12m": 12,
+        "last_shipment_date": "2026-10-01",
+        "is_existing_customer": False,
+    }
+    res = score_lead_record(lead, evaluation_date=TEST_EVALUATION_DATE)
+    assert res.score_breakdown["commodity_score"] == 15
+    assert res.score_breakdown["cluster_bonus"] == 0
+
+
+def test_volume_trend_nan_scores_neutral_five():
+    """NaN volume trend inputs must score neutral 5 (not 0 falling)."""
+    from src.services.tier_scoring_engine import calculate_volume_trend_score
+
+    assert calculate_volume_trend_score(float("nan"), float("nan")) == 5
+    assert calculate_volume_trend_score(10.0, float("nan")) == 5
+    assert calculate_volume_trend_score(float("nan"), 10.0) == 5
+    assert calculate_volume_trend_score(0.0, float("nan")) == 5
+
+    lead = {
+        "company_name": "NaN Trend Exporter",
+        "city": "Delhi",
+        "data_source": "datamyne",
+        "lane": "India to US",
+        "mode": "air",
+        "commodity": "pharma",
+        "shipments_12m": 12,
+        "shipments_prior_6m": float("nan"),
+        "shipments_recent_6m": float("nan"),
+        "last_shipment_date": "2026-10-01",
+        "is_existing_customer": False,
+    }
+    res = score_lead_record(lead, evaluation_date=TEST_EVALUATION_DATE)
+    assert res.score_breakdown["volume_trend_score"] == 5
+
+
+def test_generate_tier_segments_no_phantom_defaults_and_norm_name_exclusion(tmp_path):
+    """Batch tier segmentation must not default blank lane/mode to GCR/Air and must match active customers via norm_name."""
+    import duckdb
+    import pandas as pd
+
+    from scripts.generate_tier_segments import run_batch_segmentation
+
+    dm_df = pd.DataFrame([
+        {
+            "id": "dm-test-00001",
+            "company_name": "MISSING LANE AND MODE CO",
+            "transport_mode": "",
+            "category": "Pharma & Healthcare",
+            "subcategory": "Formulations",
+            "city": "Mumbai",
+            "trade_lanes": "",
+            "top_hs_codes": "300490",
+            "total_shipments": 25,
+            "total_value_usd": 100000.0,
+            "latest_activity_date": "2026-10-01",
+        },
+        {
+            "id": "dm-test-00002",
+            "company_name": "M/S Acme Freight Pvt. Ltd.",
+            "transport_mode": "Air",
+            "category": "Pharma & Healthcare",
+            "subcategory": "Formulations",
+            "city": "Mumbai",
+            "trade_lanes": "India to US",
+            "top_hs_codes": "300490",
+            "total_shipments": 25,
+            "total_value_usd": 100000.0,
+            "latest_activity_date": "2026-10-01",
+        },
+        {
+            "id": "dm-test-00003",
+            "company_name": "Clean Prospect Logistics",
+            "transport_mode": "Air",
+            "category": "Pharma & Healthcare",
+            "subcategory": "Formulations",
+            "city": "Mumbai",
+            "trade_lanes": "India to US",
+            "top_hs_codes": "300490",
+            "total_shipments": 30,
+            "total_value_usd": 200000.0,
+            "latest_activity_date": "2026-10-01",
+        },
+    ])
+    dm_df.to_parquet(tmp_path / "datamyne_leads_zstd.parquet", index=False)
+
+    act_df = pd.DataFrame([{"Full Name": "ACME FREIGHT PRIVATE LIMITED"}])
+    act_df.to_parquet(tmp_path / "active_customers_leads_zstd.parquet", index=False)
+
+    run_batch_segmentation(data_dir=tmp_path)
+
+    con = duckdb.connect()
+    try:
+        rows = {
+            r[0]: {"status": r[1], "reason": r[2], "missing": r[3]}
+            for r in con.execute(
+                f"SELECT id, segment_status, tier_reason, missing_fields FROM '{tmp_path / 'datamyne_tier_segments_zstd.parquet'}'"
+            ).fetchall()
+        }
+    finally:
+        con.close()
+
+    assert rows["dm-test-00001"]["status"] == "Unscored"
+    assert "lane" in rows["dm-test-00001"]["missing"]
+    assert "mode" in rows["dm-test-00001"]["missing"]
+    assert rows["dm-test-00002"]["status"] == "Excluded"
+    assert rows["dm-test-00002"]["reason"] == "existing_customer"
+    assert rows["dm-test-00003"]["status"] == "Tier A"

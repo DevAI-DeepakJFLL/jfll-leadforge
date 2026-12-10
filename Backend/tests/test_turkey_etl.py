@@ -410,3 +410,93 @@ def test_unified_outputs_and_frontend_json_on_disk():
     assert "total_weight_kg" in tur_json[0]
     assert "website" in tur_json[0]
     assert "linked_partners" in tur_json[0]
+
+
+def test_datamyne_etl_includes_standard_columns_on_empty_and_nonempty_input(tmp_path):
+    """Base DataMyne ETL produces all STANDARD_COLUMNS with safe null/numeric casting into tmp_path."""
+    import openpyxl
+
+    from src.etl.datamyne_etl import run_datamyne_etl
+
+    def _write_dm_books(base: Path, val_rows: list[list], mis_rows: list[list]) -> None:
+        val_dir = base / "data" / "Datamyne" / "Valid Contacts"
+        mis_dir = base / "data" / "Datamyne" / "Missing Contacts"
+        val_dir.mkdir(parents=True, exist_ok=True)
+        mis_dir.mkdir(parents=True, exist_ok=True)
+
+        headers = [
+            "Company Name",
+            "Role",
+            "Transport Mode",
+            "Category",
+            "Subcategory",
+            "Contact Type",
+            "Phone",
+            "Email",
+            "Tax ID (IEC/PAN)",
+            "City",
+            "Address",
+            "PIN Code",
+            "Directors / Contact",
+            "Trade Lanes / Sectors",
+            "Top HS Codes",
+            "Total Shipments",
+            "Total FOB/CIF (USD)",
+            "Latest Activity Date",
+        ]
+
+        for path, sheet_name, rows in (
+            (val_dir / "Master_Cleaned_Contacts_Directory.xlsx", "All Cleaned Contacts", val_rows),
+            (mis_dir / "Master_Cleaned_Missing_Contacts_Directory.xlsx", "All Cleaned Missing Contacts", mis_rows),
+        ):
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            ws.title = sheet_name
+            ws.append(headers)
+            for r in rows:
+                ws.append(r)
+            wb.save(path)
+            wb.close()
+
+    # 1. Non-empty input
+    nonempty_base = tmp_path / "dm_nonempty"
+    _write_dm_books(
+        nonempty_base,
+        val_rows=[[
+            "APEX PHARMA LTD", "Exporter", "Air", "Pharma & Healthcare", "Formulations",
+            "Email only", "None", "info@apex.example", "0123456789", "Mumbai", "Andheri",
+            "400069", "None", "India to US", "300490", 18, 450000.25, "2026-02-01",
+        ]],
+        mis_rows=[[
+            "BETA EXPORTS", "Importer", None, "General Cargo", "Plastics",
+            "Missing Phone & Email", None, None, None, "Delhi", None,
+            None, None, "India to UAE", "392690", "not-a-num", None, "2026-01-15",
+        ]],
+    )
+    df_out = run_datamyne_etl(base_dir=nonempty_base)
+    assert len(df_out) == 2
+    assert list(df_out.columns) == STANDARD_COLUMNS
+    assert str(df_out["total_shipments"].dtype) == "int64"
+    assert str(df_out["total_value_usd"].dtype) == "float64"
+    assert str(df_out["total_weight_kg"].dtype) == "float64"
+    assert (df_out["website"] == "").all()
+    assert (df_out["total_weight_kg"] == 0.0).all()
+    assert (df_out["linked_partners"] == "").all()
+    assert df_out.loc[0, "phone"] == ""
+    assert df_out.loc[1, "transport_mode"] == "Air"
+    assert df_out.loc[1, "total_shipments"] == 0
+
+    for fname in (
+        "datamyne_valid_leads_zstd.parquet",
+        "datamyne_missing_leads_zstd.parquet",
+        "datamyne_leads_zstd.parquet",
+    ):
+        disk_df = pd.read_parquet(nonempty_base / "data" / "processed" / fname)
+        assert list(disk_df.columns) == STANDARD_COLUMNS
+
+    # 2. Empty input (headers only)
+    empty_base = tmp_path / "dm_empty"
+    _write_dm_books(empty_base, val_rows=[], mis_rows=[])
+    df_empty = run_datamyne_etl(base_dir=empty_base)
+    assert df_empty.empty
+    assert list(df_empty.columns) == STANDARD_COLUMNS

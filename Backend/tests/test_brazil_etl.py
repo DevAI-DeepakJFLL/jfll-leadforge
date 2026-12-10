@@ -140,3 +140,67 @@ def test_output_files_exist_on_disk():
     assert excel_path.exists(), f"Missing Excel output at {excel_path}"
     assert parquet_path.stat().st_size > 50_000, "Parquet file too small"
     assert excel_path.stat().st_size > 100_000, "Excel file too small"
+
+
+def test_brazil_etl_includes_standard_columns_on_empty_and_nonempty_input(tmp_path):
+    """Brazil ETL returns all STANDARD_COLUMNS with consistent dtypes on both empty and non-empty inputs."""
+    import openpyxl
+
+    from src.etl.common import CHAPTER_MAP, STANDARD_COLUMNS
+    from src.etl.common import derive_category_subcategory as common_derive_category_subcategory
+
+    assert derive_category_subcategory is common_derive_category_subcategory
+    assert "30" in CHAPTER_MAP
+
+    # 1. Empty input directory -> 0 rows but exact STANDARD_COLUMNS & dtypes
+    empty_base = tmp_path / "empty_case"
+    (empty_base / "data" / "brazil").mkdir(parents=True)
+    df_empty = extract_and_transform_brazil_data(base_dir=empty_base, write_outputs=False)
+    assert df_empty.empty
+    assert list(df_empty.columns) == STANDARD_COLUMNS
+    assert str(df_empty["total_shipments"].dtype) == "int64"
+    assert str(df_empty["total_value_usd"].dtype) == "float64"
+    assert str(df_empty["total_weight_kg"].dtype) == "float64"
+
+    # 2. Non-empty minimal Excel input -> exact STANDARD_COLUMNS on returned DF and Parquet
+    nonempty_base = tmp_path / "nonempty_case"
+    brazil_dir = nonempty_base / "data" / "brazil"
+    brazil_dir.mkdir(parents=True)
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "DATA"
+    ws.append([
+        "Transport Method",
+        "Importer",
+        "Supplier",
+        "Supplier Address",
+        "Total Value (USD)",
+        "Date",
+        "HS Code",
+    ])
+    ws.append([
+        "AIR",
+        "Acme India Pharma Pvt Ltd",
+        "Brasil Bio Pharma Ltda",
+        "Rua Vergueiro 1000, São Paulo",
+        12500.50,
+        "2026-02-15",
+        "300490",
+    ])
+    wb.save(brazil_dir / "Datamyne_Brazil_All.xlsx")
+    wb.close()
+
+    df_nonempty = extract_and_transform_brazil_data(base_dir=nonempty_base, write_outputs=True)
+    assert len(df_nonempty) == 2
+    assert list(df_nonempty.columns) == STANDARD_COLUMNS
+    assert str(df_nonempty["total_shipments"].dtype) == "int64"
+    assert str(df_nonempty["total_value_usd"].dtype) == "float64"
+    assert str(df_nonempty["total_weight_kg"].dtype) == "float64"
+    assert (df_nonempty["total_weight_kg"] == 0.0).all()
+    assert (df_nonempty["linked_partners"] == "").all()
+
+    out_parquet = brazil_dir / "processed" / "datamyne_brazil_leads_zstd.parquet"
+    assert out_parquet.exists()
+    df_disk = pd.read_parquet(out_parquet)
+    assert list(df_disk.columns) == STANDARD_COLUMNS

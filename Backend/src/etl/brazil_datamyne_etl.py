@@ -10,7 +10,6 @@ from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 
-import openpyxl
 import pandas as pd
 
 _BACKEND_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -18,71 +17,21 @@ if str(_BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(_BACKEND_ROOT))
 
 from src.etl.common import (
+    CHAPTER_MAP,  # noqa: F401 - re-exported for backwards compatibility
     NOISE_NAMES,
+    STANDARD_COLUMNS,
     clean_phone,
     clean_unicode,
     compute_contact_and_dataset_type,
+    derive_category_subcategory,
     get_base_dir,
     load_active_customers,
     norm_email,
     norm_name,
+    read_excel_sheet,
     resolve_backend_data_dir,
+    standardize_datamyne_dataframe,
 )
-
-# Standard 2-digit HS chapter to logistics vertical taxonomy
-CHAPTER_MAP = {
-    # Perishables
-    "02": ("Perishables", "Meat & Edible Meat Offal"),
-    "03": ("Perishables", "Seafood & Marine Products"),
-    "04": ("Perishables", "Dairy & Edible Animal Products"),
-    "06": ("Perishables", "Floriculture & Cut Flowers"),
-    "07": ("Perishables", "Fresh Vegetables & Produce"),
-    "08": ("Perishables", "Fresh Fruits"),
-    "09": ("Perishables", "Spices, Coffee & Tea"),
-    "12": ("Perishables", "Agricultural Seeds & Sowing"),
-    "13": ("Perishables", "Botanical Extracts & Resins"),
-    "20": ("Perishables", "Processed Fruits & Vegetables"),
-    "21": ("Perishables", "Processed Foods & Edible Preparations"),
-    "22": ("Perishables", "Beverages & Liquids"),
-    # Pharma & Healthcare
-    "30": ("Pharma & Healthcare", "Pharmaceutical Formulations"),
-    "90": ("Pharma & Healthcare", "Medical & Surgical Devices"),
-    # Chemicals & Materials
-    "28": ("Chemicals & Materials", "Inorganic Chemicals"),
-    "29": ("Chemicals & Materials", "Organic Chemicals & APIs"),
-    "38": ("Chemicals & Materials", "Specialty Chemicals & Auxiliaries"),
-    # Textiles & Apparel
-    "50": ("Textiles & Apparel", "Silk & Silk Textiles"),
-    "51": ("Textiles & Apparel", "Wool & Animal Hair"),
-    "52": ("Textiles & Apparel", "Cotton & Cotton Textiles"),
-    "54": ("Textiles & Apparel", "Synthetic Filaments & Yarns"),
-    "55": ("Textiles & Apparel", "Man-made Staple Fibres"),
-    "56": ("Textiles & Apparel", "Wadding, Felt & Non-wovens"),
-    "58": ("Textiles & Apparel", "Special Woven Fabrics"),
-    "59": ("Textiles & Apparel", "Fabrics & Technical Textiles"),
-    "60": ("Textiles & Apparel", "Knitted or Crocheted Fabrics"),
-    "61": ("Textiles & Apparel", "Apparel & Ready-Made Garments (Knitted)"),
-    "62": ("Textiles & Apparel", "Apparel & Ready-Made Garments (Woven)"),
-    "63": ("Textiles & Apparel", "Made-up Textile Articles"),
-    # Engineering & Machinery
-    "84": ("Engineering & Machinery", "Industrial Machinery & Boilers"),
-    "72": ("Engineering & Machinery", "Iron & Steel"),
-    "73": ("Engineering & Machinery", "Iron, Steel & Hardware"),
-    "82": ("Engineering & Machinery", "Tools & Implements"),
-    # Electronics & Electrical
-    "85": ("Electronics & Electrical", "Electrical Equipment & Switchgear"),
-    # Automotive & EV
-    "87": ("Automotive & EV", "Motor Vehicles, EV & Auto Parts"),
-    # General Cargo
-    "39": ("General Cargo", "Plastics & Polymers"),
-    "40": ("General Cargo", "Rubber & Rubber Products"),
-    "48": ("General Cargo", "Paper, Paperboard & Packaging"),
-    "70": ("General Cargo", "Glass & Glassware"),
-    "71": ("General Cargo", "Precious Metals & Jewellery"),
-    "74": ("General Cargo", "Copper & Articles Thereof"),
-    "76": ("General Cargo", "Aluminium & Articles Thereof"),
-    "94": ("General Cargo", "Furniture, Bedding & Lighting"),
-}
 
 _BRAZIL_CITY_ADDR_RE = re.compile(
     r"^(São Paulo|Guarulhos|Hortolândia|Sumaré|Curitiba|Rio de Janeiro|Campinas)",
@@ -93,28 +42,7 @@ _BRAZIL_CITY_FALLBACK_RE = re.compile(
     re.IGNORECASE,
 )
 
-
-def derive_category_subcategory(top_hs_codes: list[str], default_vertical: str = "General Cargo") -> tuple[str, str]:
-    """Map the top HS codes to a canonical JFLL category and subcategory."""
-    for code in top_hs_codes:
-        digits = re.sub(r"\D", "", str(code))
-        if len(digits) >= 2:
-            ch = digits[:2]
-            if ch in CHAPTER_MAP:
-                return CHAPTER_MAP[ch]
-    return (default_vertical, f"{default_vertical} (Trade)")
-
-
-def _read_excel_sheet(path: Path, sheet_name: str) -> list[tuple] | None:
-    if not path.exists():
-        return None
-    wb = openpyxl.load_workbook(path, read_only=True)
-    try:
-        if sheet_name not in wb.sheetnames:
-            return None
-        return list(wb[sheet_name].iter_rows(values_only=True))
-    finally:
-        wb.close()
+_read_excel_sheet = read_excel_sheet
 
 
 def _load_curated_b15(brazil_dir: Path) -> dict[str, dict]:
@@ -419,6 +347,7 @@ def _format_brazil_records(companies: dict[str, dict]) -> list[dict]:
 
 
 def _export_brazil_outputs(df_out: pd.DataFrame, output_dir: Path, data_dir: Path) -> None:
+    output_dir.mkdir(parents=True, exist_ok=True)
     parquet_path = output_dir / "datamyne_brazil_leads_zstd.parquet"
     df_out.to_parquet(parquet_path, engine="pyarrow", compression="zstd", index=False)
     print(f"Exported {len(df_out):,} Brazil leads to {parquet_path.name}")
@@ -434,15 +363,18 @@ def _export_brazil_outputs(df_out: pd.DataFrame, output_dir: Path, data_dir: Pat
     print(f"Exported {len(df_out):,} Brazil leads to {excel_path.name}")
 
 
-def extract_and_transform_brazil_data() -> pd.DataFrame:
-    """Run the full Brazil DataMyne ETL pipeline and export Parquet/Excel outputs."""
-    base_dir = get_base_dir()
-    data_dir = resolve_backend_data_dir(base_dir)
+def extract_and_transform_brazil_data(
+    *,
+    base_dir: Path | None = None,
+    write_outputs: bool = True,
+) -> pd.DataFrame:
+    """Run the full Brazil DataMyne ETL pipeline and optionally export Parquet/Excel outputs."""
+    resolved_base = base_dir if base_dir is not None else get_base_dir()
+    data_dir = resolve_backend_data_dir(resolved_base)
     brazil_dir = data_dir / "brazil"
     output_dir = brazil_dir / "processed"
-    output_dir.mkdir(parents=True, exist_ok=True)
 
-    active_customers = load_active_customers(base_dir)
+    active_customers = load_active_customers(resolved_base)
     b15_map = _load_curated_b15(brazil_dir)
     bcon_map = _load_curated_bcon(brazil_dir)
 
@@ -481,8 +413,12 @@ def extract_and_transform_brazil_data() -> pd.DataFrame:
     _ingest_brazil_exports(brazil_dir, get_or_create_company)
     _enrich_brazilian_entities(companies, bcon_map, b15_map, active_customers, get_or_create_company)
 
-    df_out = pd.DataFrame(_format_brazil_records(companies))
-    _export_brazil_outputs(df_out, output_dir, data_dir)
+    df_out = standardize_datamyne_dataframe(
+        pd.DataFrame(_format_brazil_records(companies)),
+        columns=STANDARD_COLUMNS,
+    )
+    if write_outputs:
+        _export_brazil_outputs(df_out, output_dir, data_dir)
     return df_out
 
 

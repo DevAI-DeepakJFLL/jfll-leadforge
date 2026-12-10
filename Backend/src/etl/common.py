@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Sequence
 from pathlib import Path
 
+import openpyxl
 import pandas as pd
 
 # Base placeholder / noise buyer tokens shared across DataMyne pipelines
@@ -73,6 +74,88 @@ _TURKISH_CHAR_MAP = str.maketrans({
 
 _EMAIL_RE = re.compile(r"^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$")
 _URL_TOKEN_RE = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
+
+# Standard 2-digit HS chapter to JFLL logistics vertical taxonomy
+CHAPTER_MAP: dict[str, tuple[str, str]] = {
+    # Perishables
+    "02": ("Perishables", "Meat & Edible Meat Offal"),
+    "03": ("Perishables", "Seafood & Marine Products"),
+    "04": ("Perishables", "Dairy & Edible Animal Products"),
+    "06": ("Perishables", "Floriculture & Cut Flowers"),
+    "07": ("Perishables", "Fresh Vegetables & Produce"),
+    "08": ("Perishables", "Fresh Fruits"),
+    "09": ("Perishables", "Spices, Coffee & Tea"),
+    "12": ("Perishables", "Agricultural Seeds & Sowing"),
+    "13": ("Perishables", "Botanical Extracts & Resins"),
+    "20": ("Perishables", "Processed Fruits & Vegetables"),
+    "21": ("Perishables", "Processed Foods & Edible Preparations"),
+    "22": ("Perishables", "Beverages & Liquids"),
+    # Pharma & Healthcare
+    "30": ("Pharma & Healthcare", "Pharmaceutical Formulations"),
+    "90": ("Pharma & Healthcare", "Medical & Surgical Devices"),
+    # Chemicals & Materials
+    "28": ("Chemicals & Materials", "Inorganic Chemicals"),
+    "29": ("Chemicals & Materials", "Organic Chemicals & APIs"),
+    "38": ("Chemicals & Materials", "Specialty Chemicals & Auxiliaries"),
+    # Textiles & Apparel
+    "50": ("Textiles & Apparel", "Silk & Silk Textiles"),
+    "51": ("Textiles & Apparel", "Wool & Animal Hair"),
+    "52": ("Textiles & Apparel", "Cotton & Cotton Textiles"),
+    "54": ("Textiles & Apparel", "Synthetic Filaments & Yarns"),
+    "55": ("Textiles & Apparel", "Man-made Staple Fibres"),
+    "56": ("Textiles & Apparel", "Wadding, Felt & Non-wovens"),
+    "58": ("Textiles & Apparel", "Special Woven Fabrics"),
+    "59": ("Textiles & Apparel", "Fabrics & Technical Textiles"),
+    "60": ("Textiles & Apparel", "Knitted or Crocheted Fabrics"),
+    "61": ("Textiles & Apparel", "Apparel & Ready-Made Garments (Knitted)"),
+    "62": ("Textiles & Apparel", "Apparel & Ready-Made Garments (Woven)"),
+    "63": ("Textiles & Apparel", "Made-up Textile Articles"),
+    # Engineering & Machinery
+    "84": ("Engineering & Machinery", "Industrial Machinery & Boilers"),
+    "72": ("Engineering & Machinery", "Iron & Steel"),
+    "73": ("Engineering & Machinery", "Iron, Steel & Hardware"),
+    "82": ("Engineering & Machinery", "Tools & Implements"),
+    # Electronics & Electrical
+    "85": ("Electronics & Electrical", "Electrical Equipment & Switchgear"),
+    # Automotive & EV
+    "87": ("Automotive & EV", "Motor Vehicles, EV & Auto Parts"),
+    # General Cargo
+    "39": ("General Cargo", "Plastics & Polymers"),
+    "40": ("General Cargo", "Rubber & Rubber Products"),
+    "48": ("General Cargo", "Paper, Paperboard & Packaging"),
+    "70": ("General Cargo", "Glass & Glassware"),
+    "71": ("General Cargo", "Precious Metals & Jewellery"),
+    "74": ("General Cargo", "Copper & Articles Thereof"),
+    "76": ("General Cargo", "Aluminium & Articles Thereof"),
+    "94": ("General Cargo", "Furniture, Bedding & Lighting"),
+}
+
+
+def derive_category_subcategory(
+    top_hs_codes: list[str],
+    default_vertical: str = "General Cargo",
+) -> tuple[str, str]:
+    """Map the top HS codes to a canonical JFLL category and subcategory."""
+    for code in top_hs_codes:
+        digits = re.sub(r"\D", "", str(code))
+        if len(digits) >= 2:
+            ch = digits[:2]
+            if ch in CHAPTER_MAP:
+                return CHAPTER_MAP[ch]
+    return (default_vertical, f"{default_vertical} (Trade)")
+
+
+def read_excel_sheet(path: Path, sheet_name: str) -> list[tuple] | None:
+    """Read all rows from an Excel worksheet in read-only mode, returning None if missing."""
+    if not path.exists():
+        return None
+    wb = openpyxl.load_workbook(path, read_only=True)
+    try:
+        if sheet_name not in wb.sheetnames:
+            return None
+        return list(wb[sheet_name].iter_rows(values_only=True))
+    finally:
+        wb.close()
 
 
 def clean_str(val: object) -> str:
@@ -235,10 +318,11 @@ def resolve_backend_data_dir(base_dir: Path) -> Path:
     return base_dir / "data"
 
 
-def load_active_customers(base_dir: Path) -> set[str]:
+def load_active_customers(base_dir: Path, *, processed_dir: Path | None = None) -> set[str]:
     """Load normalized names of active JFLL customers from parquet or CSV."""
-    data_dir = resolve_backend_data_dir(base_dir)
-    processed_dir = data_dir / "processed"
+    if processed_dir is None:
+        data_dir = resolve_backend_data_dir(base_dir)
+        processed_dir = data_dir / "processed"
     active_parquet = processed_dir / "active_customers_leads_zstd.parquet"
     active_csv = processed_dir / "active_customers_leads.csv"
 
