@@ -1,11 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import { PeopleView } from '@/components/views/PeopleView';
+import { TableActionBar } from '@/components/leads/TableActionBar';
+import { DatamyneActionBar } from '@/components/datamyne/DatamyneActionBar';
+import { JfllCustomerActionBar } from '@/components/jfll/JfllCustomerActionBar';
+import { ApolloActionBar } from '@/components/apollo/ApolloActionBar';
 import {
   UserSession,
   canAccessAdminPortal,
   canAccessLeadTracker,
   canAssignTrackerLeadToOthers,
+  hasUserPermission,
   isViewerUser,
 } from '@/types/auth';
 import { FilterParams, LeadsResponse } from '@/types/lead';
@@ -199,5 +204,125 @@ describe('Task 8 RBAC Parity & PeopleView Viewer Export Shielding', () => {
         permissions: ['view_leads', 'LOG_APPROACH'],
       })
     ).toBe(true);
+  });
+
+  it('disables CSV export in PeopleView and all ActionBars for Operations and users lacking export_csv permission', () => {
+    const opsSession: UserSession = {
+      email: 'ops@jfll.com',
+      name: 'Ops User',
+      role: 'Operations',
+      token: 'jwt-ops',
+    };
+    const strippedSalesSession: UserSession = {
+      email: 'sales@jfll.com',
+      name: 'Stripped Sales',
+      role: 'Sales Executive',
+      permissions: ['view_leads'],
+      token: 'jwt-stripped',
+    };
+
+    expect(hasUserPermission(opsSession, 'export_csv')).toBe(false);
+    expect(hasUserPermission(strippedSalesSession, 'export_csv')).toBe(false);
+
+    for (const user of [opsSession, strippedSalesSession]) {
+      const peopleHtml = renderToString(
+        <PeopleView
+          filters={baseFilters}
+          data={sampleData}
+          isLoading={false}
+          isError={false}
+          refetch={() => {}}
+          items={[]}
+          rowSelection={{}}
+          onRowSelectionChange={() => {}}
+          selectedCount={2}
+          isAllOnPageSelected={false}
+          isSomeOnPageSelected={false}
+          onToggleSelectAllPage={() => {}}
+          onSelectAllPage={() => {}}
+          onSelectAllTotal={() => {}}
+          onDeselectAll={() => {}}
+          onExport={vi.fn()}
+          isExporting={false}
+          onSearchChange={() => {}}
+          onToggleArrayFilter={() => {}}
+          onToggleStatusFilter={() => {}}
+          onClearCategory={() => {}}
+          onRemoveFilter={() => {}}
+          onClearAllFilters={() => {}}
+          onTabChange={() => {}}
+          onPageChange={() => {}}
+          onLeadClick={() => {}}
+          onViewEmail={() => {}}
+          isMobileOpen={false}
+          onCloseMobile={() => {}}
+          currentUser={user}
+          isViewer={isViewerUser(user)}
+        />
+      );
+      expect(peopleHtml).toContain('disabled=""');
+      expect(peopleHtml).toContain('cursor-not-allowed');
+      expect(peopleHtml).not.toContain('Viewing Mode · Contact Admin for Export Privileges');
+
+      const tableBarHtml = renderToString(
+        <TableActionBar
+          selectedCount={1}
+          totalOnPage={25}
+          isAllOnPageSelected={false}
+          isIndeterminate={false}
+          onToggleSelectAllPage={() => {}}
+          onExport={vi.fn()}
+          currentUser={user}
+        />
+      );
+      expect(tableBarHtml).toContain('disabled=""');
+      expect(tableBarHtml).toContain('cursor-not-allowed');
+
+      const datamyneBarHtml = renderToString(
+        <DatamyneActionBar
+          selectedCount={1}
+          isAllOnPageSelected={false}
+          isIndeterminate={false}
+          onToggleSelectAllPage={() => {}}
+          onDeselectAll={() => {}}
+          onExport={vi.fn()}
+          onDownloadSummaryReport={vi.fn()}
+          currentUser={user}
+        />
+      );
+      expect(datamyneBarHtml).toContain('disabled=""');
+      expect(datamyneBarHtml).toContain('cursor-not-allowed');
+      expect(datamyneBarHtml).not.toContain('Viewing Mode · Contact Admin for Export Privileges');
+
+      const jfllBarHtml = renderToString(
+        <JfllCustomerActionBar
+          selectedCount={1}
+          isAllOnPageSelected={false}
+          isIndeterminate={false}
+          onToggleSelectAllPage={() => {}}
+          onDeselectAll={() => {}}
+          onExport={vi.fn()}
+          onDownloadSummaryReport={vi.fn()}
+          currentUser={user}
+        />
+      );
+      expect(jfllBarHtml).toContain('disabled=""');
+      expect(jfllBarHtml).toContain('cursor-not-allowed');
+      expect(jfllBarHtml).not.toContain('Viewing Mode · Contact Admin for Export Privileges');
+
+      const apolloBarHtml = renderToString(
+        <ApolloActionBar
+          selectedCount={1}
+          isAllOnPageSelected={false}
+          isIndeterminate={false}
+          onToggleSelectAllPage={() => {}}
+          onDeselectAll={() => {}}
+          onExport={vi.fn()}
+          currentUser={user}
+        />
+      );
+      expect(apolloBarHtml).toContain('disabled=""');
+      expect(apolloBarHtml).toContain('cursor-not-allowed');
+    }
   });
 });

@@ -28,7 +28,7 @@ import { triggerCsvDownload } from '@/utils/csv';
 import { getLatestApproachNotesForEntities } from '@/services/approachLogService';
 import { logger } from '@/utils/logger';
 import { TierFilterParams } from '@/types/tierSegmentation';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 import {
   DatamyneFilterParams,
   DatamyneResponse,
@@ -81,6 +81,7 @@ export interface DatamyneViewProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebarCollapse?: () => void;
   currentUser?: UserSession | null;
+  canExportCsv?: boolean;
   isLoading?: boolean;
 }
 
@@ -126,8 +127,10 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
   isSidebarCollapsed = false,
   onToggleSidebarCollapse,
   currentUser,
+  canExportCsv,
   isLoading,
 }) => {
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv);
   const [perspective, setPerspective] = React.useState<'verticals' | 'tiers'>('verticals');
   const [isBannerCollapsed, setIsBannerCollapsed] = React.useState<boolean>(() => {
     try {
@@ -495,6 +498,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
   }, [displayItems, isAllTierOnPageSelected, onRowSelectionChange]);
 
   const handleExportTiersCsv = React.useCallback(() => {
+    if (!canExport) return;
     try {
       setIsExportingTiers(true);
       const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id]);
@@ -517,9 +521,10 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
     } finally {
       setIsExportingTiers(false);
     }
-  }, [displayItems, rowSelection, showToast, tierTab]);
+  }, [canExport, displayItems, rowSelection, showToast, tierTab]);
 
   const handleDownloadSummaryReport = React.useCallback(async () => {
+    if (!canExport) return;
     const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id]);
 
     try {
@@ -570,7 +575,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
     } finally {
       setIsExportingSummary(false);
     }
-  }, [displayItems, rowSelection, showToast]);
+  }, [canExport, displayItems, rowSelection, showToast]);
 
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
@@ -715,6 +720,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
           onDownloadSummaryReport={onDownloadSummaryReport || handleDownloadSummaryReport}
           isExportingSummary={isExportingSummary}
           currentUser={currentUser}
+          canExportCsv={canExport}
           searchQuery={filters.q || ''}
           onSearchChange={onSearchChange}
           activeDataset={filters.dataset || 'valid'}

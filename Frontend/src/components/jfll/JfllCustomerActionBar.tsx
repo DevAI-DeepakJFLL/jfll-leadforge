@@ -1,6 +1,6 @@
 import React from 'react';
 import { Download, CheckSquare, Square, MinusSquare, Loader2, Search, X, FileSpreadsheet, ShieldAlert } from 'lucide-react';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 import { useActionBarSearch } from '@/hooks/useActionBarSearch';
 
 export interface JfllCustomerActionBarProps {
@@ -21,6 +21,7 @@ export interface JfllCustomerActionBarProps {
   className?: string;
   currentUser?: UserSession | null;
   isViewer?: boolean;
+  canExportCsv?: boolean;
 }
 
 export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
@@ -41,8 +42,10 @@ export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
   className = '',
   currentUser,
   isViewer,
+  canExportCsv,
 }) => {
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv, isViewer);
   const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
     searchQuery,
     onSearchChange
@@ -141,10 +144,10 @@ export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
 
         {onDownloadSummaryReport && (
           <button
-            onClick={isViewerRole ? undefined : onDownloadSummaryReport}
-            disabled={isExportingSummary || isViewerRole}
+            onClick={!canExport ? undefined : onDownloadSummaryReport}
+            disabled={isExportingSummary || !canExport}
             className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-all text-xs shadow-2xs ${
-              isViewerRole
+              !canExport
                 ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed opacity-60'
                 : selectedCount > 0
                 ? 'border-apollo/30 text-apollo bg-apollo/10 hover:bg-apollo/20 active:bg-apollo/25 cursor-pointer'
@@ -153,6 +156,8 @@ export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
             title={
               isViewerRole
                 ? 'Viewing Mode · Contact Admin for Export Privileges'
+                : !canExport
+                ? 'CSV export permission required · Contact Admin'
                 : selectedCount > 0
                 ? `Download senior management executive summary report for ${selectedCount} selected customer${selectedCount > 1 ? 's' : ''}`
                 : 'Download senior management executive summary report for current page'
@@ -162,7 +167,7 @@ export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
             {isExportingSummary ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin text-apollo" />
             ) : (
-              <FileSpreadsheet className={`w-3.5 h-3.5 ${isViewerRole ? 'text-slate-400' : selectedCount > 0 ? 'text-apollo' : 'text-slate-600'}`} />
+              <FileSpreadsheet className={`w-3.5 h-3.5 ${!canExport ? 'text-slate-400' : selectedCount > 0 ? 'text-apollo' : 'text-slate-600'}`} />
             )}
             <span className="hidden sm:inline">
               {`Summary Report${selectedCount > 0 ? ` (${selectedCount})` : ''}`}
@@ -174,17 +179,19 @@ export const JfllCustomerActionBar: React.FC<JfllCustomerActionBarProps> = ({
         )}
 
         <button
-          onClick={isViewerRole ? undefined : onExport}
-          disabled={isExporting || isViewerRole}
+          onClick={!canExport ? undefined : onExport}
+          disabled={isExporting || !canExport}
           className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-colors text-xs shadow-2xs ${
-            isViewerRole
+            !canExport
               ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed opacity-60'
               : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer'
           } disabled:opacity-50 disabled:cursor-not-allowed`}
           title={
             isViewerRole
               ? 'Viewing Mode · Contact Admin for Export Privileges'
-              : 'Export filtered records to clean CSV'
+              : !canExport
+              ? 'CSV export permission required · Contact Admin'
+              : 'Export filtered customer records to clean CSV'
           }
         >
           {isExporting ? (

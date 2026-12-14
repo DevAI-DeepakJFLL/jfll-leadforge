@@ -251,4 +251,25 @@ export function canAccessJfllCustomers(user?: RbacUserLike): boolean {
   return canAccessAdminPortal(user);
 }
 
+/**
+ * Resolves whether CSV export actions are permitted for the current user/props.
+ * Preserves standalone component test defaults when neither user nor explicit flag is passed.
+ */
+export function resolveCanExportCsv(
+  user?: RbacUserLike,
+  canExportCsv?: boolean,
+  isViewer?: boolean
+): boolean {
+  if (isViewer || isViewerUser(user)) {
+    return false;
+  }
+  if (canExportCsv !== undefined) {
+    return canExportCsv;
+  }
+  if (user !== undefined && user !== null) {
+    return hasUserPermission(user, 'export_csv');
+  }
+  return true;
+}
+
 

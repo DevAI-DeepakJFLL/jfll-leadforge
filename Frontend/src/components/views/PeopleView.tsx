@@ -7,7 +7,7 @@ import {
   LeadsTable,
 } from '@/components/leads';
 import { LeadsResponse, Lead, FilterParams, LeadStatus, AudienceTab } from '@/types/lead';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 
 export interface PeopleViewProps {
   filters: FilterParams;
@@ -47,6 +47,7 @@ export interface PeopleViewProps {
   onToggleSidebarCollapse?: () => void;
   currentUser?: UserSession | null;
   isViewer?: boolean;
+  canExportCsv?: boolean;
 }
 
 export const PeopleView: React.FC<PeopleViewProps> = ({
@@ -87,8 +88,10 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
   onToggleSidebarCollapse,
   currentUser,
   isViewer,
+  canExportCsv,
 }) => {
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv, isViewer);
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
       {/* Left Filter Sidebar matching Ref.jpg */}
@@ -131,13 +134,14 @@ export const PeopleView: React.FC<PeopleViewProps> = ({
           onSelectAllPage={onSelectAllPage}
           onSelectAllTotal={onSelectAllTotal}
           onDeselectAll={onDeselectAll}
-          onExport={isViewerRole ? undefined : onExport}
+          onExport={canExport ? onExport : undefined}
           isExporting={isExporting}
           searchQuery={filters.q || ''}
           onSearchChange={onSearchChange}
           searchPlaceholder="Search leads by name, title, location..."
           currentUser={currentUser}
           isViewer={isViewerRole}
+          canExportCsv={canExport}
         />
 
         {/* Active Filter Chips Bar */}

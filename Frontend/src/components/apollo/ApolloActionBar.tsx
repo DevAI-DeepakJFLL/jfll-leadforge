@@ -1,6 +1,6 @@
 import React from 'react';
 import { Download, CheckSquare, Square, MinusSquare, Search, X, Loader2 } from 'lucide-react';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 import { useActionBarSearch } from '@/hooks/useActionBarSearch';
 
 export interface ApolloActionBarProps {
@@ -18,6 +18,7 @@ export interface ApolloActionBarProps {
   searchPlaceholder?: string;
   currentUser?: UserSession | null;
   isViewer?: boolean;
+  canExportCsv?: boolean;
   className?: string;
 }
 
@@ -36,9 +37,11 @@ export const ApolloActionBar: React.FC<ApolloActionBarProps> = ({
   searchPlaceholder = 'Search companies by name, domain, specialties...',
   currentUser,
   isViewer,
+  canExportCsv,
   className = '',
 }) => {
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv, isViewer);
   const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
     searchQuery,
     onSearchChange
@@ -117,14 +120,20 @@ export const ApolloActionBar: React.FC<ApolloActionBarProps> = ({
       {/* Right: CSV Export & Action Buttons */}
       <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
         <button
-          onClick={onExport}
-          disabled={isExporting || isViewerRole}
+          onClick={!canExport ? undefined : onExport}
+          disabled={isExporting || !canExport}
           className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-colors text-xs shadow-2xs ${
-            isViewerRole
+            !canExport
               ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed opacity-70'
               : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed'
           }`}
-          title={isViewerRole ? 'Viewing Mode · Contact Admin for Export Privileges' : 'Export displayed or selected leads to CSV'}
+          title={
+            isViewerRole
+              ? 'Viewing Mode · Contact Admin for Export Privileges'
+              : !canExport
+              ? 'CSV export permission required · Contact Admin'
+              : 'Export displayed or selected leads to CSV'
+          }
         >
           {isExporting ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-apollo" />

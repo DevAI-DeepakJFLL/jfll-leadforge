@@ -6,7 +6,7 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 import { useActionBarSearch } from '@/hooks/useActionBarSearch';
 
 export interface TableActionBarProps {
@@ -27,6 +27,7 @@ export interface TableActionBarProps {
   className?: string;
   currentUser?: UserSession | { role?: string } | null;
   isViewer?: boolean;
+  canExportCsv?: boolean;
 }
 
 export const TableActionBar: React.FC<TableActionBarProps> = ({
@@ -47,8 +48,10 @@ export const TableActionBar: React.FC<TableActionBarProps> = ({
   className = '',
   currentUser,
   isViewer,
+  canExportCsv,
 }) => {
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv, isViewer);
   const [activeMenu, setActiveMenu] = useState<'select' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
@@ -203,16 +206,18 @@ export const TableActionBar: React.FC<TableActionBarProps> = ({
         {/* Export (CSV) */}
         <button
           type="button"
-          onClick={isViewerRole ? undefined : onExport}
-          disabled={isExporting || isViewerRole}
+          onClick={!canExport ? undefined : onExport}
+          disabled={isExporting || !canExport}
           className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold rounded-md shadow-2xs transition-colors focus:outline-none focus:ring-2 focus:ring-apollo/20 ${
-            isViewerRole
+            !canExport
               ? 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed opacity-60'
               : 'text-slate-700 bg-white hover:bg-slate-50 hover:text-slate-900 border border-slate-200 cursor-pointer disabled:opacity-50'
           }`}
           title={
             isViewerRole
               ? 'Viewing Mode · Contact Admin for Export Privileges'
+              : !canExport
+              ? 'CSV export permission required · Contact Admin'
               : 'Download leads dataset as RFC-4180 CSV'
           }
         >

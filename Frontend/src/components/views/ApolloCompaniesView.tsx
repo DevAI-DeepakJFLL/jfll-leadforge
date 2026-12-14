@@ -8,7 +8,7 @@ import {
   ApolloTable,
 } from '@/components/apollo';
 import { ApolloLead, ApolloFilterParams, ApolloResponse, ApolloAudienceTab } from '@/types/apolloLead';
-import { UserSession } from '@/types/auth';
+import { UserSession, resolveCanExportCsv } from '@/types/auth';
 
 export interface ApolloCompaniesViewProps {
   filters: ApolloFilterParams;
@@ -46,6 +46,7 @@ export interface ApolloCompaniesViewProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebarCollapse?: () => void;
   currentUser?: UserSession | null;
+  canExportCsv?: boolean;
 }
 
 export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
@@ -84,8 +85,10 @@ export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
   isSidebarCollapsed = false,
   onToggleSidebarCollapse,
   currentUser,
+  canExportCsv,
 }) => {
   const items = data?.items || [];
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv);
 
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
@@ -129,6 +132,7 @@ export const ApolloCompaniesView: React.FC<ApolloCompaniesViewProps> = ({
           onSearchChange={onSearchChange}
           searchPlaceholder="Search 686.7k corporate shipper accounts by company, domain, specialties..."
           currentUser={currentUser}
+          canExportCsv={canExport}
         />
 
         <ApolloActiveFilterChips

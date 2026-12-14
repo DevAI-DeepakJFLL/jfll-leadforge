@@ -18,7 +18,7 @@ import { exportJfllCustomerSummaryReportCsv } from '@/services/jfllCustomerServi
 import { getLatestApproachNotesForEntities } from '@/services/approachLogService';
 import { triggerCsvDownload } from '@/utils/csv';
 import { logger } from '@/utils/logger';
-import { UserSession, isViewerUser } from '@/types/auth';
+import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 
 export interface JfllCustomersViewProps {
   filters: JfllCustomerFilterParams;
@@ -58,6 +58,7 @@ export interface JfllCustomersViewProps {
   isSidebarCollapsed?: boolean;
   onToggleSidebarCollapse?: () => void;
   currentUser?: UserSession | null;
+  canExportCsv?: boolean;
 }
 
 export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
@@ -98,13 +99,16 @@ export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
   isSidebarCollapsed = false,
   onToggleSidebarCollapse,
   currentUser,
+  canExportCsv,
 }) => {
   const isViewer = isViewerUser(currentUser);
+  const canExport = resolveCanExportCsv(currentUser, canExportCsv);
   const items = query.items;
   const { showToast } = useToast();
   const [isExportingSummary, setIsExportingSummary] = useState(false);
 
   const handleDownloadSummaryReport = useCallback(async () => {
+    if (!canExport) return;
     const selectedIds = Object.keys(rowSelection).filter((id) => rowSelection[id]);
 
     try {
@@ -146,7 +150,7 @@ export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
     } finally {
       setIsExportingSummary(false);
     }
-  }, [items, rowSelection, showToast]);
+  }, [canExport, items, rowSelection, showToast]);
 
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
@@ -190,6 +194,7 @@ export const JfllCustomersView: React.FC<JfllCustomersViewProps> = ({
           onDownloadSummaryReport={handleDownloadSummaryReport}
           isExportingSummary={isExportingSummary}
           currentUser={currentUser}
+          canExportCsv={canExport}
           searchQuery={filters.q || ''}
           onSearchChange={onSearchChange}
           searchPlaceholder="Search customers by company, contact, phone, email..."

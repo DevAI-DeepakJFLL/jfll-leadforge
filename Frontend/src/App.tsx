@@ -547,7 +547,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 
   // Functional CSV Export download handler with direct client-side generation
   const handleExportCsv = async () => {
-    if (isViewerUser(currentUser)) return;
+    if (!hasUserPermission(currentUser, 'export_csv')) return;
     try {
       setIsExporting(true);
 
@@ -711,7 +711,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportJfllCsv = () => {
-    if (isViewerUser(currentUser)) return;
+    if (!hasUserPermission(currentUser, 'export_csv')) return;
     try {
       setIsExportingJfll(true);
       const selected = selectedJfllIds
@@ -942,7 +942,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportDatamyneCsv = () => {
-    if (isViewerUser(currentUser)) return;
+    if (!hasUserPermission(currentUser, 'export_csv')) return;
     try {
       setIsExportingDatamyne(true);
       const allLeads = getLoadedDatamyneDataset();
@@ -1097,7 +1097,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
 
   const handleExportApolloDbCsv = () => {
-    if (isViewerUser(currentUser)) return;
+    if (!hasUserPermission(currentUser, 'export_csv')) return;
     try {
       setIsExportingApolloDb(true);
       const selected = selectedApolloDbIds
@@ -1397,6 +1397,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           isMobileOpen={isMobileFilterOpen}
           onCloseMobile={() => setIsMobileFilterOpen(false)}
           currentUser={currentUser}
+          canExportCsv={hasUserPermission(currentUser, 'export_csv')}
         />
       ) : isJfllCategory ? (
         <JfllCustomersView
@@ -1437,6 +1438,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           isMobileOpen={isMobileFilterOpen}
           onCloseMobile={() => setIsMobileFilterOpen(false)}
           currentUser={currentUser}
+          canExportCsv={hasUserPermission(currentUser, 'export_csv')}
         />
       ) : isReportCategory ? (
         <ReportView
@@ -1545,6 +1547,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           onExport={handleExportApolloDbCsv}
           isExporting={isExportingApolloDb}
           currentUser={currentUser}
+          canExportCsv={hasUserPermission(currentUser, 'export_csv')}
           onSearchChange={setApolloDbSearch}
           onToggleIndustry={toggleApolloDbIndustry}
           onToggleCountry={toggleApolloDbCountry}
@@ -1631,6 +1634,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           onCloseMobile={() => setIsMobileFilterOpen(false)}
           currentUser={currentUser}
           isViewer={isViewerUser(currentUser)}
+          canExportCsv={hasUserPermission(currentUser, 'export_csv')}
         />
       )}
 
