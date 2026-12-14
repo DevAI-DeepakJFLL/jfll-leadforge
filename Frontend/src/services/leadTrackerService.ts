@@ -10,6 +10,13 @@ import { getStoredSession, getAuthHeaders } from '@/services/authService';
 export { getAuthHeaders };
 import { logger } from '@/utils/logger';
 import {
+  createHttpError,
+  extractResponseErrorDetail,
+  getUserScopedStorageKey,
+  isOfflineNetworkError,
+} from '@/services/apiClient';
+export { createHttpError, extractResponseErrorDetail, isOfflineNetworkError };
+import {
   CLOSED_TRACKER_STATUSES,
   DuplicateCheckResponse,
   DuplicateLeadMatch,
@@ -34,68 +41,6 @@ export const TRACKER_API_BASE_URL = `${API_BASE_URL}/api/v1/lead-tracker`;
 export const TRACKER_CACHE_STORAGE_KEY = 'jfll_lead_tracker_cache_v2';
 export const LEGACY_TRACKER_CACHE_STORAGE_KEY = 'jfll_lead_tracker_cache_v1';
 export const TRACKER_UPDATED_EVENT = 'jfll-tracker-lead-updated';
-
-/**
- * Distinguishes genuine offline network errors (!navigator.onLine or TypeError: Failed to fetch)
- * vs HTTP status errors (401, 403, 404, 422, 500) returned from the backend.
- */
-export function isOfflineNetworkError(err: unknown): boolean {
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return true;
-  }
-  if (err instanceof Error) {
-    if ((err as any).isHttpError || (err as any).status !== undefined) {
-      return false;
-    }
-    const msg = err.message.toLowerCase();
-    if (
-      err.name === 'TypeError' ||
-      msg === 'offline' ||
-      msg.includes('offline') ||
-      msg.includes('failed to fetch') ||
-      msg.includes('networkerror') ||
-      msg.includes('load failed') ||
-      msg.includes('econnrefused')
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Extracts human-readable error detail message from a Fetch Response.
- */
-export async function extractResponseErrorDetail(response: Response, fallbackMessage: string): Promise<string> {
-  try {
-    const data = await response.json();
-    if (data) {
-      if (typeof data.detail === 'string') return data.detail;
-      if (Array.isArray(data.detail)) {
-        return data.detail.map((e: unknown) => (typeof e === 'object' && e && 'msg' in e ? String((e as { msg: unknown }).msg) : JSON.stringify(e))).join(', ');
-      }
-      if (typeof data.message === 'string') return data.message;
-      if (typeof data.error === 'string') return data.error;
-    }
-  } catch {
-    try {
-      const text = await response.text();
-      if (text && text.trim().length > 0 && text.length < 300) {
-        return text.trim();
-      }
-    } catch {
-      // Ignore text extraction failure
-    }
-  }
-  return response.statusText || fallbackMessage;
-}
-
-function createHttpError(status: number, message: string): Error {
-  const error = new Error(message);
-  (error as any).status = status;
-  (error as any).isHttpError = true;
-  return error;
-}
 
 /**
  * Standard sales rep email mappings derived directly from the unified sales rep list.
@@ -127,6 +72,12 @@ const leadTrackerCache = new Map<string, LeadTrackerItem>();
 const _trackedByCompany = new Map<string, LeadTrackerItem>();
 const _trackedByEntityId = new Map<string, LeadTrackerItem>();
 let _cacheInitialized = false;
+let _cachedForEmail = '';
+
+function getActiveTrackerStorageKey(): string {
+  const email = (getStoredSession()?.email || '').trim().toLowerCase();
+  return getUserScopedStorageKey(TRACKER_CACHE_STORAGE_KEY, email);
+}
 
 function _indexItem(item: LeadTrackerItem): void {
   if (item.company_name) {
@@ -160,7 +111,13 @@ function _rebuildLookupIndexes(): void {
  * Initializes to empty [] if no cached data exists.
  */
 function ensureCacheInitialized(): void {
-  if (_cacheInitialized) return;
+  const currentEmail = (getStoredSession()?.email || '').trim().toLowerCase();
+  if (_cacheInitialized && _cachedForEmail === currentEmail) return;
+
+  _cachedForEmail = currentEmail;
+  leadTrackerCache.clear();
+  _trackedByCompany.clear();
+  _trackedByEntityId.clear();
 
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
@@ -169,11 +126,11 @@ function ensureCacheInitialized(): void {
         localStorage.removeItem(LEGACY_TRACKER_CACHE_STORAGE_KEY);
       }
 
-      const raw = localStorage.getItem(TRACKER_CACHE_STORAGE_KEY);
+      const storageKey = getActiveTrackerStorageKey();
+      const raw = localStorage.getItem(storageKey);
       if (raw) {
         const parsed: LeadTrackerItem[] = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          leadTrackerCache.clear();
           for (const item of parsed) {
             leadTrackerCache.set(item.id, item);
           }
@@ -202,7 +159,7 @@ function persistCache(): void {
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const items = Array.from(leadTrackerCache.values());
-      localStorage.setItem(TRACKER_CACHE_STORAGE_KEY, JSON.stringify(items));
+      localStorage.setItem(getActiveTrackerStorageKey(), JSON.stringify(items));
     }
   } catch (err) {
     logger.warn('LEAD_TRACKER_SERVICE', 'Failed to persist cache to localStorage', {
@@ -215,6 +172,7 @@ function persistCache(): void {
  * Resets local cache to empty []. Useful for clean test isolation.
  */
 export function resetTrackerLocalCache(): void {
+  _cachedForEmail = (getStoredSession()?.email || '').trim().toLowerCase();
   leadTrackerCache.clear();
   _rebuildLookupIndexes();
   _cacheInitialized = true;
@@ -222,12 +180,15 @@ export function resetTrackerLocalCache(): void {
 }
 
 export function clearLeadTrackerCache(purgeStorage: boolean = true): void {
+  const activeKey = getActiveTrackerStorageKey();
   leadTrackerCache.clear();
   _trackedByCompany.clear();
   _trackedByEntityId.clear();
   _cacheInitialized = false;
+  _cachedForEmail = '';
   if (purgeStorage && typeof window !== 'undefined') {
     try {
+      window.localStorage?.removeItem(activeKey);
       window.localStorage?.removeItem(TRACKER_CACHE_STORAGE_KEY);
       window.localStorage?.removeItem(LEGACY_TRACKER_CACHE_STORAGE_KEY);
     } catch {}

@@ -22,10 +22,9 @@ from src.api.access_control import (
     Permission,
     get_allowlist,
     has_permission,
-    is_email_active,
 )
-from src.api.auth import check_session_active, verify_token
 from src.api.config import settings
+from src.api.helpers import validate_bearer_session
 from src.api.lead_tracker_db import (
     add_activity,
     backup_db_to_s3,
@@ -191,54 +190,16 @@ def require_lead_tracker_auth(
     authorization: str | None = Header(None),
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ) -> dict[str, Any]:
-    """Validates session token and RBAC for Lead Status Tracker endpoints.
-    
-    Permits sales team members, coordinators, leadership, and administrators with
-    active accounts to access the shared team Lead Status Tracker.
-    Unauthenticated requests (missing or invalid Bearer token) are rejected with 401.
-    """
-    from fastapi.params import Header as HeaderParam
-
-    if isinstance(x_device_fingerprint, HeaderParam):
-        x_device_fingerprint = None
-
-    if not authorization:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required to access Lead Status Tracker",
-        )
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid authorization scheme, Bearer token required",
-        )
-
-    token = authorization.split("Bearer ", 1)[1].strip()
-    user = verify_token(token)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired session token",
-        )
-
-    if user.get("requires_password_setup"):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="PASSWORD_SETUP_REQUIRED: Please set your permanent password before accessing Lead Status Tracker.",
-        )
-
-    user_email = user.get("sub", "").strip().lower()
-    if user_email and not is_email_active(user_email):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ACCESS_REVOKED: Your account access has been revoked by an administrator.",
-        )
-
-    if not check_session_active(user, device_fingerprint=x_device_fingerprint):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="SESSION_SUPERSEDED: Your account was signed in from another device.",
-        )
+    """Validates session token and RBAC for Lead Status Tracker endpoints."""
+    user = validate_bearer_session(
+        authorization,
+        x_device_fingerprint=x_device_fingerprint,
+        resource_name="Lead Status Tracker",
+        check_password_setup=True,
+        require_header=True,
+        missing_header_detail="Authentication required to access Lead Status Tracker",
+    )
+    assert user is not None
 
     if not is_tracker_team_member(user):
         raise HTTPException(

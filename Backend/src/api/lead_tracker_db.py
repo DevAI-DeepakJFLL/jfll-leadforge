@@ -28,6 +28,9 @@ from src.api.lead_tracker_models import (
     TransportMode,
 )
 from src.api.lead_tracker_seeder import SALES_REP_EMAILS, seed_leads_from_excel
+from src.api.relational_store import bool_literal, is_dsql_authoritative
+from src.api.relational_store import fetch_all as store_fetch_all
+from src.api.relational_store import fetch_one as store_fetch_one
 
 logger = logging.getLogger(__name__)
 
@@ -37,12 +40,7 @@ _DB_LOCK = threading.RLock()
 
 def _use_dsql_authoritative(db_path: Path | str | None = None) -> bool:
     """Returns True when runtime should read/write Aurora DSQL directly."""
-    if db_path is not None:
-        return False
-    if os.getenv("LEAD_TRACKER_DB_PATH") or os.getenv("LEAD_TRACKER_PATH"):
-        return False
-    from src.api.dsql_client import is_dsql_enabled
-    return is_dsql_enabled()
+    return is_dsql_authoritative(db_path)
 
 
 def _serialize_temporal(val: Any) -> Any:
@@ -300,9 +298,6 @@ def _fetch_activities_by_lead_ids(
     if not lead_ids:
         return activities_by_lead
 
-    if use_dsql:
-        from src.api.dsql_client import execute_dsql_query
-
     for start in range(0, len(lead_ids), _ACTIVITY_IN_BATCH_SIZE):
         batch = lead_ids[start : start + _ACTIVITY_IN_BATCH_SIZE]
         placeholders = ",".join("?" for _ in batch)
@@ -312,11 +307,13 @@ def _fetch_activities_by_lead_ids(
             WHERE lead_id IN ({placeholders})
             ORDER BY timestamp ASC
         """
-        if use_dsql:
-            act_rows = execute_dsql_query(act_sql, tuple(batch), fetch_all=True)
-        else:
-            assert conn is not None
-            act_rows = conn.execute(act_sql, batch).fetchall()
+        act_rows = store_fetch_all(
+            act_sql,
+            batch,
+            use_dsql=use_dsql,
+            sqlite_connect=get_db_connection,
+            conn=conn,
+        )
         for act in act_rows:
             act_dict = _normalize_activity_dict(act)
             activities_by_lead.setdefault(act_dict["lead_id"], []).append(act_dict)
@@ -385,23 +382,18 @@ def get_all_leads(
         params.extend([max(0, int(limit)), max(0, int(offset))])
 
     if use_dsql:
-        from src.api.dsql_client import execute_dsql_query
-
-        rows = execute_dsql_query(sql, tuple(params), fetch_all=True)
+        rows = store_fetch_all(sql, params, use_dsql=True, sqlite_connect=get_db_connection)
         if not rows:
             return []
-
         lead_ids = [r["id"] for r in rows]
         activities_by_lead = _fetch_activities_by_lead_ids(lead_ids, use_dsql=True)
         return [_normalize_lead_dict(r, activities_by_lead.get(r["id"], [])) for r in rows]
 
     conn = get_db_connection(db_path)
     try:
-        cur = conn.execute(sql, params)
-        rows = cur.fetchall()
+        rows = store_fetch_all(sql, params, use_dsql=False, sqlite_connect=get_db_connection, conn=conn)
         if not rows:
             return []
-
         lead_ids = [r["id"] for r in rows]
         activities_by_lead_sqlite = _fetch_activities_by_lead_ids(lead_ids, use_dsql=False, conn=conn)
         return [_normalize_lead_dict(r, activities_by_lead_sqlite.get(r["id"], [])) for r in rows]
@@ -411,17 +403,17 @@ def get_all_leads(
 
 def get_lead_by_id(lead_id: str, db_path: Path | str | None = None) -> dict[str, Any] | None:
     """Fetches a single lead with full activity history (DSQL-first in runtime)."""
-    if _use_dsql_authoritative(db_path):
-        from src.api.dsql_client import execute_dsql_query
-
-        rows = execute_dsql_query(
+    use_dsql = _use_dsql_authoritative(db_path)
+    if use_dsql:
+        row = store_fetch_one(
             "SELECT * FROM lead_tracker_items WHERE id = ?",
             (lead_id,),
-            fetch_all=False,
+            use_dsql=True,
+            sqlite_connect=get_db_connection,
         )
-        if not rows:
+        if not row:
             return None
-        act_rows = execute_dsql_query(
+        act_rows = store_fetch_all(
             """
             SELECT id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
             FROM lead_tracker_activities
@@ -429,14 +421,20 @@ def get_lead_by_id(lead_id: str, db_path: Path | str | None = None) -> dict[str,
             ORDER BY timestamp ASC
             """,
             (lead_id,),
-            fetch_all=True,
+            use_dsql=True,
+            sqlite_connect=get_db_connection,
         )
-        return _normalize_lead_dict(rows[0], [_normalize_activity_dict(a) for a in act_rows])
+        return _normalize_lead_dict(row, [_normalize_activity_dict(a) for a in act_rows])
 
     conn = get_db_connection(db_path)
     try:
-        cur = conn.execute("SELECT * FROM lead_tracker_items WHERE id = ?", (lead_id,))
-        row = cur.fetchone()
+        row = store_fetch_one(
+            "SELECT * FROM lead_tracker_items WHERE id = ?",
+            (lead_id,),
+            use_dsql=False,
+            sqlite_connect=get_db_connection,
+            conn=conn,
+        )
         if not row:
             return None
         activities = get_activities_for_lead(lead_id, db_path=db_path, conn=conn)
@@ -455,40 +453,22 @@ def find_potential_duplicates(
     if len(clean) < 2:
         return []
     term = f"%{clean}%"
+    use_dsql = _use_dsql_authoritative(db_path)
+    archived_false = bool_literal(False, use_dsql=use_dsql)
 
-    if _use_dsql_authoritative(db_path):
-        from src.api.dsql_client import execute_dsql_query
-
-        rows = execute_dsql_query(
-            """
-            SELECT id, company_name, assigned_to, branch, status
-            FROM lead_tracker_items
-            WHERE is_archived = FALSE
-              AND LOWER(TRIM(company_name)) LIKE ?
-            ORDER BY updated_at DESC
-            LIMIT ?
-            """,
-            (term, limit),
-            fetch_all=True,
-        )
-        return [dict(r) for r in rows]
-
-    conn = get_db_connection(db_path)
-    try:
-        cur = conn.execute(
-            """
-            SELECT id, company_name, assigned_to, branch, status
-            FROM lead_tracker_items
-            WHERE is_archived = 0
-              AND LOWER(TRIM(company_name)) LIKE ?
-            ORDER BY updated_at DESC
-            LIMIT ?
-            """,
-            (term, limit),
-        )
-        return [dict(r) for r in cur.fetchall()]
-    finally:
-        conn.close()
+    return store_fetch_all(
+        f"""
+        SELECT id, company_name, assigned_to, branch, status
+        FROM lead_tracker_items
+        WHERE is_archived = {archived_false}
+          AND LOWER(TRIM(company_name)) LIKE ?
+        ORDER BY updated_at DESC
+        LIMIT ?
+        """,
+        (term, limit),
+        use_dsql=use_dsql,
+        sqlite_connect=lambda: get_db_connection(db_path),
+    )
 
 
 def _write_lead_to_dsql(
@@ -1231,40 +1211,13 @@ def get_kpis(
     """Calculates executive KPI metrics in a single O(N) SQL aggregation pass."""
     today_str = date.today().isoformat()
     use_dsql = _use_dsql_authoritative(db_path)
-    clauses: list[str] = ["is_archived = FALSE" if use_dsql else "is_archived = 0"]
+    clauses: list[str] = [f"is_archived = {bool_literal(False, use_dsql=use_dsql)}"]
     params: list[Any] = [today_str]
     _append_owner_scope_clauses(clauses, params, owner_email=owner_email, owner_name=owner_name)
     where_sql = " AND ".join(clauses)
 
-    if use_dsql:
-        from src.api.dsql_client import execute_dsql_query
-
-        rows = execute_dsql_query(
-            f"""
-            SELECT
-                COUNT(*) AS total_leads,
-                SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') THEN 1 ELSE 0 END) AS active_leads,
-                SUM(CASE WHEN status = 'Quoted' THEN 1 ELSE 0 END) AS quoted_leads,
-                SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) AS won_leads,
-                SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') AND next_followup_date IS NOT NULL AND next_followup_date < ? THEN 1 ELSE 0 END) AS overdue_leads
-            FROM lead_tracker_items
-            WHERE {where_sql}
-            """,
-            tuple(params),
-            fetch_all=False,
-        )
-        row = rows[0] if rows else {}
-        return {
-            "total_leads": int(row.get("total_leads") or 0),
-            "active_leads": int(row.get("active_leads") or 0),
-            "quoted_leads": int(row.get("quoted_leads") or 0),
-            "won_leads": int(row.get("won_leads") or 0),
-            "overdue_leads": int(row.get("overdue_leads") or 0),
-        }
-
-    conn = get_db_connection(db_path)
-    try:
-        cur = conn.execute(
+    row = (
+        store_fetch_one(
             f"""
             SELECT
                 COUNT(*) AS total_leads,
@@ -1276,17 +1229,18 @@ def get_kpis(
             WHERE {where_sql}
             """,
             params,
+            use_dsql=use_dsql,
+            sqlite_connect=lambda: get_db_connection(db_path),
         )
-        row = cur.fetchone()
-        return {
-            "total_leads": row["total_leads"] or 0,
-            "active_leads": row["active_leads"] or 0,
-            "quoted_leads": row["quoted_leads"] or 0,
-            "won_leads": row["won_leads"] or 0,
-            "overdue_leads": row["overdue_leads"] or 0,
-        }
-    finally:
-        conn.close()
+        or {}
+    )
+    return {
+        "total_leads": int(row.get("total_leads") or 0),
+        "active_leads": int(row.get("active_leads") or 0),
+        "quoted_leads": int(row.get("quoted_leads") or 0),
+        "won_leads": int(row.get("won_leads") or 0),
+        "overdue_leads": int(row.get("overdue_leads") or 0),
+    }
 
 
 def migrate_from_json_if_needed(

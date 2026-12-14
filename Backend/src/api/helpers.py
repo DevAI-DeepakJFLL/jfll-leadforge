@@ -123,21 +123,39 @@ def get_client_ip(request: Request) -> str:
     return "unknown"
 
 
-def _validate_bearer_session(
+def validate_bearer_session(
     authorization: str | None,
     x_device_fingerprint: str | None = None,
     resource_name: str = "leads",
     permission: Permission | None = None,
     check_password_setup: bool = True,
+    require_header: bool = False,
+    missing_header_detail: str | None = None,
 ) -> dict[str, Any] | None:
     """
     Validates Bearer token from authorization header, checks active account status,
     single-device session consistency, password setup state, and live allowlist profile.
-    Returns user dict on success, or None if authorization header is absent/non-Bearer.
-    Raises HTTPException 401/403 on invalid tokens, revoked access, superseded sessions,
-    or required password setup.
+    Returns user dict on success, or None if authorization header is absent/non-Bearer
+    when require_header is False.
     """
-    if not authorization or not authorization.startswith("Bearer "):
+    if isinstance(authorization, HeaderType):
+        authorization = None
+    if isinstance(x_device_fingerprint, HeaderType):
+        x_device_fingerprint = None
+
+    if not authorization:
+        if require_header:
+            raise HTTPException(
+                status_code=401,
+                detail=missing_header_detail or f"Authentication required to access {resource_name}",
+            )
+        return None
+    if not authorization.startswith("Bearer "):
+        if require_header:
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid authorization scheme, Bearer token required",
+            )
         return None
 
     token = authorization.split("Bearer ", 1)[1].strip()
@@ -189,6 +207,9 @@ def _validate_bearer_session(
         return {**user, "name": live_name, "role": live_role}
 
     return user
+
+
+_validate_bearer_session = validate_bearer_session
 
 
 def require_auth(
