@@ -81,30 +81,48 @@ def _normalize_hot_lead_row(row: Any) -> dict[str, Any]:
     }
 
 
-def init_hot_leads_db(db_path: Path | str | None = None) -> None:
+def init_hot_leads_db(
+    db_path: Path | str | None = None,
+    *,
+    allow_sqlite_fallback_on_dsql_error: bool = False,
+) -> None:
     """Initializes the hot_lead_contacts table and associated index once per DB target."""
     if _use_dsql_authoritative(db_path):
         target_key = _schema_target_key(db_path)
         if target_key in _SCHEMA_INITIALIZED:
             return
+        dsql_ready = False
         with _DB_LOCK:
             target_key = _schema_target_key(db_path)
             if target_key in _SCHEMA_INITIALIZED:
                 return
-            from src.api.dsql_client import init_dsql_schema
+            try:
+                from src.api.dsql_client import init_dsql_schema
 
-            init_dsql_schema()
-            if target_key is not None:
-                _SCHEMA_INITIALIZED.add(target_key)
-        return
+                init_dsql_schema()
+                if target_key is not None:
+                    _SCHEMA_INITIALIZED.add(target_key)
+                dsql_ready = True
+            except Exception as err:
+                if not allow_sqlite_fallback_on_dsql_error:
+                    raise
+                logger.warning(
+                    "Hot Leads: Failed to initialize Aurora DSQL schema: %s; initializing SQLite fallback.",
+                    err,
+                )
+        if dsql_ready:
+            return
 
-    target_key = _schema_target_key(db_path)
     target_path = Path(db_path) if db_path and str(db_path) != ":memory:" else get_storage_path()
+    target_key = (
+        None
+        if (db_path is not None and str(db_path) == ":memory:")
+        else ("sqlite", str(target_path.resolve()))
+    )
     if target_key is not None and target_key in _SCHEMA_INITIALIZED and target_path.exists():
         return
 
     with _DB_LOCK:
-        target_key = _schema_target_key(db_path)
         if target_key is not None and target_key in _SCHEMA_INITIALIZED and target_path.exists():
             return
 
@@ -146,7 +164,7 @@ def init_hot_leads_db(db_path: Path | str | None = None) -> None:
 
 def get_all_hot_lead_contacts(db_path: Path | str | None = None) -> dict[int, dict[str, Any]]:
     """Returns all hot lead contact overrides indexed by sr_no."""
-    init_hot_leads_db(db_path)
+    init_hot_leads_db(db_path, allow_sqlite_fallback_on_dsql_error=True)
 
     # 1. When DSQL is authoritative, query Aurora DSQL directly
     if _use_dsql_authoritative(db_path):
@@ -185,7 +203,7 @@ def get_all_hot_lead_contacts(db_path: Path | str | None = None) -> dict[int, di
 
 def get_hot_lead_contact(sr_no: int, db_path: Path | str | None = None) -> dict[str, Any] | None:
     """Returns contact details for a specific hot lead by sr_no."""
-    init_hot_leads_db(db_path)
+    init_hot_leads_db(db_path, allow_sqlite_fallback_on_dsql_error=True)
 
     # 1. When DSQL is authoritative, query Aurora DSQL directly
     if _use_dsql_authoritative(db_path):

@@ -573,5 +573,74 @@ def test_update_hot_lead_contact_handles_persistence_runtime_error_with_503(monk
     assert "persist" in detail.lower()
 
 
+def test_hot_leads_dsql_init_failure_falls_back_on_reads_and_fails_closed_on_writes(tmp_path, monkeypatch):
+    """When DSQL is enabled but init_dsql_schema() raises, reads fall back to SQLite while writes fail closed."""
+    from src.api import dsql_client
+    from src.api.hot_leads_db import (
+        get_all_hot_lead_contacts,
+        get_hot_lead_contact,
+        reset_hot_leads_schema_cache,
+        upsert_hot_lead_contact,
+    )
+
+    sqlite_db = tmp_path / "fallback_hot_leads.db"
+    monkeypatch.delenv("LEAD_TRACKER_DB_PATH", raising=False)
+    monkeypatch.delenv("LEAD_TRACKER_PATH", raising=False)
+    monkeypatch.setattr("src.api.lead_tracker_db.get_storage_path", lambda: sqlite_db)
+    monkeypatch.setattr("src.api.hot_leads_db.get_storage_path", lambda: sqlite_db)
+    reset_hot_leads_schema_cache()
+
+    # Seed a fallback record in SQLite while DSQL is disabled
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: False)
+    upsert_hot_lead_contact(
+        sr_no=88,
+        customer_name="Fallback Logistics Pvt Ltd",
+        phone="+91 99999 88888",
+        contact_person="Ravi",
+        db_path=None,
+    )
+
+    # Now enable DSQL and simulate cold-start DSQL unavailability
+    reset_hot_leads_schema_cache()
+    dsql_client.reset_connection_manager()
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+
+    def _boom_init():
+        raise RuntimeError("DSQL unavailable")
+
+    def _boom_query(*args, **kwargs):
+        raise RuntimeError("DSQL unavailable")
+
+    monkeypatch.setattr(dsql_client, "init_dsql_schema", _boom_init)
+    monkeypatch.setattr(dsql_client, "execute_dsql_query", _boom_query)
+
+    # Reads must initialize SQLite cleanly and return fallback records instead of raising
+    all_contacts = get_all_hot_lead_contacts(db_path=None)
+    assert 88 in all_contacts
+    assert all_contacts[88]["phone"] == "+91 99999 88888"
+
+    one_contact = get_hot_lead_contact(88, db_path=None)
+    assert one_contact is not None
+    assert one_contact["contact_person"] == "Ravi"
+
+    # Writes must still fail closed on DSQL init/write errors
+    with pytest.raises(RuntimeError, match="DSQL unavailable"):
+        upsert_hot_lead_contact(
+            sr_no=89,
+            phone="+91 77777 66666",
+            db_path=None,
+        )
+
+    # Cold start with no pre-existing SQLite file must also initialize SQLite cleanly on reads
+    fresh_sqlite_db = tmp_path / "cold_start_hot_leads.db"
+    monkeypatch.setattr("src.api.lead_tracker_db.get_storage_path", lambda: fresh_sqlite_db)
+    monkeypatch.setattr("src.api.hot_leads_db.get_storage_path", lambda: fresh_sqlite_db)
+    reset_hot_leads_schema_cache()
+    assert get_all_hot_lead_contacts(db_path=None) == {}
+    assert get_hot_lead_contact(88, db_path=None) is None
+    assert fresh_sqlite_db.exists()
+
+
+
 
 
