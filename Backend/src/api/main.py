@@ -2,7 +2,7 @@ import asyncio
 import os
 import threading
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 
 from fastapi import BackgroundTasks, FastAPI, Header
 from fastapi.middleware.cors import CORSMiddleware
@@ -131,8 +131,15 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self.requests: dict[str, list[float]] = defaultdict(list)
+        self.requests: dict[str, deque[float]] = defaultdict(deque)
         self._lock = threading.Lock()
+
+    def _get_deque(self, ip: str) -> deque[float]:
+        bucket = self.requests[ip]
+        if not isinstance(bucket, deque):
+            bucket = deque(bucket)
+            self.requests[ip] = bucket
+        return bucket
 
     def prune_expired(self, now: float | None = None) -> None:
         """Removes expired timestamps and deletes IP keys with no remaining active requests."""
@@ -140,14 +147,31 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
             now = time.time()
         cutoff = now - self.window_seconds
         expired_keys = []
-        for ip, timestamps in list(self.requests.items()):
-            active = [t for t in timestamps if t > cutoff]
-            if active:
-                self.requests[ip] = active
-            else:
+        for ip in list(self.requests.keys()):
+            dq = self._get_deque(ip)
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if not dq:
                 expired_keys.append(ip)
         for ip in expired_keys:
             self.requests.pop(ip, None)
+
+    def _is_rate_limited_redis(self, ip: str, now: float) -> bool | None:
+        try:
+            from src.api.session_store import _get_redis_client
+
+            client = _get_redis_client()
+            if client is None:
+                return None
+            bucket = int(now // self.window_seconds)
+            key = f"rl:{ip}:{bucket}"
+            count = client.incr(key)
+            if count == 1:
+                client.expire(key, self.window_seconds)
+            return count > self.max_requests
+        except Exception as err:
+            logger.debug("Redis rate-limit fallback to local deque: %s", err)
+            return None
 
     async def dispatch(self, request: Request, call_next):
         path = request.url.path
@@ -170,26 +194,35 @@ class RateLimitingMiddleware(BaseHTTPMiddleware):
             )
             if not is_internal_test:
                 now = time.time()
-                with self._lock:
-                    # Clean up expired entries if dictionary exceeds 500 tracked IPs
-                    if len(self.requests) > 500:
-                        self.prune_expired(now)
+                redis_limited = self._is_rate_limited_redis(ip, now)
+                if redis_limited is True:
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": "RATE_LIMIT_EXCEEDED: Too many authentication attempts. Please wait a minute before retrying.",
+                            "code": "RATE_LIMIT_EXCEEDED",
+                        },
+                        headers={"Retry-After": str(self.window_seconds)},
+                    )
+                if redis_limited is None:
+                    with self._lock:
+                        if len(self.requests) > 500:
+                            self.prune_expired(now)
 
-                    timestamps = self.requests[ip]
-                    cutoff = now - self.window_seconds
-                    self.requests[ip] = [t for t in timestamps if t > cutoff]
-                    if not self.requests[ip]:
-                        self.requests.pop(ip, None)
-                    if len(self.requests.get(ip, [])) >= self.max_requests:
-                        return JSONResponse(
-                            status_code=429,
-                            content={
-                                "detail": "RATE_LIMIT_EXCEEDED: Too many authentication attempts. Please wait a minute before retrying.",
-                                "code": "RATE_LIMIT_EXCEEDED",
-                            },
-                            headers={"Retry-After": str(self.window_seconds)},
-                        )
-                    self.requests[ip].append(now)
+                        dq = self._get_deque(ip)
+                        cutoff = now - self.window_seconds
+                        while dq and dq[0] <= cutoff:
+                            dq.popleft()
+                        if len(dq) >= self.max_requests:
+                            return JSONResponse(
+                                status_code=429,
+                                content={
+                                    "detail": "RATE_LIMIT_EXCEEDED: Too many authentication attempts. Please wait a minute before retrying.",
+                                    "code": "RATE_LIMIT_EXCEEDED",
+                                },
+                                headers={"Retry-After": str(self.window_seconds)},
+                            )
+                        dq.append(now)
 
         return await call_next(request)
 
@@ -203,6 +236,11 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers["X-XSS-Protection"] = "1; mode=block"
         response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
         response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+        if is_production or not request.url.path.startswith(("/docs", "/redoc")):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+            )
         forwarded_proto = (request.headers.get("x-forwarded-proto") or "").strip().lower()
         if is_production or request.url.scheme == "https" or forwarded_proto == "https":
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"

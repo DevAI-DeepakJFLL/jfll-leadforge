@@ -338,9 +338,11 @@ def list_tracked_leads(
     assigned_to: str | None = Query(default=None, description="Filter by assigned sales coordinator"),
     status: str | None = Query(default=None, description="Filter by pipeline stage"),
     overdue_only: bool = Query(default=False, description="Filter only active leads with overdue next follow-up"),
-    search: str | None = Query(default=None, description="Free-text search across company, contact, notes, action"),
+    search: str | None = Query(default=None, max_length=200, description="Free-text search across company, contact, notes, action"),
     sort_by: str = Query(default="updated_at", description="Field to sort by: updated_at, next_followup_date, company_name"),
     order: str = Query(default="desc", description="Sort order: asc or desc"),
+    limit: int = Query(default=200, ge=1, le=1000, description="Maximum number of leads to return"),
+    offset: int = Query(default=0, ge=0, description="Pagination offset"),
     user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> list[LeadTrackerItem]:
     """Lists tracked leads (team-wide for admins; strictly self-assigned for standard users)."""
@@ -356,6 +358,8 @@ def list_tracked_leads(
         sort_by=sort_by,
         order=order,
         db_path=db_path,
+        limit=limit,
+        offset=offset,
         owner_email=owner_email,
         owner_name=owner_name,
     )

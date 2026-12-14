@@ -325,6 +325,7 @@ def _authorize_approach_access(
 )
 def get_bulk_statuses(
     entity_type: ApproachEntityType = Query(..., description="Target dataset entity type"),
+    entity_ids: list[str] | None = Query(default=None, description="Optional entity IDs to bound status lookup"),
     authorization: str | None = Header(None),
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),
 ) -> BulkStatusesResponse:
@@ -332,7 +333,8 @@ def get_bulk_statuses(
     Returns an O(1) lookup dictionary of entity_id -> status for high-speed table rendering,
     including mapped company-level statuses and notes for seamless cross-dataset visibility.
     """
-    _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    clean_entity_ids = [eid.strip() for eid in (entity_ids or []) if eid and eid.strip()][:200]
 
     statuses: dict[str, SalesStatus] = {}
     notes: dict[str, str] = {}
@@ -343,19 +345,25 @@ def get_bulk_statuses(
 
     if is_dsql_enabled():
         try:
+            dsql_where = "entity_type = ?"
+            dsql_params: list[Any] = [entity_type]
+            if clean_entity_ids:
+                placeholders = ",".join("?" for _ in clean_entity_ids)
+                dsql_where += f" AND entity_id IN ({placeholders})"
+                dsql_params.extend(clean_entity_ids)
             rows = execute_dsql_query(
-                """
+                f"""
                 SELECT entity_id, company_name, status, note, created_at
                 FROM (
                     SELECT entity_id, company_name, status, note, created_at,
                            ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY created_at DESC) AS rn
                     FROM prospect_approach_logs
-                    WHERE entity_type = ?
+                    WHERE {dsql_where}
                 ) ranked
                 WHERE rn = 1
                 ORDER BY created_at DESC
                 """,
-                (entity_type,),
+                tuple(dsql_params),
                 fetch_all=True,
             )
             for row in rows or []:
@@ -418,40 +426,44 @@ def get_bulk_statuses(
                     if latest_note:
                         company_notes[norm_c] = latest_note
 
-    # Augment with any synced leads from lead_tracker_db
+    # Augment with synced leads from lead_tracker_db; share status badge to prevent
+    # duplicate outreach, but redact private notes for leads not assigned to caller.
     try:
         from src.api.lead_tracker_db import _use_dsql_authoritative, get_db_connection
+        from src.api.lead_tracker_routes import _is_lead_owned_by_user
+        from src.api.relational_store import bool_literal
+        from src.api.relational_store import fetch_all as store_fetch_all
 
-        if _use_dsql_authoritative():
-            tracker_rows = execute_dsql_query(
-                """
-                SELECT linked_entity_id, company_name, status, feedback_notes
-                FROM lead_tracker_items
-                WHERE linked_entity_type = ? AND is_archived = FALSE
-                """,
-                (entity_type,),
-                fetch_all=True,
-            )
-        else:
-            conn = get_db_connection()
-            try:
-                cur = conn.execute(
-                    """
-                    SELECT linked_entity_id, company_name, status, feedback_notes
-                    FROM lead_tracker_items
-                    WHERE linked_entity_type = ? AND is_archived = 0
-                    """,
-                    (entity_type,),
-                )
-                tracker_rows = [dict(r) for r in cur.fetchall()]
-            finally:
-                conn.close()
+        use_dsql_tracker = _use_dsql_authoritative()
+        tracker_clauses = [
+            "linked_entity_type = ?",
+            f"is_archived = {bool_literal(False, use_dsql=use_dsql_tracker)}",
+        ]
+        tracker_params: list[Any] = [entity_type]
+        if clean_entity_ids:
+            placeholders = ",".join("?" for _ in clean_entity_ids)
+            tracker_clauses.append(f"linked_entity_id IN ({placeholders})")
+            tracker_params.extend(clean_entity_ids)
 
+        tracker_where = " AND ".join(tracker_clauses)
+        tracker_rows = store_fetch_all(
+            f"""
+            SELECT linked_entity_id, company_name, status, feedback_notes, assigned_to, assigned_to_email
+            FROM lead_tracker_items
+            WHERE {tracker_where}
+            """,
+            tracker_params,
+            use_dsql=use_dsql_tracker,
+            sqlite_connect=get_db_connection,
+        )
+
+        is_authenticated_caller = bool(user and user.get("sub"))
         for row in tracker_rows or []:
             lid = row.get("linked_entity_id")
             cname = (row.get("company_name") or "").strip()
             r_status = row.get("status")
-            f_notes = (row.get("feedback_notes") or "").strip()
+            can_read_notes = not is_authenticated_caller or _is_lead_owned_by_user(row, user)
+            f_notes = (row.get("feedback_notes") or "").strip() if can_read_notes else ""
 
             st = SalesStatus.CONTACTED
             for s in SalesStatus:

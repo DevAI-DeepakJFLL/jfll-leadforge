@@ -37,7 +37,7 @@ def _sanitize_ascii_filename_token(value: str, fallback: str) -> str:
     summary="Search companies in DataMyne for client report autocomplete",
 )
 def get_report_companies(
-    q: str = Query(..., min_length=1, description="Company name or ID prefix"),
+    q: str = Query(..., min_length=1, max_length=200, description="Company name or ID prefix"),
     limit: int = Query(10, ge=1, le=50),
     authorization: str | None = Header(None),
     x_device_fingerprint: str | None = Header(None, alias="X-Device-Fingerprint"),

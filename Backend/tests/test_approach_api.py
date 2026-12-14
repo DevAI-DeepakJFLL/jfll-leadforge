@@ -775,6 +775,67 @@ def test_dsql_authoritative_approach_history_funnel_and_write_failure(tmp_path, 
     conn.close()
 
 
+def test_bulk_statuses_scopes_tracker_leads_to_owner_and_supports_entity_ids(tmp_path, monkeypatch):
+    """Non-admin callers only see their own tracked leads in /bulk-statuses; Admins see all."""
+    db_file = tmp_path / "bulk_scope_tracker.db"
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(db_file))
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import create_lead, init_db
+    from src.api.lead_tracker_routes import reset_tracker_cache
+
+    reset_tracker_cache()
+    init_db(db_file)
+
+    create_lead(
+        {
+            "company_name": "Snehal Bulk Shipper",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm_snehal_only",
+            "feedback_notes": "Snehal private note",
+        },
+        db_path=db_file,
+    )
+    create_lead(
+        {
+            "company_name": "Akash Bulk Shipper",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm_akash_only",
+            "feedback_notes": "Akash secret note",
+        },
+        db_path=db_file,
+    )
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Sales Representative"})
+    tok_admin, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak", "role": "Root Admin"})
+
+    res_snehal = client.get(
+        "/api/v1/approach-logs/bulk-statuses?entity_type=datamyne",
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert res_snehal.status_code == 200
+    body_snehal = res_snehal.json()
+    assert "dm_snehal_only" in body_snehal["statuses"]
+    assert body_snehal["notes"].get("dm_snehal_only") == "Snehal private note"
+    assert "dm_akash_only" in body_snehal["statuses"]
+    assert "dm_akash_only" not in body_snehal["notes"]
+    assert "akash bulk shipper" not in body_snehal["company_notes"]
+
+    res_admin = client.get(
+        "/api/v1/approach-logs/bulk-statuses?entity_type=datamyne&entity_ids=dm_akash_only",
+        headers={"Authorization": f"Bearer {tok_admin}"},
+    )
+    assert res_admin.status_code == 200
+    body_admin = res_admin.json()
+    assert "dm_akash_only" in body_admin["statuses"]
+    assert body_admin["notes"].get("dm_akash_only") == "Akash secret note"
+    assert "dm_snehal_only" not in body_admin["statuses"]
+
+
+
 
 
 

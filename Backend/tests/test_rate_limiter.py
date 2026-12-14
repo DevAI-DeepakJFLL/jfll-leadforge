@@ -37,7 +37,7 @@ def test_rate_limiter_retains_active_timestamps():
     middleware.prune_expired(now=now)
 
     assert "192.168.1.50" in middleware.requests
-    assert middleware.requests["192.168.1.50"] == [fresh]
+    assert list(middleware.requests["192.168.1.50"]) == [fresh]
     assert "192.168.1.51" not in middleware.requests
     assert len(middleware.requests) == 1
 

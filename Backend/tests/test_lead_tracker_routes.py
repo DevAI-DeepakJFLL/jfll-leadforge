@@ -995,5 +995,13 @@ def test_admin_assigns_leads_and_users_see_only_their_assigned_leads():
     assert res_allowlist.status_code == 201
     assert res_allowlist.json()["assigned_to_email"] == "meera.nair@jfll.com"
 
+    # 12. Security CSP header, search max_length=200 bound, and pagination limit
+    assert "default-src 'self'" in res_allowlist.headers.get("Content-Security-Policy", "")
+    res_too_long = client.get(f"/api/v1/lead-tracker?search={'x' * 201}", headers=h_deepak)
+    assert res_too_long.status_code == 422
+    res_limited = client.get("/api/v1/lead-tracker?limit=1&offset=0", headers=h_deepak)
+    assert res_limited.status_code == 200
+    assert len(res_limited.json()) == 1
+
 
 
