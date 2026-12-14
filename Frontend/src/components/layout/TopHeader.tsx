@@ -106,7 +106,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     >
       <div className="h-14 flex items-center justify-between gap-2 sm:gap-4 min-w-0">
         {/* Left: Mobile Brand & Primary Tabs */}
-        <div className="flex items-center space-x-2 sm:space-x-4 min-w-0 flex-1 overflow-hidden">
+        <div className="flex items-center space-x-2 sm:space-x-4 min-w-0 flex-1 overflow-x-auto no-scrollbar">
           {/* Mobile Brand Mark */}
           <div className="md:hidden shrink-0 w-8 h-8 rounded-lg bg-white p-0.5 border border-slate-200 shadow-2xs flex items-center justify-center">
             <img
