@@ -528,36 +528,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                     {activeRegionMeta.shortName}
                   </span>
                 </h1>
-
-                {/* Compact inline summary shown when overview is collapsed */}
-                {isOverviewCollapsed && (
-                  <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 font-normal pl-1">
-                    <span className="text-slate-300">·</span>
-                    <span className="font-semibold text-emerald-700 font-mono">
-                      {formatInrCurrency(metrics.totalTurnover)}
-                    </span>
-                    <span className="text-slate-400">turnover</span>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-emerald-700 font-medium">{metrics.activeCount} Active</span>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-amber-700 font-medium">{metrics.inactiveCount} Inactive</span>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-blue-700 font-medium">{metrics.freshCount} Fresh</span>
-                    <span className="text-slate-300">·</span>
-                    <span className="text-purple-700 font-medium">{metrics.withContactsCount} With Contacts</span>
-                  </div>
-                )}
               </div>
-
-              {!isOverviewCollapsed && (
-                <p className="text-xs text-slate-500 mt-1.5 max-w-3xl leading-relaxed">
-                  {activeRegionMeta.id === 'all'
-                    ? 'Consolidated pan-India enterprise freight accounts with high commercial turnover (₹47.66 Cr billing). Multi-region expansion connects regional operating branches with decision-maker intelligence.'
-                    : activeRegionMeta.id === 'delhi'
-                    ? '60 verified enterprise freight accounts in Delhi NCR with high commercial turnover (₹47.66 Cr billing). Segmented into JFLL Active, JFLL Inactive, and Fresh Data with direct decision-maker contact details.'
-                    : `${activeRegionMeta.description} Target gateways: ${activeRegionMeta.gateways?.join(', ')}.`}
-                </p>
-              )}
             </div>
 
             {/* Maximize Table / Show Overview Toggle Button */}
