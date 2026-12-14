@@ -980,5 +980,20 @@ def test_admin_assigns_leads_and_users_see_only_their_assigned_leads():
     assert res_coord.json()["assigned_to"] == "Snehal Birje"
     assert res_coord.json()["assigned_to_email"] == "snehal.birje@jfll.com"
 
+    # 11. Allowlist dict lookup resolves email for users not in SALES_REP_EMAILS
+    from unittest.mock import patch
+
+    with patch(
+        "src.api.lead_tracker_routes.get_allowlist",
+        return_value=[{"name": "Meera Nair", "email": "meera.nair@jfll.com", "role": "Commercial", "status": "active"}],
+    ):
+        res_allowlist = client.post(
+            "/api/v1/lead-tracker",
+            json={"company_name": "Allowlist Only Logistics", "assigned_to": "Meera Nair"},
+            headers=h_deepak,
+        )
+    assert res_allowlist.status_code == 201
+    assert res_allowlist.json()["assigned_to_email"] == "meera.nair@jfll.com"
+
 
 

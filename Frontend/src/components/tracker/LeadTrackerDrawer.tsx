@@ -38,6 +38,7 @@ import {
   getFollowupStatus,
   getRateValidityInfo,
 } from '@/services/leadTrackerService';
+import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import { formatDateTime } from '@/utils/formatters';
 import { getStatusStyle } from './LeadTrackerTable';
 
@@ -49,7 +50,7 @@ export interface LeadTrackerDrawerProps {
   onLeadUpdated?: (lead: LeadTrackerItem) => void;
   onLeadCreated?: (lead: LeadTrackerItem) => void;
   onLeadDeleted?: (id: string) => void;
-  currentUser?: { name: string; email: string };
+  currentUser?: UserSession | { name: string; email: string; role?: string; permissions?: string[] } | null;
   className?: string;
 }
 
@@ -107,6 +108,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
 }) => {
   // Form state
   const isEdit = mode === 'edit' && !!lead;
+  const canChangeOwner = !currentUser?.email || canAssignTrackerLeadToOthers(currentUser);
   const [companyName, setCompanyName] = useState(isEdit ? lead.company_name || '' : '');
   const [assignedTo, setAssignedTo] = useState(isEdit ? lead.assigned_to || 'Edward' : 'Edward');
   const [branch, setBranch] = useState(isEdit ? lead.branch || 'Mumbai' : 'Mumbai');
@@ -254,15 +256,15 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
           next_followup_date: nextFollowupDate || null,
           next_action: nextAction.trim() || null,
           feedback_notes: feedbackNotes.trim() || null,
-          assigned_by: currentUser.name,
+          assigned_by: currentUser?.name || '',
         };
         const created = await createTrackedLead(payload);
         if (onLeadCreated) onLeadCreated(created);
         onClose();
       } else if (lead) {
+        const ownerChanged = canChangeOwner && assignedTo.trim() !== (lead.assigned_to || '').trim();
         const updates: LeadTrackerUpdatePayload = {
           company_name: companyName.trim(),
-          assigned_to: assignedTo,
           branch,
           status,
           transport_mode: transportMode,
@@ -276,7 +278,12 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
           next_followup_date: nextFollowupDate || null,
           next_action: nextAction.trim() || null,
           feedback_notes: feedbackNotes.trim() || null,
-          assigned_by: currentUser.name,
+          ...(ownerChanged
+            ? {
+                assigned_to: assignedTo,
+                assigned_by: currentUser?.name || lead.assigned_by || '',
+              }
+            : {}),
         };
         const updated = await updateTrackedLead(lead.id, updates);
         if (onLeadUpdated) onLeadUpdated(updated);
@@ -303,8 +310,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       const payload: TrackerActivityCreatePayload = {
         action: touchAction,
         notes: touchNotes.trim(),
-        author_name: currentUser.name,
-        author_email: currentUser.email,
+        author_name: currentUser?.name || '',
+        author_email: currentUser?.email || '',
         status: touchNewStatus ? touchNewStatus : null,
         next_followup_date: touchNextDate ? touchNextDate : undefined,
       };
@@ -487,18 +494,32 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                     <label htmlFor="drawer-assigned-rep" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
                       Assigned Sales Rep
                     </label>
-                    <select
-                      id="drawer-assigned-rep"
-                      value={assignedTo}
-                      onChange={(e) => handleRepChange(e.target.value)}
-                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                    >
-                      {STANDARD_SALES_REPS.map((rep) => (
-                        <option key={rep.name} value={rep.name}>
-                          {`${rep.name} (${rep.branch})`}
-                        </option>
-                      ))}
-                    </select>
+                    {canChangeOwner ? (
+                      <select
+                        id="drawer-assigned-rep"
+                        value={assignedTo}
+                        onChange={(e) => handleRepChange(e.target.value)}
+                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                      >
+                        {assignedTo &&
+                          !STANDARD_SALES_REPS.some((rep) => rep.name.toLowerCase() === assignedTo.toLowerCase()) && (
+                            <option value={assignedTo}>{assignedTo}</option>
+                          )}
+                        {STANDARD_SALES_REPS.map((rep) => (
+                          <option key={rep.name} value={rep.name}>
+                            {`${rep.name} (${rep.branch})`}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        id="drawer-assigned-rep"
+                        type="text"
+                        readOnly
+                        value={assignedTo}
+                        className="w-full text-xs px-3 py-2 border border-slate-200 rounded-md bg-slate-100 text-slate-700"
+                      />
+                    )}
                   </div>
 
                   <div>

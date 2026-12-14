@@ -99,8 +99,10 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
   if (!isOpen || !initialData) return null;
 
   const selectedRepObj = reps.find((r) => r.name.toLowerCase() === assignedTo.trim().toLowerCase());
+  const matchesInitialAssignee =
+    assignedTo.trim().toLowerCase() === (initialData.assigned_to || '').trim().toLowerCase();
   const assignedToEmail = canAssignOthers
-    ? selectedRepObj?.email || initialData.assigned_to_email || null
+    ? selectedRepObj?.email || (matchesInitialAssignee ? initialData.assigned_to_email || null : null)
     : selfEmail || null;
 
   const handleAssigneeChange = (nextName: string) => {

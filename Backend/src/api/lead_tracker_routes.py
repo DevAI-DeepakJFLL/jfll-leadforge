@@ -107,20 +107,17 @@ def is_tracker_admin(user: dict[str, Any]) -> bool:
     )
 
 
-def is_tracker_coordinator_or_admin(user: dict[str, Any]) -> bool:
-    """Checks whether the user is a coordinator, leadership, or admin."""
+def is_tracker_team_member(user: dict[str, Any]) -> bool:
+    """Checks whether user belongs to authorized sales, operations, or admin roles."""
     if is_tracker_admin(user):
         return True
     role = (user.get("role") or "").strip().lower()
-    return role in TRACKER_COORDINATOR_ROLES or "coordinator" in role
-
-
-def is_tracker_team_member(user: dict[str, Any]) -> bool:
-    """Checks whether user belongs to authorized sales, operations, or admin roles."""
-    if is_tracker_admin(user) or is_tracker_coordinator_or_admin(user):
-        return True
-    role = (user.get("role") or "").strip().lower()
-    return role in TRACKER_ALLOWED_ROLES or has_permission(role, Permission.LOG_APPROACH)
+    return (
+        role in TRACKER_COORDINATOR_ROLES
+        or "coordinator" in role
+        or role in TRACKER_ALLOWED_ROLES
+        or has_permission(role, Permission.LOG_APPROACH)
+    )
 
 
 def get_storage_path() -> Path:
@@ -295,8 +292,8 @@ def _resolve_rep_email(assigned_to: str, explicit_email: str | None = None) -> s
             return email.strip().lower()
     try:
         for entry in get_allowlist(status="active"):
-            entry_name = (entry.name or "").strip().lower()
-            entry_email = (entry.email or "").strip().lower()
+            entry_name = str(entry.get("name") or "").strip().lower()
+            entry_email = str(entry.get("email") or "").strip().lower()
             if entry_email and (entry_name == target or entry_email == target):
                 return entry_email
     except Exception as err:
@@ -653,9 +650,7 @@ def delete_tracked_lead(
 
 
 def _require_tracker_admin(user: dict[str, Any]) -> None:
-    email = (user.get("sub") or "").strip().lower()
-    role = (user.get("role") or "").strip().lower()
-    if email not in TRACKER_ADMIN_EMAILS and role not in TRACKER_ADMIN_ROLES:
+    if not is_tracker_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="PERMISSION_DENIED: Only administrators may run S3 database sync or restore.",

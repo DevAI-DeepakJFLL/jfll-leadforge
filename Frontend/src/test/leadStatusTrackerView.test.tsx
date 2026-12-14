@@ -922,5 +922,67 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(adminHtml).toContain('Executive Sales Command');
       expect(adminHtml).toContain('Find coordinator...');
     });
+
+    it('renders read-only owner in LeadTrackerDrawer for standard users and preserves assigned_by on save', async () => {
+      const lead = {
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        id: 'trk_owner_preserve_1',
+        assigned_to: 'Snehal Birje',
+        assigned_to_email: 'snehal.birje@jfll.com',
+        assigned_by: 'Tyra Theknath',
+      };
+      const repHtml = renderToString(
+        <LeadTrackerDrawer
+          isOpen={true}
+          lead={lead}
+          mode="edit"
+          onClose={() => {}}
+          currentUser={{
+            email: 'snehal.birje@jfll.com',
+            name: 'Snehal Birje',
+            role: 'Sales Representative',
+            token: 'rep-token',
+          }}
+        />
+      );
+      expect(repHtml).toContain('id="drawer-assigned-rep"');
+      expect(repHtml).toContain('readonly=""');
+
+      let capturedUpdates: any = null;
+      globalThis.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          capturedUpdates = JSON.parse(String(init.body || '{}'));
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ ...lead, ...capturedUpdates }),
+          } as Response);
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] } as Response);
+      });
+
+      const drawer = renderInteractive(LeadTrackerDrawer, {
+        isOpen: true,
+        lead,
+        mode: 'edit',
+        onClose: () => {},
+        currentUser: {
+          email: 'snehal.birje@jfll.com',
+          name: 'Snehal Birje',
+          role: 'Sales Representative',
+          token: 'rep-token',
+        },
+      });
+
+      const formEl = findElements(drawer.getTree(), (el) => el.type === 'form')[0];
+      expect(formEl).toBeDefined();
+      await formEl.props.onSubmit({ preventDefault: () => {} });
+      await flush();
+
+      expect(capturedUpdates).toBeTruthy();
+      expect(capturedUpdates.assigned_by).toBeUndefined();
+      expect(capturedUpdates.assigned_to).toBeUndefined();
+      drawer.unmount();
+    });
   });
 });

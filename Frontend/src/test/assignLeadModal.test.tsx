@@ -244,4 +244,58 @@ describe('AssignLeadModal', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     harness.unmount();
   });
+
+  it('does not leak admin initialData.assigned_to_email when fetchAssignableReps fails and assignee differs', async () => {
+    vi.spyOn(leadTrackerService, 'fetchAssignableReps').mockRejectedValue(new Error('Network error'));
+    const createSpy = vi.spyOn(leadTrackerService, 'createTrackedLead').mockResolvedValue({
+      id: 'trk_new_2',
+      company_name: 'Fallback Freight Co',
+      assigned_to: 'Unlisted Rep',
+      assigned_to_email: null,
+      assigned_by: 'Deepak',
+      branch: 'Mumbai',
+      status: 'Assigned',
+      transport_mode: 'Air Freight',
+      routing_type: 'Freehand',
+      history: [],
+      created_at: '2026-12-14T10:00:00Z',
+      updated_at: '2026-12-14T10:00:00Z',
+    } as any);
+
+    const harness = renderWithHooks(AssignLeadModal, {
+      isOpen: true,
+      onClose: () => {},
+      currentUser: ADMIN_SESSION,
+      initialData: {
+        company_name: 'Fallback Freight Co',
+        assigned_to: 'Deepak',
+        assigned_to_email: 'deepak@jfll.com',
+      },
+    });
+    harness.render({
+      isOpen: true,
+      onClose: () => {},
+      currentUser: ADMIN_SESSION,
+      initialData: {
+        company_name: 'Fallback Freight Co',
+        assigned_to: 'Deepak',
+        assigned_to_email: 'deepak@jfll.com',
+      },
+    });
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const selectEl = findElements(harness.getTree(), (el) => el.type === 'select' && el.props.id === 'assign-user-select')[0];
+    selectEl.props.onChange({ target: { value: 'Unlisted Rep' } });
+
+    const formEl = findElements(harness.getTree(), (el) => el.type === 'form')[0];
+    await formEl.props.onSubmit({ preventDefault: () => {} });
+
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    const payload = createSpy.mock.calls[0][0];
+    expect(payload.assigned_to).toBe('Unlisted Rep');
+    expect(payload.assigned_to_email).toBeNull();
+    harness.unmount();
+  });
 });
