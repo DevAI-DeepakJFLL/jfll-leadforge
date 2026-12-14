@@ -148,22 +148,28 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
   });
 
   describe('TopHeader Lead Tracker Navigation Tab', () => {
-    it('renders Lead Tracker in AppDock for Deepak and Tyra', () => {
+    it('renders Lead Tracker tab with "Active" badge for Deepak', () => {
       const html = renderToString(
         <TopHeader
-          activeTab="tracker"
+          activeTab="jfll-customers"
           currentUser={deepakSession}
           onTabChange={() => {}}
         />
       );
+
       expect(html).toContain('Lead Tracker');
       expect(html).toContain('Active');
+      // Positioned after DataMyne
+      const datamyneIdx = html.indexOf('DataMyne');
+      const trackerIdx = html.indexOf('Lead Tracker');
+      expect(datamyneIdx).toBeGreaterThan(-1);
+      expect(trackerIdx).toBeGreaterThan(datamyneIdx);
     });
 
-    it('renders active section title for Tyra when activeTab is tracker', () => {
+    it('renders Lead Tracker tab with "Active" badge for Tyra', () => {
       const html = renderToString(
         <TopHeader
-          activeTab="tracker"
+          activeTab="jfll-customers"
           currentUser={tyraSession}
           onTabChange={() => {}}
         />
@@ -186,10 +192,10 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
       expect(html).toContain('aria-current="page"');
     });
 
-    it('renders global Add Lead CTA for salespeople while strictly hiding from Viewer and anonymous users', () => {
+    it('renders Lead Tracker tab and global Add Lead CTA for salespeople while strictly hiding from Viewer and anonymous users', () => {
       const htmlAkash = renderToString(
         <TopHeader
-          activeTab="tracker"
+          activeTab="jfll-customers"
           currentUser={akashSession}
           onTabChange={() => {}}
           onQuickAddLead={() => {}}
@@ -200,7 +206,7 @@ describe('Lead Tracker Navigation & Cross-Drawer Integration Suite (Task 5)', ()
 
       const htmlSnehal = renderToString(
         <TopHeader
-          activeTab="tracker"
+          activeTab="jfll-customers"
           currentUser={snehalSession}
           onTabChange={() => {}}
           onQuickAddLead={() => {}}

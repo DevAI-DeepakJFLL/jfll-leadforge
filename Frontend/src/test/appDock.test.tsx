@@ -49,17 +49,14 @@ describe('AppDock Navigation & User Logout Details Suite', () => {
     expect(html).toContain('AP');
   });
 
-  it('renders primary CRM sidebar navigation items with correct active status', () => {
-    const html = renderToString(<AppDock activeNav="apollo" currentUser={mockUser} />);
+  it('renders primary navigation items with correct active status', () => {
+    const html = renderToString(<AppDock activeNav="search" currentUser={mockUser} />);
 
+    expect(html).toContain('Leads Explorer (Apollo)');
     expect(html).toContain('JFLL Customers');
-    expect(html).toContain('Apollo');
-    expect(html).toContain('DataMyne');
-    expect(html).toContain('Lead Tracker');
-    expect(html).toContain('Commodity Radar');
-    expect(html).toContain('Hot Leads');
+    expect(html).toContain('DataMyne Leads');
     expect(html).toContain('Client Reports');
-    expect(html).toContain('Expand CRM sidebar');
+    expect(html).not.toContain('Saved Searches');
   });
 
   it('renders distinct mobile navigation labels including Reports without duplicate Home', () => {
@@ -86,7 +83,7 @@ describe('AppDock Navigation & User Logout Details Suite', () => {
       />
     );
     expect(commercialHtml).not.toContain('JFLL Customers');
-    expect(commercialHtml).toContain('Apollo');
+    expect(commercialHtml).toContain('Leads Explorer (Apollo)');
 
     const anonHtml = renderToString(<AppDock activeNav="search" currentUser={null} />);
     expect(anonHtml).not.toContain('JFLL Customers');
