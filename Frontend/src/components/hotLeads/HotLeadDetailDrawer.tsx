@@ -21,6 +21,7 @@ import {
   Loader2,
   Database,
   AlertCircle,
+  ClipboardList,
 } from 'lucide-react';
 import { HotLead, HotLeadContactUpdatePayload } from '@/types/hotLeads';
 import { formatInrCurrency, hasHotLeadContact, updateHotLeadContact } from '@/services/hotLeadsService';
@@ -44,6 +45,7 @@ interface HotLeadDetailDrawerProps {
   onFindInDatamyne?: (query: string) => void;
   onLeadUpdated?: (lead: HotLead) => void;
   onLogApproach?: (lead: HotLead) => void;
+  onAssignToTracker?: (lead: HotLead) => void;
   currentUser?: UserSession | null;
 }
 
@@ -56,11 +58,13 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
   onFindInDatamyne,
   onLeadUpdated,
   onLogApproach,
+  onAssignToTracker,
   currentUser,
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [, setApproachVersion] = useState<number>(0);
   const isViewer = isViewerUser(currentUser);
+  const trackedLead = lead ? getTrackedLeadByCompanyOrId(lead.customerName, String(lead.srNo)) : undefined;
 
   useEffect(() => {
     const handleApproachUpdate = () => setApproachVersion((v) => v + 1);
@@ -654,6 +658,25 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
               <PhoneCall className="w-3.5 h-3.5" />
               <span>Log Sales Activity</span>
             </button>
+          )}
+
+          {trackedLead ? (
+            <div className="inline-flex items-center gap-1.5 px-3 py-2.5 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg text-xs font-semibold shadow-2xs">
+              <UserCheck className="w-3.5 h-3.5 text-blue-600" />
+              <span>Assigned to {trackedLead.assigned_to}</span>
+            </div>
+          ) : (
+            !isViewer &&
+            onAssignToTracker && (
+              <button
+                type="button"
+                onClick={() => onAssignToTracker(lead)}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-600 text-white transition-colors shadow-2xs cursor-pointer"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                <span>Assign &amp; Track</span>
+              </button>
+            )
           )}
           <button
             type="button"

@@ -75,8 +75,8 @@ import {
   clearApproachLogCaches,
   APPROACH_STATUS_CHANGED_EVENT,
 } from '@/services/approachLogService';
-import { LeadStatusTrackerView, QuickAddLeadModal } from '@/components/tracker';
-import { createTrackedLead, clearLeadTrackerCache } from '@/services/leadTrackerService';
+import { AssignLeadModal, LeadStatusTrackerView, QuickAddLeadModal } from '@/components/tracker';
+import { clearLeadTrackerCache } from '@/services/leadTrackerService';
 import { LeadTrackerCreatePayload, STANDARD_SALES_REPS } from '@/types/leadTracker';
 import { GatewayHubId } from '@/types/freightCommodities';
 import { HotLead, HotLeadSegment, HotLeadRegionId } from '@/types/hotLeads';
@@ -339,6 +339,9 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   };
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isAdminPortalOpen, setIsAdminPortalOpen] = useState(false);
+  const [assignTargetPayload, setAssignTargetPayload] = useState<
+    (Partial<LeadTrackerCreatePayload> & { company_name: string }) | null
+  >(null);
   const [isMobileFilterOpen, setIsMobileFilterOpen] = useState(false);
   const { isCollapsed: isSidebarCollapsed, toggleCollapse: toggleSidebarCollapse } = useSidebarCollapse();
   const { showToast } = useToast();
@@ -1248,19 +1251,32 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
   handleAudienceTabChangeRef.current = handleAudienceTabChange;
 
   const handleAssignToTracker = useCallback(
-    async (lead: DatamyneLead | ApolloLead) => {
-      try {
-        const payload = buildTrackerAssignPayload(lead, currentUser);
-        await createTrackedLead(payload);
-        showToast(`Assigned "${payload.company_name}" to Lead Tracker`);
-        setSelectedDatamyneLead(null);
-        setSelectedApolloDbLead(null);
-        handleAudienceTabChangeRef.current('tracker');
-      } catch {
-        showToast('Failed to assign lead to tracker', 'error');
-      }
+    (lead: DatamyneLead | ApolloLead) => {
+      const payload = buildTrackerAssignPayload(lead, currentUser);
+      setAssignTargetPayload(payload);
     },
-    [currentUser, showToast]
+    [currentUser]
+  );
+
+  const handleAssignHotLeadToTracker = useCallback(
+    (lead: HotLead) => {
+      setAssignTargetPayload({
+        company_name: lead.customerName,
+        assigned_to: currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje',
+        assigned_by: currentUser?.name || 'Admin',
+        branch: lead.region === 'Mumbai' ? 'Mumbai' : lead.region || 'Mumbai',
+        status: 'Assigned',
+        transport_mode: 'Air Freight',
+        routing_type: 'Freehand',
+        contact_person: lead.apolloDecisionMaker !== '-' ? lead.apolloDecisionMaker : undefined,
+        contact_phone: lead.phone !== '-' ? lead.phone : undefined,
+        contact_email: lead.email !== '-' ? lead.email : undefined,
+        linked_entity_type: 'hot_leads',
+        linked_entity_id: String(lead.srNo),
+        lead_source: 'Hot Leads',
+      });
+    },
+    [currentUser]
   );
 
   return (
@@ -1483,6 +1499,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       ) : isHotLeadsCategory ? (
         <HotLeadsView
           initialSegment={hotLeadsSegment}
+          onAssignToTracker={handleAssignHotLeadToTracker}
           initialSearchQuery={hotLeadsSearch}
           initialRegion={hotLeadsRegion}
           onFilterChange={(seg, q, reg) => {
@@ -1682,6 +1699,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
             handleFindDecisionMakersInPeople(companyName, undefined, domain, director)
           }
           onLogApproach={handleOpenDatamyneApproach}
+          onAssignToTracker={handleAssignToTracker}
           onConvertToActive={handleOpenDatamyneConvert}
           onGenerateReport={(name, id, source) => {
             setSelectedDatamyneLead(null);
@@ -1755,6 +1773,20 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
         currentUser={currentUser}
         onCreated={(lead) => {
           showToast(`Saved "${lead.company_name}" to AWS Lead Database`);
+        }}
+      />
+
+      {/* Shared Admin/User Lead Assignment Modal */}
+      <AssignLeadModal
+        isOpen={!!assignTargetPayload}
+        onClose={() => setAssignTargetPayload(null)}
+        currentUser={currentUser}
+        initialData={assignTargetPayload}
+        onAssigned={(lead) => {
+          showToast(`Assigned "${lead.company_name}" to ${lead.assigned_to}`);
+          setSelectedDatamyneLead(null);
+          setSelectedApolloDbLead(null);
+          handleAudienceTabChangeRef.current('tracker');
         }}
       />
 

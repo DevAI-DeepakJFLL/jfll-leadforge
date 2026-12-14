@@ -101,8 +101,6 @@ export const LEAD_TRACKER_COORDINATOR_ROLES = [
 const ALLOWED_EMAILS_SET = new Set(
   import.meta.env.PROD ? [] : LEAD_TRACKER_ALLOWED_EMAILS.map((e) => e.toLowerCase())
 );
-const COORDINATOR_ROLES_SET = new Set(LEAD_TRACKER_COORDINATOR_ROLES.map((r) => r.toLowerCase()));
-const COORDINATOR_ONLY_ROLES_SET = new Set(['sales coordinator', 'coordinator']);
 
 const ALL_PERMISSIONS = [
   'view_leads',
@@ -222,21 +220,7 @@ export function canAccessLeadTracker(user?: RbacUserLike): boolean {
 export function canAssignTrackerLeadToOthers(user?: RbacUserLike): boolean {
   if (!user || !user.email) return false;
   if (isViewerUser(user)) return false;
-
-  const role = (user.role || '').trim().toLowerCase();
-  if (Array.isArray(user.permissions)) {
-    return (
-      hasUserPermission(user, 'admin_portal') ||
-      (COORDINATOR_ONLY_ROLES_SET.has(role) && hasUserPermission(user, 'log_approach'))
-    );
-  }
-
-  const email = user.email.trim().toLowerCase();
-  return (
-    hasUserPermission(user, 'admin_portal') ||
-    COORDINATOR_ROLES_SET.has(role) ||
-    (!import.meta.env.PROD && ALLOWED_EMAILS_SET.has(email))
-  );
+  return hasUserPermission(user, 'admin_portal');
 }
 
 export const ADMIN_PORTAL_ROLES = new Set(['root admin', 'admin', 'leadership', 'tech lead']);

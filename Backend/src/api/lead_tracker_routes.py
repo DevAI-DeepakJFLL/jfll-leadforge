@@ -9,6 +9,7 @@ Sales Feedback, Follow-up Cadence, Rate Validity Horizon) and DSA-conscious desi
 - S3 backup & restore integration for serverless cloud durability.
 """
 
+import logging
 import os
 import threading
 from pathlib import Path
@@ -251,17 +252,70 @@ def require_lead_tracker_auth(
     return user
 
 
+def _caller_identity(user: dict[str, Any]) -> tuple[str, str]:
+    caller_email = str(user.get("sub") or "").strip().lower()
+    caller_name = str(user.get("name") or caller_email.split("@")[0].replace(".", " ").title()).strip()
+    return caller_email, caller_name
+
+
+def _resolve_owner_scope(user: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Returns (owner_email, owner_name) for non-admin users, or (None, None) for admins."""
+    if is_tracker_admin(user):
+        return None, None
+    return _caller_identity(user)
+
+
+def _is_lead_owned_by_user(lead: dict[str, Any], user: dict[str, Any]) -> bool:
+    if is_tracker_admin(user):
+        return True
+    caller_email, caller_name = _caller_identity(user)
+    lead_email = str(lead.get("assigned_to_email") or "").strip().lower()
+    if lead_email:
+        return bool(caller_email and lead_email == caller_email)
+    lead_name = str(lead.get("assigned_to") or "").strip().lower()
+    return bool(caller_name and lead_name == caller_name.lower())
+
+
+def _require_lead_access(lead: dict[str, Any], user: dict[str, Any]) -> None:
+    if not _is_lead_owned_by_user(lead, user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only leads assigned to you can be accessed or updated.",
+        )
+
+
+def _resolve_rep_email(assigned_to: str, explicit_email: str | None = None) -> str | None:
+    if explicit_email and explicit_email.strip():
+        return explicit_email.strip().lower()
+    target = assigned_to.strip().lower()
+    if not target:
+        return None
+    for name, email in SALES_REP_EMAILS.items():
+        if name.strip().lower() == target:
+            return email.strip().lower()
+    try:
+        for entry in get_allowlist(status="active"):
+            entry_name = (entry.name or "").strip().lower()
+            entry_email = (entry.email or "").strip().lower()
+            if entry_email and (entry_name == target or entry_email == target):
+                return entry_email
+    except Exception as err:
+        logging.getLogger(__name__).warning("Unable to resolve assignee email from allowlist: %s", err)
+    return None
+
+
 @lead_tracker_router.get(
     "/kpis",
     response_model=TrackerKPIs,
     summary="Get Lead Status Tracker high-level executive KPIs",
 )
 def get_tracker_kpis(
-    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> TrackerKPIs:
-    """Returns aggregated executive metrics across all tracked leads."""
+    """Returns aggregated executive metrics (team-wide for admins, self-scoped for standard users)."""
     db_path = _ensure_db_initialized()
-    kpi_dict = get_kpis(db_path=db_path)
+    owner_email, owner_name = _resolve_owner_scope(user)
+    kpi_dict = get_kpis(db_path=db_path, owner_email=owner_email, owner_name=owner_name)
     return TrackerKPIs(**kpi_dict)
 
 
@@ -329,10 +383,11 @@ def list_tracked_leads(
     search: str | None = Query(default=None, description="Free-text search across company, contact, notes, action"),
     sort_by: str = Query(default="updated_at", description="Field to sort by: updated_at, next_followup_date, company_name"),
     order: str = Query(default="desc", description="Sort order: asc or desc"),
-    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> list[LeadTrackerItem]:
-    """Lists tracked leads with indexed SQLite queries and O(N log N) ordering."""
+    """Lists tracked leads (team-wide for admins; strictly self-assigned for standard users)."""
     db_path = _ensure_db_initialized()
+    owner_email, owner_name = _resolve_owner_scope(user)
 
     leads = get_all_leads(
         branch=branch,
@@ -343,6 +398,8 @@ def list_tracked_leads(
         sort_by=sort_by,
         order=order,
         db_path=db_path,
+        owner_email=owner_email,
+        owner_name=owner_name,
     )
 
     return [LeadTrackerItem(**item) for item in leads]
@@ -355,7 +412,7 @@ def list_tracked_leads(
 )
 def get_tracked_lead(
     id: str,
-    _user: dict[str, Any] = Depends(require_lead_tracker_auth),
+    user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> LeadTrackerItem:
     """Returns single LeadTrackerItem with full chronological history."""
     db_path = _ensure_db_initialized()
@@ -366,6 +423,7 @@ def get_tracked_lead(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tracked lead with ID '{id}' not found",
         )
+    _require_lead_access(lead, user)
 
     return LeadTrackerItem(**lead)
 
@@ -390,11 +448,14 @@ def create_tracked_lead(
     lead_dict["created_by"] = caller_name
     lead_dict["created_by_email"] = caller_email
 
-    if is_tracker_coordinator_or_admin(user):
+    if is_tracker_admin(user):
         assigned_by = (payload.assigned_by or caller_name).strip()
         lead_dict["assigned_by"] = assigned_by
         lead_dict["assigned_to"] = (payload.assigned_to or caller_name).strip()
-        if not lead_dict.get("assigned_to_email") and lead_dict["assigned_to"].lower() == caller_name.lower():
+        resolved_email = _resolve_rep_email(lead_dict["assigned_to"], lead_dict.get("assigned_to_email"))
+        if resolved_email:
+            lead_dict["assigned_to_email"] = resolved_email
+        elif lead_dict["assigned_to"].lower() == caller_name.lower():
             lead_dict["assigned_to_email"] = caller_email
     else:
         # Standard salespeople self-assign new leads rather than assigning onto peers
@@ -433,6 +494,7 @@ def update_tracked_lead(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tracked lead with ID '{id}' not found",
         )
+    _require_lead_access(existing, user)
 
     update_data = payload.model_dump(exclude_unset=True) if hasattr(payload, "model_dump") else payload.dict(exclude_unset=True)
     if not update_data:
@@ -441,7 +503,7 @@ def update_tracked_lead(
     author_name = user.get("name") or "Sales Team"
     author_email = user.get("sub") or "sales@jfll.com"
 
-    # Detect reassignment and enforce RBAC: standard reps cannot reassign
+    # Detect reassignment and enforce RBAC: only admins can reassign
     new_rep = update_data.get("assigned_to")
     old_rep = existing.get("assigned_to")
     new_rep_email = update_data.get("assigned_to_email")
@@ -453,11 +515,18 @@ def update_tracked_lead(
         or (new_rep_email is not None and new_rep_email.strip().lower() != (old_rep_email or "").strip().lower())
     )
     if is_reassignment:
-        if not is_tracker_coordinator_or_admin(user):
+        if not is_tracker_admin(user):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only coordinators and administrators can reassign leads",
+                detail="Only administrators can reassign leads",
             )
+        if not new_rep_email:
+            resolved_email = _resolve_rep_email(new_rep or "")
+            if resolved_email:
+                update_data["assigned_to_email"] = resolved_email
+                new_rep_email = resolved_email
+        else:
+            update_data["assigned_to_email"] = new_rep_email.strip().lower()
         rep_label = new_rep or new_rep_email or old_rep_email or "unassigned"
         audit_activities.append(
             {
@@ -516,6 +585,7 @@ def append_tracker_activity(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Tracked lead with ID '{id}' not found",
         )
+    _require_lead_access(existing, user)
 
     user_email = (user.get("sub") or "").strip().lower()
     is_privileged = is_tracker_admin(user)
@@ -555,10 +625,10 @@ def delete_tracked_lead(
     user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> dict[str, Any]:
     """Deletes or archives a tracked lead record by ID."""
-    if not is_tracker_coordinator_or_admin(user):
+    if not is_tracker_admin(user):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only coordinators and administrators can delete or archive leads",
+            detail="Only administrators can delete or archive leads",
         )
     db_path = _ensure_db_initialized()
 

@@ -154,6 +154,13 @@ describe('Task 8 RBAC Parity & PeopleView Viewer Export Shielding', () => {
         role: 'Sales Coordinator',
         permissions: ['view_leads', 'log_approach'],
       })
+    ).toBe(false);
+
+    expect(
+      canAssignTrackerLeadToOthers({
+        email: 'tyra.theknath@jfll.com',
+        role: 'Leadership',
+      })
     ).toBe(true);
 
     expect(

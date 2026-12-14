@@ -17,7 +17,7 @@ import {
   TrackerKPIs,
   TrackerStatus,
 } from '@/types/leadTracker';
-import { UserSession } from '@/types/auth';
+import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import {
   fetchTrackedLeads,
   fetchTrackerKPIs,
@@ -391,6 +391,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         onToggleCollapse={onToggleSidebarCollapse}
         isMobileOpen={isMobileOpen}
         onCloseMobile={onCloseMobile}
+        canFilterByRep={!currentUser || canAssignTrackerLeadToOthers(currentUser)}
       />
 
       {/* 2. Main Workspace Frame */}
@@ -406,7 +407,11 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               </h1>
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 uppercase tracking-wider">
                 <TrendingUp className="w-3 h-3 text-blue-600" />
-                <span>Executive Sales Command</span>
+                <span>
+                  {!currentUser || canAssignTrackerLeadToOthers(currentUser)
+                    ? 'Executive Sales Command'
+                    : 'My Assigned Leads'}
+                </span>
               </span>
             </div>
 

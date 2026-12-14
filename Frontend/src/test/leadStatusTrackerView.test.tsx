@@ -894,5 +894,33 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(toastSpy).toHaveBeenCalledWith(expect.stringContaining('Status update failed on server'), 'error');
       view.unmount();
     });
+
+    it('renders "My Assigned Leads" and hides Sales Coordinator filter for standard users while Admins see team filter', () => {
+      const repHtml = renderToString(
+        <LeadStatusTrackerView
+          currentUser={{
+            email: 'snehal.birje@jfll.com',
+            name: 'Snehal Birje',
+            role: 'Sales Representative',
+            token: 'rep-token',
+          }}
+        />
+      );
+      expect(repHtml).toContain('My Assigned Leads');
+      expect(repHtml).not.toContain('Find coordinator...');
+
+      const adminHtml = renderToString(
+        <LeadStatusTrackerView
+          currentUser={{
+            email: 'deepak@jfll.com',
+            name: 'Deepak',
+            role: 'Root Admin',
+            token: 'admin-token',
+          }}
+        />
+      );
+      expect(adminHtml).toContain('Executive Sales Command');
+      expect(adminHtml).toContain('Find coordinator...');
+    });
   });
 });

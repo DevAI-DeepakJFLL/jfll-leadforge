@@ -539,6 +539,41 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(unsafeViewerDrawerHtml).not.toContain('javascript:alert(1)');
     expect(unsafeViewerDrawerHtml).not.toContain('Log Sales Activity');
   });
+
+  it('renders Assign & Track button in HotLeadDetailDrawer for non-viewer when onAssignToTracker is provided', () => {
+    const testLead = HOT_LEADS_DATA[0];
+    const assignHtml = renderToString(
+      <HotLeadDetailDrawer
+        isOpen={true}
+        lead={testLead}
+        onClose={() => {}}
+        onAssignToTracker={() => {}}
+        currentUser={{
+          email: 'deepak@jfll.com',
+          name: 'Deepak',
+          role: 'Root Admin',
+          token: 'admin-token',
+        }}
+      />
+    );
+    expect(assignHtml).toContain('Assign &amp; Track');
+
+    const viewerAssignHtml = renderToString(
+      <HotLeadDetailDrawer
+        isOpen={true}
+        lead={testLead}
+        onClose={() => {}}
+        onAssignToTracker={() => {}}
+        currentUser={{
+          email: 'viewer@jfll.com',
+          name: 'Viewer User',
+          role: 'viewer',
+          token: 'viewer-token',
+        }}
+      />
+    );
+    expect(viewerAssignHtml).not.toContain('Assign &amp; Track');
+  });
 });
 
 describe('Task 9: HotLeadsView Debounce, AbortController & Pagination Suite', () => {

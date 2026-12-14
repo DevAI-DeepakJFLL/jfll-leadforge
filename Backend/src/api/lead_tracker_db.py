@@ -77,6 +77,29 @@ def _normalize_lead_dict(row: Any, activities: list[dict[str, Any]] | None = Non
     return d
 
 
+def _append_owner_scope_clauses(
+    clauses: list[str],
+    params: list[Any],
+    *,
+    owner_email: str | None = None,
+    owner_name: str | None = None,
+) -> None:
+    """Restricts query results to leads owned by owner_email (or legacy name match when email is blank)."""
+    clean_email = (owner_email or "").strip().lower()
+    clean_name = (owner_name or "").strip().lower()
+    if clean_email and clean_name:
+        clauses.append(
+            "(LOWER(COALESCE(assigned_to_email, '')) = ? OR (COALESCE(assigned_to_email, '') = '' AND LOWER(assigned_to) = ?))"
+        )
+        params.extend([clean_email, clean_name])
+    elif clean_email:
+        clauses.append("LOWER(COALESCE(assigned_to_email, '')) = ?")
+        params.append(clean_email)
+    elif clean_name:
+        clauses.append("LOWER(assigned_to) = ?")
+        params.append(clean_name)
+
+
 def _build_lead_filter_query(
     *,
     branch: str | None = None,
@@ -88,9 +111,12 @@ def _build_lead_filter_query(
     sort_by: str = "next_followup_date",
     order: str = "asc",
     use_postgres: bool = False,
+    owner_email: str | None = None,
+    owner_name: str | None = None,
 ) -> tuple[str, list[Any]]:
     clauses: list[str] = ["is_archived = ?"]
     params: list[Any] = [bool(is_archived) if use_postgres else (1 if is_archived else 0)]
+    _append_owner_scope_clauses(clauses, params, owner_email=owner_email, owner_name=owner_name)
 
     if branch and branch != "All":
         clauses.append("LOWER(branch) = LOWER(?)")
@@ -336,6 +362,8 @@ def get_all_leads(
     db_path: Path | str | None = None,
     limit: int | None = None,
     offset: int = 0,
+    owner_email: str | None = None,
+    owner_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieves all tracked leads with optional filters, querying Aurora DSQL first in runtime."""
     use_dsql = _use_dsql_authoritative(db_path)
@@ -349,6 +377,8 @@ def get_all_leads(
         sort_by=sort_by,
         order=order,
         use_postgres=use_dsql,
+        owner_email=owner_email,
+        owner_name=owner_name,
     )
     if limit is not None:
         sql = f"{sql} LIMIT ? OFFSET ?"
@@ -1193,14 +1223,24 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
     return act_dict
 
 
-def get_kpis(db_path: Path | str | None = None) -> dict[str, Any]:
+def get_kpis(
+    db_path: Path | str | None = None,
+    owner_email: str | None = None,
+    owner_name: str | None = None,
+) -> dict[str, Any]:
     """Calculates executive KPI metrics in a single O(N) SQL aggregation pass."""
     today_str = date.today().isoformat()
-    if _use_dsql_authoritative(db_path):
+    use_dsql = _use_dsql_authoritative(db_path)
+    clauses: list[str] = ["is_archived = FALSE" if use_dsql else "is_archived = 0"]
+    params: list[Any] = [today_str]
+    _append_owner_scope_clauses(clauses, params, owner_email=owner_email, owner_name=owner_name)
+    where_sql = " AND ".join(clauses)
+
+    if use_dsql:
         from src.api.dsql_client import execute_dsql_query
 
         rows = execute_dsql_query(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_leads,
                 SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') THEN 1 ELSE 0 END) AS active_leads,
@@ -1208,9 +1248,9 @@ def get_kpis(db_path: Path | str | None = None) -> dict[str, Any]:
                 SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) AS won_leads,
                 SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') AND next_followup_date IS NOT NULL AND next_followup_date < ? THEN 1 ELSE 0 END) AS overdue_leads
             FROM lead_tracker_items
-            WHERE is_archived = FALSE
+            WHERE {where_sql}
             """,
-            (today_str,),
+            tuple(params),
             fetch_all=False,
         )
         row = rows[0] if rows else {}
@@ -1225,7 +1265,7 @@ def get_kpis(db_path: Path | str | None = None) -> dict[str, Any]:
     conn = get_db_connection(db_path)
     try:
         cur = conn.execute(
-            """
+            f"""
             SELECT
                 COUNT(*) AS total_leads,
                 SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') THEN 1 ELSE 0 END) AS active_leads,
@@ -1233,9 +1273,9 @@ def get_kpis(db_path: Path | str | None = None) -> dict[str, Any]:
                 SUM(CASE WHEN status = 'Won' THEN 1 ELSE 0 END) AS won_leads,
                 SUM(CASE WHEN status NOT IN ('Won', 'Closed / Lost') AND next_followup_date IS NOT NULL AND next_followup_date < ? THEN 1 ELSE 0 END) AS overdue_leads
             FROM lead_tracker_items
-            WHERE is_archived = 0
+            WHERE {where_sql}
             """,
-            (today_str,),
+            params,
         )
         row = cur.fetchone()
         return {

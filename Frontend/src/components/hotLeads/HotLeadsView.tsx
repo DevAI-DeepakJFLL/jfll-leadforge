@@ -78,6 +78,7 @@ export interface HotLeadsViewProps {
   onFindInApollo?: (query: string) => void;
   onNavigateToReport?: (companyName: string, id?: string, source?: string) => void;
   onLogApproach?: (lead: HotLead) => void;
+  onAssignToTracker?: (lead: HotLead) => void;
   currentUser?: UserSession | null;
 }
 
@@ -90,6 +91,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   onFindInApollo,
   onNavigateToReport,
   onLogApproach,
+  onAssignToTracker,
   currentUser,
 }) => {
   // Parse initial segment into category and contact filter
@@ -1688,6 +1690,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
         onFindInApollo={onFindInApollo}
         onFindInDatamyne={onFindInDatamyne}
         onLogApproach={onLogApproach}
+        onAssignToTracker={onAssignToTracker}
         currentUser={currentUser}
         onLeadUpdated={(updatedLead) => {
           setSelectedLead(updatedLead);

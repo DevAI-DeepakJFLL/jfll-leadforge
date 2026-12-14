@@ -53,6 +53,7 @@ export interface LeadTrackerFilterSidebarProps {
   onToggleCollapse?: () => void;
   isMobileOpen?: boolean;
   onCloseMobile?: () => void;
+  canFilterByRep?: boolean;
   className?: string;
 }
 
@@ -81,6 +82,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   onToggleCollapse,
   isMobileOpen = false,
   onCloseMobile,
+  canFilterByRep = true,
   className = '',
 }) => {
   useEffect(() => {
@@ -298,13 +300,14 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
           </div>
         </FilterAccordion>
 
-        {/* Section 3: Sales Coordinator */}
-        <FilterAccordion
-          icon={<Users className="w-4 h-4 text-purple-600" />}
-          label="Sales Coordinator"
-          defaultOpen={true}
-          activeCount={selectedRep !== 'All' ? 1 : 0}
-        >
+        {/* Section 3: Sales Coordinator (Admins/Team View only) */}
+        {canFilterByRep && (
+          <FilterAccordion
+            icon={<Users className="w-4 h-4 text-purple-600" />}
+            label="Sales Coordinator"
+            defaultOpen={true}
+            activeCount={selectedRep !== 'All' ? 1 : 0}
+          >
           <div className="space-y-2 pt-1">
             <input
               type="text"
@@ -353,6 +356,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
             </div>
           </div>
         </FilterAccordion>
+        )}
 
         {/* Section 4: Transport Mode */}
         <FilterAccordion

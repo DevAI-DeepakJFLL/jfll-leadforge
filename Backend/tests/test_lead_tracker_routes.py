@@ -476,22 +476,30 @@ def test_sorting_by_updated_at_and_next_followup_date():
 # ---------------------------------------------------------------------------
 
 def test_standard_sales_rep_can_view_leads_and_append_activity():
-    """Standard sales rep (e.g. Snehal Birje) can view team leads and append interaction logs with attribution integrity."""
+    """Standard sales rep (e.g. Snehal Birje) can view their own assigned leads and append interaction logs with attribution integrity."""
+    h_admin = _auth_header(email="deepak@jfll.com", name="Deepak", role="Root Admin")
     h_rep = _auth_header(
         email="snehal.birje@jfll.com",
         name="Snehal Birje",
         role="Sales Representative",
     )
 
-    # 1. Rep can fetch unified leads list
+    # Admin assigns a lead to Snehal
+    res_create = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "Snehal Owned Exports", "assigned_to": "Snehal Birje"},
+        headers=h_admin,
+    )
+    assert res_create.status_code == 201
+    lead_id = res_create.json()["id"]
+
+    # 1. Rep can fetch their own assigned leads list
     res = client.get("/api/v1/lead-tracker", headers=h_rep)
     assert res.status_code == 200
     leads = res.json()
-    assert len(leads) >= 1
-    target_lead = leads[0]
-    lead_id = target_lead["id"]
+    assert any(l["id"] == lead_id for l in leads)
 
-    # 2. Rep can view KPIs and lead details
+    # 2. Rep can view KPIs and their own lead details
     res_kpis = client.get("/api/v1/lead-tracker/kpis", headers=h_rep)
     assert res_kpis.status_code == 200
     res_detail = client.get(f"/api/v1/lead-tracker/{lead_id}", headers=h_rep)
@@ -522,19 +530,22 @@ def test_standard_sales_rep_can_view_leads_and_append_activity():
 
 
 def test_standard_sales_rep_cannot_reassign_or_delete_lead():
-    """Standard sales reps cannot reassign leads or delete/archive them, but can update operational fields."""
+    """Standard sales reps cannot reassign leads or delete/archive them, but can update operational fields on their own leads."""
+    h_admin = _auth_header(email="deepak@jfll.com", name="Deepak", role="Root Admin")
     h_rep = _auth_header(
         email="snehal.birje@jfll.com",
         name="Snehal Birje",
         role="Sales Representative",
     )
 
-    res = client.get("/api/v1/lead-tracker", headers=h_rep)
-    assert res.status_code == 200
-    leads = res.json()
-    assert len(leads) >= 1
-    lead_id = leads[0]["id"]
-    original_assigned_to = leads[0]["assigned_to"]
+    res_create = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "Snehal Editable Logistics", "assigned_to": "Snehal Birje"},
+        headers=h_admin,
+    )
+    assert res_create.status_code == 201
+    lead_id = res_create.json()["id"]
+    original_assigned_to = res_create.json()["assigned_to"]
 
     # 1. Attempt to reassign lead -> 403 Forbidden
     res_reassign = client.patch(
@@ -543,9 +554,9 @@ def test_standard_sales_rep_cannot_reassign_or_delete_lead():
         headers=h_rep,
     )
     assert res_reassign.status_code == 403
-    assert "Only coordinators and administrators can reassign leads" in res_reassign.json()["detail"]
+    assert "Only administrators can reassign leads" in res_reassign.json()["detail"]
 
-    # 2. Operational updates (status, feedback_notes, next_action) are permitted
+    # 2. Operational updates (status, feedback_notes, next_action) are permitted on own lead
     res_update = client.patch(
         f"/api/v1/lead-tracker/{lead_id}",
         json={"feedback_notes": "Valid update from sales rep", "next_action": "Send updated tariff schedule"},
@@ -558,7 +569,7 @@ def test_standard_sales_rep_cannot_reassign_or_delete_lead():
     # 3. Attempt to delete lead -> 403 Forbidden
     res_del = client.delete(f"/api/v1/lead-tracker/{lead_id}", headers=h_rep)
     assert res_del.status_code == 403
-    assert "coordinators and administrators" in res_del.json()["detail"]
+    assert "administrators" in res_del.json()["detail"]
 
 
 def test_standard_sales_rep_can_create_lead_with_jwt_self_assignment():
@@ -857,5 +868,117 @@ def test_dsql_mutations_atomic_and_routes_avoid_double_update_and_batch_in(tmp_p
     assert created["company_name"] == "Atomic TX Co"
     assert len(created["history"]) == 1
     dsql_conn.close()
+
+
+def test_admin_assigns_leads_and_users_see_only_their_assigned_leads():
+    """Admins (Tyra, Deepak) assign leads to users; standard users (Snehal, Akash) see and mutate only their own leads."""
+    h_tyra = _auth_header(email="tyra.theknath@jfll.com", name="Tyra Theknath", role="Leadership")
+    h_deepak = _auth_header(email="deepak@jfll.com", name="Deepak", role="Root Admin")
+    h_snehal = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Sales Representative")
+    h_akash = _auth_header(email="akash.dhara@jfll.com", name="Akash Dhara", role="Commercial")
+
+    # 1. Tyra assigns Lead A to Snehal (only name provided -> email auto-resolved)
+    res_a = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "Snehal Exclusives Pvt Ltd", "assigned_to": "Snehal Birje", "status": "Assigned"},
+        headers=h_tyra,
+    )
+    assert res_a.status_code == 201
+    lead_a = res_a.json()
+    assert lead_a["assigned_to"] == "Snehal Birje"
+    assert lead_a["assigned_to_email"] == "snehal.birje@jfll.com"
+    assert lead_a["assigned_by"] == "Tyra Theknath"
+
+    # 2. Deepak assigns Lead B to Akash with Won status
+    res_b = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "Akash Global Freight", "assigned_to": "Akash Dhara", "status": "Won"},
+        headers=h_deepak,
+    )
+    assert res_b.status_code == 201
+    lead_b = res_b.json()
+    assert lead_b["assigned_to"] == "Akash Dhara"
+    assert lead_b["assigned_to_email"] == "akash.dhara@jfll.com"
+
+    # 3. Admin sees both Lead A & Lead B
+    res_admin_list = client.get("/api/v1/lead-tracker", headers=h_deepak)
+    assert res_admin_list.status_code == 200
+    admin_ids = {l["id"] for l in res_admin_list.json()}
+    assert {lead_a["id"], lead_b["id"]}.issubset(admin_ids)
+
+    # 5. Snehal sees ONLY Snehal's leads and Snehal-scoped KPIs (won_leads excludes Akash's Won lead)
+    res_snehal_list = client.get("/api/v1/lead-tracker", headers=h_snehal)
+    assert res_snehal_list.status_code == 200
+    snehal_leads = res_snehal_list.json()
+    assert all(
+        (l.get("assigned_to_email") or "").lower() == "snehal.birje@jfll.com"
+        or l["assigned_to"].lower() == "snehal birje"
+        for l in snehal_leads
+    )
+    assert any(l["id"] == lead_a["id"] for l in snehal_leads)
+    assert all(l["id"] != lead_b["id"] for l in snehal_leads)
+
+    res_snehal_kpis = client.get("/api/v1/lead-tracker/kpis", headers=h_snehal)
+    assert res_snehal_kpis.status_code == 200
+    assert res_snehal_kpis.json()["won_leads"] == 0
+
+    # 6. Akash sees ONLY Akash's leads and Akash-scoped KPIs
+    res_akash_list = client.get("/api/v1/lead-tracker", headers=h_akash)
+    assert res_akash_list.status_code == 200
+    akash_ids = {l["id"] for l in res_akash_list.json()}
+    assert lead_b["id"] in akash_ids
+    assert lead_a["id"] not in akash_ids
+
+    res_akash_kpis = client.get("/api/v1/lead-tracker/kpis", headers=h_akash)
+    assert res_akash_kpis.status_code == 200
+    assert res_akash_kpis.json()["won_leads"] >= 1
+
+    # 7. Snehal is denied (403) accessing, updating, or logging activity on Akash's Lead B
+    assert client.get(f"/api/v1/lead-tracker/{lead_b['id']}", headers=h_snehal).status_code == 403
+    assert (
+        client.patch(
+            f"/api/v1/lead-tracker/{lead_b['id']}",
+            json={"feedback_notes": "Unauthorized edit"},
+            headers=h_snehal,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/lead-tracker/{lead_b['id']}/activity",
+            json={"action": "Call", "notes": "Unauthorized log"},
+            headers=h_snehal,
+        ).status_code
+        == 403
+    )
+
+    # 8. Admin can reassign Lead A to Akash (email auto-resolved), after which Snehal loses access
+    res_reassign = client.patch(
+        f"/api/v1/lead-tracker/{lead_a['id']}",
+        json={"assigned_to": "Akash Dhara"},
+        headers=h_deepak,
+    )
+    assert res_reassign.status_code == 200
+    assert res_reassign.json()["assigned_to_email"] == "akash.dhara@jfll.com"
+    assert client.get(f"/api/v1/lead-tracker/{lead_a['id']}", headers=h_snehal).status_code == 403
+
+    # 9. Legacy fallback: lead with blank assigned_to_email and assigned_to='Snehal Birje' is visible to Snehal
+    from src.api.lead_tracker_db import create_lead
+
+    legacy = create_lead({"company_name": "Legacy Snehal Row", "assigned_to": "Snehal Birje", "assigned_to_email": None})
+    res_snehal_after = client.get("/api/v1/lead-tracker", headers=h_snehal)
+    assert any(l["id"] == legacy["id"] for l in res_snehal_after.json())
+
+    # 10. Non-admin Sales Coordinator cannot assign to another user on POST; forced to self
+    h_coord = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Sales Coordinator")
+    res_coord = client.post(
+        "/api/v1/lead-tracker",
+        json={"company_name": "Coord Self Lead", "assigned_to": "Akash Dhara"},
+        headers=h_coord,
+    )
+    assert res_coord.status_code == 201
+    assert res_coord.json()["assigned_to"] == "Snehal Birje"
+    assert res_coord.json()["assigned_to_email"] == "snehal.birje@jfll.com"
+
 
 

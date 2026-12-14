@@ -18,6 +18,7 @@ import {
   Loader2,
   MoreHorizontal,
   ExternalLink,
+  ClipboardList,
 } from 'lucide-react';
 import { getTrackedLeadByCompanyOrId } from '@/services/leadTrackerService';
 import { DatamyneLead } from '@/types/datamyneLead';
@@ -60,6 +61,7 @@ export interface DatamyneDetailDrawerProps {
   onClose: () => void;
   onFindDecisionMakers?: (companyName: string, domain?: string, director?: string) => void;
   onLogApproach?: (lead: DatamyneLead) => void;
+  onAssignToTracker?: (lead: DatamyneLead) => void;
   onConvertToActive?: (lead: DatamyneLead) => void;
   onGenerateReport?: (companyName: string, id?: string, source?: string) => void;
   initialIsLoadingContacts?: boolean;
@@ -72,6 +74,7 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
   onClose,
   onFindDecisionMakers,
   onLogApproach,
+  onAssignToTracker,
   onConvertToActive,
   onGenerateReport,
   initialIsLoadingContacts = false,
@@ -1110,11 +1113,23 @@ export const DatamyneDetailDrawer: React.FC<DatamyneDetailDrawerProps> = ({
                 </button>
               )}
 
-              {trackedLead && (
+              {trackedLead ? (
                 <div className="inline-flex items-center gap-1.5 px-3 py-2 bg-blue-50 border border-blue-200 text-blue-800 rounded-lg text-xs font-semibold shadow-2xs min-h-[40px] shrink-0" title={`Assigned to ${trackedLead.assigned_to}`}>
                   <UserCheck className="w-3.5 h-3.5 text-blue-600 shrink-0" />
                   <span>Assigned to {trackedLead.assigned_to}</span>
                 </div>
+              ) : (
+                onAssignToTracker && (
+                  <button
+                    type="button"
+                    onClick={() => onAssignToTracker(lead)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-semibold shadow-2xs transition-colors min-h-[40px] shrink-0 cursor-pointer"
+                    title={`Assign ${lead.company_name} to user`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                    <span>Assign &amp; Track</span>
+                  </button>
+                )
               )}
             </div>
 
