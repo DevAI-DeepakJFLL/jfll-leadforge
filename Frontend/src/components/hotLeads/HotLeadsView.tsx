@@ -12,10 +12,8 @@ import {
   Mail,
   Copy,
   Eye,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   MapPin,
   Clock,
   Pencil,
@@ -24,7 +22,6 @@ import {
   Check,
   Loader2,
   Download,
-  FileSpreadsheet,
   ShieldCheck,
 } from 'lucide-react';
 import { useDebounce } from '@/hooks/useDebounce';
@@ -45,7 +42,6 @@ import {
   getHotLeadCategory,
   updateHotLeadContact,
   exportHotLeadsCsv,
-  exportHotLeadsSummaryReportCsv,
   HOT_LEADS_UPDATED_EVENT,
 } from '@/services/hotLeadsService';
 import { HotLeadDetailDrawer } from './HotLeadDetailDrawer';
@@ -60,7 +56,6 @@ import { SalesStatusBadge } from '@/components/approach';
 import {
   APPROACH_STATUS_CHANGED_EVENT,
   getCachedApproachStatus,
-  getLatestApproachNotesForEntities,
 } from '@/services/approachLogService';
 import { triggerCsvDownload } from '@/utils/csv';
 import { UserSession, isViewerUser } from '@/types/auth';
@@ -130,7 +125,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   const [, setApproachVersion] = useState(0);
   const [selectedSrNos, setSelectedSrNos] = useState<Set<number>>(new Set());
   const [isExporting, setIsExporting] = useState(false);
-  const [isDownloadingSummary, setIsDownloadingSummary] = useState(false);
   const isViewer = isViewerUser(currentUser);
   const toast = useToastOptional();
 
@@ -257,28 +251,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
       setIsSavingCell(false);
     }
   };
-  const [isOverviewCollapsed, setIsOverviewCollapsed] = useState<boolean>(() => {
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        return window.localStorage.getItem('jfll_hotleads_overview_collapsed') === 'true';
-      }
-    } catch {
-      // Ignored
-    }
-    return false;
-  });
-
-  const handleToggleOverviewCollapse = (collapsed: boolean) => {
-    setIsOverviewCollapsed(collapsed);
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem('jfll_hotleads_overview_collapsed', String(collapsed));
-      }
-    } catch {
-      // Ignored
-    }
-  };
-
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Compute composite segment string
@@ -441,23 +413,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     }
   };
 
-  const handleDownloadSummaryReport = async () => {
-    if (isViewer || isDownloadingSummary) return;
-    const targetLeads = getExportTargetLeads();
-    if (targetLeads.length === 0) return;
-
-    setIsDownloadingSummary(true);
-    try {
-      const entityIds = targetLeads.map((l) => String(l.srNo));
-      const notesMap = await getLatestApproachNotesForEntities('hot_leads', entityIds);
-      const blob = exportHotLeadsSummaryReportCsv(targetLeads, { notesMap });
-      const dateStr = new Date().toISOString().slice(0, 10);
-      triggerCsvDownload(blob, `jfll_hot_leads_summary_report_${dateStr}.csv`);
-    } finally {
-      setIsDownloadingSummary(false);
-    }
-  };
-
   const handleCopy = (text: string, key: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (typeof navigator !== 'undefined' && navigator.clipboard) {
@@ -502,11 +457,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   return (
     <div className="flex-1 bg-slate-50 text-slate-900 flex flex-col min-h-0 overflow-hidden">
       {/* Top Banner / Header */}
-      <div
-        className={`bg-white border-b border-slate-200 px-4 sm:px-6 shrink-0 shadow-2xs transition-all ${
-          isOverviewCollapsed ? 'py-2.5' : 'py-4 sm:py-5'
-        }`}
-      >
+      <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 shrink-0 shadow-2xs">
         <div className="max-w-7xl mx-auto">
           <div className="flex flex-row items-center justify-between gap-4">
             <div className="min-w-0">
@@ -530,30 +481,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                 </h1>
               </div>
             </div>
-
-            {/* Maximize Table / Show Overview Toggle Button */}
-            <button
-              type="button"
-              onClick={() => handleToggleOverviewCollapse(!isOverviewCollapsed)}
-              aria-expanded={!isOverviewCollapsed}
-              aria-label={isOverviewCollapsed ? 'Show overview metrics and summary' : 'Maximize table vertical space'}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200/80 border border-slate-200 transition-colors shadow-2xs cursor-pointer shrink-0"
-              title={isOverviewCollapsed ? 'Show overview metrics and summary' : 'Maximize table vertical space'}
-            >
-              {isOverviewCollapsed ? (
-                <>
-                  <ChevronDown className="w-3.5 h-3.5 text-slate-500" />
-                  <span className="hidden sm:inline">Show Overview</span>
-                  <span className="sm:hidden">Overview</span>
-                </>
-              ) : (
-                <>
-                  <ChevronUp className="w-3.5 h-3.5 text-slate-500" />
-                  <span className="hidden sm:inline">Maximize Table</span>
-                  <span className="sm:hidden">Maximize</span>
-                </>
-              )}
-            </button>
           </div>
         </div>
       </div>
@@ -651,45 +578,42 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
             </div>
           </div>
 
-          {/* Search Box */}
-          <div className="relative min-w-[280px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={handleKeyDownSearch}
-              placeholder="Search company, sales rep, decision maker..."
-              maxLength={100}
-              className="w-full pl-9 pr-8 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-2xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
-                aria-label="Clear search"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
+          {/* Search, Selection & Export */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleKeyDownSearch}
+                placeholder="Search company, sales rep, decision maker..."
+                maxLength={100}
+                className="w-full pl-9 pr-8 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-2xs"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-        {/* Selection & Export Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 py-1.5 px-3 bg-white border border-slate-200 rounded-xl shadow-2xs">
-          <div className="flex items-center gap-3 flex-wrap">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+            <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700 cursor-pointer select-none shadow-2xs">
               <input
                 type="checkbox"
                 checked={isAllVisibleSelected}
                 onChange={handleToggleSelectAllVisible}
                 disabled={records.length === 0}
                 aria-label="Select all visible hot leads"
-                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-40"
               />
-              <span className="font-medium">
+              <span className="font-medium whitespace-nowrap">
                 {selectedRecords.length > 0
                   ? `${selectedRecords.length} of ${records.length} selected`
                   : `Select all (${records.length})`}
@@ -700,46 +624,19 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
               <button
                 type="button"
                 onClick={handleClearSelection}
-                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-3 h-3" />
-                Clear selection
+                Clear
               </button>
             )}
 
-            {isViewer && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 border border-slate-200 text-xs font-medium text-slate-500">
+            {isViewer ? (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-xs font-medium text-slate-500">
                 <ShieldCheck className="w-3.5 h-3.5 text-slate-400" />
                 Viewer Mode: Read-Only
               </span>
-            )}
-          </div>
-
-          {!isViewer && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <button
-                type="button"
-                onClick={handleDownloadSummaryReport}
-                disabled={records.length === 0 || isDownloadingSummary}
-                title={
-                  selectedRecords.length > 0
-                    ? `Download Sales Summary Report CSV for ${selectedRecords.length} selected accounts`
-                    : `Download Sales Summary Report CSV for all ${records.length} filtered accounts`
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 border border-emerald-200 text-emerald-700 hover:bg-emerald-100 hover:border-emerald-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-2xs"
-              >
-                {isDownloadingSummary ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-                ) : (
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                )}
-                <span>
-                  {isDownloadingSummary
-                    ? 'Preparing Summary...'
-                    : `Summary Report${selectedRecords.length > 0 ? ` (${selectedRecords.length})` : ''}`}
-                </span>
-              </button>
-
+            ) : (
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -749,7 +646,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                     ? `Export full CSV sheet for ${selectedRecords.length} selected accounts`
                     : `Export full CSV sheet for all ${records.length} filtered accounts`
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-2xs"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shadow-2xs whitespace-nowrap"
               >
                 {isExporting ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -762,8 +659,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                     : `Export Sheet (${selectedRecords.length > 0 ? selectedRecords.length : records.length})`}
                 </span>
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Data Table */}

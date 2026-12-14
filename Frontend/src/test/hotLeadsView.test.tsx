@@ -285,12 +285,8 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(htmlNull).toBe('');
   });
 
-  it('renders flexible layout controls with Maximize Table toggle and sticky headers', () => {
+  it('renders flexible layout controls with sticky headers', () => {
     const html = renderToString(<HotLeadsView />);
-
-    // Maximize Table toggle button
-    expect(html).toContain('aria-label="Maximize table vertical space"');
-    expect(html).toContain('Maximize Table');
 
     // Flexible layout and sticky headers
     expect(html).toContain('overflow-hidden');
@@ -481,7 +477,6 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     );
     expect(commercialHtml).toContain('Sales Status');
     expect(commercialHtml).toContain('Select all (59)');
-    expect(commercialHtml).toContain('Summary Report');
     expect(commercialHtml).toContain('Export Sheet (59)');
     expect(commercialHtml).toContain('Log Sales Activity');
 
