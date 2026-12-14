@@ -175,13 +175,11 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
 
     expect(html).toContain('Hot High-Turnover Leads');
     expect(html).toContain('59 Enterprise Accounts');
-    expect(html).toContain('Verified Monthly');
 
-    // Updated Category Metrics
+    // Updated Category Labels
     expect(html).toContain('JFLL Active');
     expect(html).toContain('JFLL Inactive');
     expect(html).toContain('Fresh Data');
-    expect(html).toContain('Contact Coverage');
 
     // Segment tabs & sub-splits
     expect(html).toContain('All Accounts (59)');
@@ -204,9 +202,8 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     // Region pill in table row
     expect(html).toContain('Delhi NCR');
 
-    // Sourcing hub selector keeps only Delhi NCR button
-    expect(html).toContain('Sourcing Hub:');
-    expect(html).toContain('Delhi NCR');
+    // Redundant Sourcing Hub selector bar removed to give table more room
+    expect(html).not.toContain('Sourcing Hub:');
     expect(html).not.toContain('All Regions');
     expect(html).not.toContain('Mumbai &amp; Western');
     expect(html).not.toContain('Gujarat Corridor');

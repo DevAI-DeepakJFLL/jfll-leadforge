@@ -5,11 +5,8 @@ import {
   X,
   Building2,
   UserCheck,
-  RotateCcw,
-  TrendingUp,
   FileText,
   Ship,
-  Sparkles,
   ArrowUpDown,
   CheckCircle2,
   Mail,
@@ -20,7 +17,6 @@ import {
   ChevronRight,
   ChevronUp,
   MapPin,
-  Globe,
   Clock,
   Pencil,
   PhoneCall,
@@ -590,185 +586,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* Regional Sourcing Hub Selector Bar */}
-      <div className="bg-slate-100/90 border-b border-slate-200 px-4 sm:px-6 py-2 shrink-0">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-          <div className="flex items-center gap-1.5 min-w-0 overflow-x-auto scrollbar-none py-0.5">
-            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1 shrink-0 mr-1">
-              <MapPin className="w-3.5 h-3.5 text-blue-600" />
-              <span>Sourcing Hub:</span>
-            </span>
-            {HOT_LEAD_REGIONS.filter((region) => region.id === 'delhi').map((region) => {
-              const isSelected = selectedRegion === region.id;
-              const isLive = region.status === 'live';
-              return (
-                <button
-                  key={region.id}
-                  type="button"
-                  onClick={() => setSelectedRegion(region.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-white text-slate-700 hover:bg-slate-200/80 hover:text-slate-900 border border-slate-200'
-                  }`}
-                >
-                  {region.id === 'all' ? (
-                    <Globe className={`w-3.5 h-3.5 ${isSelected ? 'text-blue-100' : 'text-slate-500'}`} />
-                  ) : (
-                    <MapPin className={`w-3.5 h-3.5 ${isSelected ? 'text-blue-100' : 'text-slate-500'}`} />
-                  )}
-                  <span>{region.name}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded font-mono font-medium ${
-                      isSelected
-                        ? 'bg-blue-700/80 text-blue-100'
-                        : isLive
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-slate-100 text-slate-500 border border-slate-200'
-                    }`}
-                  >
-                    {region.code} {isLive ? `(${region.totalAccounts})` : 'Pipeline'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Regional Summary Chip */}
-          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-600 shrink-0">
-            <span className="text-slate-400">Coverage:</span>
-            <span className="font-medium text-slate-800">{activeRegionMeta.coverage}</span>
-            {activeRegionMeta.status === 'upcoming' && (
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                <Clock className="w-3 h-3" />
-                Ingestion {activeRegionMeta.upcomingQuarter || 'Pipeline'}
-              </span>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Quick Metrics Strip */}
-      {!isOverviewCollapsed && (
-        <div className="bg-white border-b border-slate-200 px-4 sm:px-6 py-3 shrink-0">
-          <div className="max-w-7xl mx-auto">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-              {/* Metric 1: Total Turnover */}
-              <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 flex flex-col hover:border-slate-300 transition-colors shadow-2xs">
-                <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
-                  <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-                  Verified Monthly
-                </span>
-                <span className="text-lg font-extrabold text-emerald-700 mt-1 font-mono tracking-tight">
-                  {formatInrCurrency(metrics.totalTurnover)}
-                </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">
-                  {activeRegionMeta.status === 'live'
-                    ? `Across ${metrics.totalCount} enterprise accounts`
-                    : `${activeRegionMeta.name} in pipeline`}
-                </span>
-              </div>
-
-              {/* Metric 2: JFLL Active */}
-              <div
-                onClick={() => {
-                  setCategory('active');
-                  setContactFilter('all');
-                }}
-                className={`p-3 rounded-xl border flex flex-col transition-all cursor-pointer shadow-2xs ${
-                  category === 'active'
-                    ? 'bg-emerald-50/70 border-emerald-300 ring-1 ring-emerald-400'
-                    : 'bg-slate-50/80 border-slate-200/80 hover:border-emerald-300'
-                }`}
-              >
-                <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-emerald-600" />
-                  JFLL Active
-                </span>
-                <span className="text-lg font-extrabold text-emerald-700 mt-1 tracking-tight">
-                  {metrics.activeCount}
-                </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">
-                  {metrics.activeWithContactsCount} With Contacts · {metrics.activeWithoutContactsCount} Without
-                </span>
-              </div>
-
-              {/* Metric 3: JFLL Inactive */}
-              <div
-                onClick={() => {
-                  setCategory('inactive');
-                  setContactFilter('all');
-                }}
-                className={`p-3 rounded-xl border flex flex-col transition-all cursor-pointer shadow-2xs ${
-                  category === 'inactive'
-                    ? 'bg-amber-50/70 border-amber-300 ring-1 ring-amber-400'
-                    : 'bg-slate-50/80 border-slate-200/80 hover:border-amber-300'
-                }`}
-              >
-                <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5 text-amber-600" />
-                  JFLL Inactive
-                </span>
-                <span className="text-lg font-extrabold text-amber-700 mt-1 tracking-tight">
-                  {metrics.inactiveCount}
-                </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">
-                  {metrics.inactiveWithContactsCount} With Contacts · {metrics.inactiveWithoutContactsCount} Without
-                </span>
-              </div>
-
-              {/* Metric 4: Fresh Data */}
-              <div
-                onClick={() => {
-                  setCategory('fresh');
-                  setContactFilter('all');
-                }}
-                className={`p-3 rounded-xl border flex flex-col transition-all cursor-pointer shadow-2xs ${
-                  category === 'fresh'
-                    ? 'bg-blue-50/70 border-blue-300 ring-1 ring-blue-400'
-                    : 'bg-slate-50/80 border-slate-200/80 hover:border-blue-300'
-                }`}
-              >
-                <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                  Fresh Data
-                </span>
-                <span className="text-lg font-extrabold text-blue-700 mt-1 tracking-tight">
-                  {metrics.freshCount}
-                </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">
-                  {metrics.freshWithContactsCount} With Contacts · {metrics.freshWithoutContactsCount} Without
-                </span>
-              </div>
-
-              {/* Metric 5: Contact Coverage */}
-              <div
-                onClick={() => {
-                  setCategory('all');
-                  setContactFilter('with-contacts');
-                }}
-                className={`p-3 rounded-xl border flex flex-col col-span-2 sm:col-span-1 transition-all cursor-pointer shadow-2xs ${
-                  contactFilter === 'with-contacts' && category === 'all'
-                    ? 'bg-purple-50/70 border-purple-300 ring-1 ring-purple-400'
-                    : 'bg-slate-50/80 border-slate-200/80 hover:border-purple-300'
-                }`}
-              >
-                <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
-                  <UserCheck className="w-3.5 h-3.5 text-purple-600" />
-                  Contact Coverage
-                </span>
-                <span className="text-lg font-extrabold text-purple-700 mt-1 tracking-tight">
-                  {metrics.withContactsCount} / {metrics.totalCount}
-                </span>
-                <span className="text-[11px] text-slate-500 mt-0.5">
-                  {metrics.withContactsCount} With Contacts · {metrics.withoutContactsCount} Without
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Main Content Area */}
       <div className="max-w-7xl mx-auto w-full px-3 sm:px-6 py-3 flex-1 flex flex-col min-h-0 gap-3 overflow-hidden">
