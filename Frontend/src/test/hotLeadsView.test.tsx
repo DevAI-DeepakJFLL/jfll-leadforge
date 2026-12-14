@@ -21,15 +21,15 @@ import { HotLeadsView } from '@/components/hotLeads/HotLeadsView';
 import { HotLeadDetailDrawer } from '@/components/hotLeads/HotLeadDetailDrawer';
 
 describe('HotLeads Data & Service Suite', () => {
-  it('computes accurate metrics matching the 60-account tax audit ledger with new taxonomy', () => {
+  it('computes accurate metrics matching the 59-account tax audit ledger (Rahat Cargo removed) with new taxonomy', () => {
     const metrics = computeHotLeadsMetrics(HOT_LEADS_DATA);
-    expect(metrics.totalCount).toBe(60);
-    expect(metrics.totalTurnover).toBe(476606748);
+    expect(metrics.totalCount).toBe(59);
+    expect(metrics.totalTurnover).toBe(468634460);
 
     // New labels & sub-splits
-    expect(metrics.freshCount).toBe(38);
+    expect(metrics.freshCount).toBe(37);
     expect(metrics.freshWithContactsCount).toBe(21);
-    expect(metrics.freshWithoutContactsCount).toBe(17);
+    expect(metrics.freshWithoutContactsCount).toBe(16);
 
     expect(metrics.inactiveCount).toBe(8);
     expect(metrics.inactiveWithContactsCount).toBe(6);
@@ -40,25 +40,25 @@ describe('HotLeads Data & Service Suite', () => {
     expect(metrics.activeWithoutContactsCount).toBe(2);
 
     expect(metrics.withContactsCount).toBe(39);
-    expect(metrics.withoutContactsCount).toBe(21);
+    expect(metrics.withoutContactsCount).toBe(20);
 
     // Backward compatibility aliases
-    expect(metrics.prospectsCount).toBe(38);
+    expect(metrics.prospectsCount).toBe(37);
     expect(metrics.reactivationsCount).toBe(8);
     expect(metrics.decisionMakersCount).toBe(39);
   });
 
   it('filters by new taxonomy segments and contact splits correctly', () => {
-    // Fresh Data (38 total: 21 with contacts, 17 without)
+    // Fresh Data (37 total: 21 with contacts, 16 without)
     const fresh = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'fresh' });
-    expect(fresh.totalRecords).toBe(38);
+    expect(fresh.totalRecords).toBe(37);
 
     const freshWithContacts = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'fresh-with-contacts' });
     expect(freshWithContacts.totalRecords).toBe(21);
     expect(freshWithContacts.items.every((i) => i.apolloDecisionMaker && i.apolloDecisionMaker !== '-')).toBe(true);
 
     const freshWithoutContacts = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'fresh-without-contacts' });
-    expect(freshWithoutContacts.totalRecords).toBe(17);
+    expect(freshWithoutContacts.totalRecords).toBe(16);
     expect(freshWithoutContacts.items.every((i) => !i.apolloDecisionMaker || i.apolloDecisionMaker === '-')).toBe(true);
 
     // JFLL Inactive (8 total: 6 with contacts, 2 without)
@@ -81,16 +81,16 @@ describe('HotLeads Data & Service Suite', () => {
     const activeWithoutContacts = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'active-without-contacts' });
     expect(activeWithoutContacts.totalRecords).toBe(2);
 
-    // Overall With Contacts (39) and Without Contacts (21)
+    // Overall With Contacts (39) and Without Contacts (20)
     const allWithContacts = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'with-contacts' });
     expect(allWithContacts.totalRecords).toBe(39);
 
     const allWithoutContacts = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'without-contacts' });
-    expect(allWithoutContacts.totalRecords).toBe(21);
+    expect(allWithoutContacts.totalRecords).toBe(20);
 
     // Legacy segment aliases
     const legacyProspects = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'prospects' });
-    expect(legacyProspects.totalRecords).toBe(38);
+    expect(legacyProspects.totalRecords).toBe(37);
 
     const legacyReactivations = filterHotLeadsInMemory(HOT_LEADS_DATA, { segment: 'reactivations' });
     expect(legacyReactivations.totalRecords).toBe(8);
@@ -140,20 +140,21 @@ describe('HotLeads Data & Service Suite', () => {
   });
 
   it('supports multi-region filtering and scoped metrics across hubs', () => {
-    // Delhi NCR returns 60 active enterprise records
+    // Delhi NCR returns 59 active enterprise records (Rahat Cargo removed)
     const delhiRes = filterHotLeadsInMemory(HOT_LEADS_DATA, { region: 'delhi' });
-    expect(delhiRes.totalRecords).toBe(60);
+    expect(delhiRes.totalRecords).toBe(59);
     expect(delhiRes.items.every((i) => i.region === 'Delhi NCR')).toBe(true);
+    expect(delhiRes.items.some((i) => i.customerName.includes('RAHAT CARGO'))).toBe(false);
 
     const delhiMetrics = computeHotLeadsMetrics(HOT_LEADS_DATA, 'delhi');
-    expect(delhiMetrics.totalCount).toBe(60);
-    expect(delhiMetrics.totalTurnover).toBe(476606748);
-    expect(delhiMetrics.regionBreakdown?.delhi?.count).toBe(60);
-    expect(delhiMetrics.regionBreakdown?.delhi?.turnover).toBe(476606748);
+    expect(delhiMetrics.totalCount).toBe(59);
+    expect(delhiMetrics.totalTurnover).toBe(468634460);
+    expect(delhiMetrics.regionBreakdown?.delhi?.count).toBe(59);
+    expect(delhiMetrics.regionBreakdown?.delhi?.turnover).toBe(468634460);
 
     // Consolidated 'all' returns all accounts
     const allRes = filterHotLeadsInMemory(HOT_LEADS_DATA, { region: 'all' });
-    expect(allRes.totalRecords).toBe(60);
+    expect(allRes.totalRecords).toBe(59);
 
     // Upcoming hubs return empty list and zeroed metrics cleanly
     const mumbaiRes = filterHotLeadsInMemory(HOT_LEADS_DATA, { region: 'mumbai' });
@@ -173,8 +174,8 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     );
 
     expect(html).toContain('Hot High-Turnover Leads');
-    expect(html).toContain('60 Enterprise Accounts');
-    expect(html).toContain('Verified Annual Turnover');
+    expect(html).toContain('59 Enterprise Accounts');
+    expect(html).toContain('Verified Monthly');
 
     // Updated Category Metrics
     expect(html).toContain('JFLL Active');
@@ -183,17 +184,17 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(html).toContain('Contact Coverage');
 
     // Segment tabs & sub-splits
-    expect(html).toContain('All Accounts (60)');
+    expect(html).toContain('All Accounts (59)');
     expect(html).toContain('JFLL Active (14)');
     expect(html).toContain('JFLL Inactive (8)');
-    expect(html).toContain('Fresh Data (38)');
+    expect(html).toContain('Fresh Data (37)');
     expect(html).toContain('With Contacts (39)');
-    expect(html).toContain('Without Contacts (21)');
+    expect(html).toContain('Without Contacts (20)');
 
     // Table headers adopting JLL format with Region / Hub column
     expect(html).toContain('Company Name');
     expect(html).toContain('Region / Hub');
-    expect(html).toContain('Annual Turnover');
+    expect(html).toContain('Monthly');
     expect(html).toContain('Status');
     expect(html).toContain('Contact Person');
     expect(html).toContain('Phone Number');
@@ -203,13 +204,14 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     // Region pill in table row
     expect(html).toContain('Delhi NCR');
 
-    // Multi-region sourcing hub selector rendered
+    // Sourcing hub selector keeps only Delhi NCR button
     expect(html).toContain('Sourcing Hub:');
-    expect(html).toContain('All Regions');
-    expect(html).toContain('Mumbai &amp; Western');
-    expect(html).toContain('Gujarat Corridor');
-    expect(html).toContain('South India');
-    expect(html).toContain('Kolkata &amp; Eastern');
+    expect(html).toContain('Delhi NCR');
+    expect(html).not.toContain('All Regions');
+    expect(html).not.toContain('Mumbai &amp; Western');
+    expect(html).not.toContain('Gujarat Corridor');
+    expect(html).not.toContain('South India');
+    expect(html).not.toContain('Kolkata &amp; Eastern');
 
     // Sample company rendered with decision maker and direct contact
     expect(html).toContain('EMO TRANS LOGISTICS INDIA PRIVATE LIMITED)');
@@ -307,7 +309,7 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
     expect(html).toContain('Target Trade Gateways &amp; Logistics Hubs:');
     expect(html).toContain('JNPT (Nhava Sheva Ocean Port)');
     expect(html).toContain('BOM (Chhatrapati Shivaji Maharaj Air Cargo)');
-    expect(html).toContain('View Delhi NCR Accounts (60 Active)');
+    expect(html).toContain('View Delhi NCR Accounts (59 Active)');
     expect(html).toContain('View All Regions');
   });
 
@@ -481,9 +483,9 @@ describe('HotLeadsView & HotLeadDetailDrawer UI Components', () => {
       />
     );
     expect(commercialHtml).toContain('Sales Status');
-    expect(commercialHtml).toContain('Select all (60)');
+    expect(commercialHtml).toContain('Select all (59)');
     expect(commercialHtml).toContain('Summary Report');
-    expect(commercialHtml).toContain('Export Sheet (60)');
+    expect(commercialHtml).toContain('Export Sheet (59)');
     expect(commercialHtml).toContain('Log Sales Activity');
 
     const viewerHtml = renderToString(

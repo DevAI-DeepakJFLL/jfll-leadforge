@@ -1500,7 +1500,7 @@ def list_hot_leads(
 
         source_relation = "v_client_tax_cross_reference"
 
-        where_clauses = ["1=1"]
+        where_clauses = ["upper(trim(customer_name)) != 'RAHAT CARGO PRIVATE LIMITED'"]
         params = []
 
         has_contact_sql = """(
@@ -1568,6 +1568,7 @@ def list_hot_leads(
                 count(CASE WHEN jfll_crm_status = 'Active Customer' AND {has_contact_sql} THEN 1 END) as active_with_contacts,
                 count(CASE WHEN jfll_crm_status = 'Active Customer' AND {no_contact_sql} THEN 1 END) as active_without_contacts
             FROM {source_relation}
+            WHERE upper(trim(customer_name)) != 'RAHAT CARGO PRIVATE LIMITED'
         """
         m_row = con.execute(metrics_query).fetchone()
         fresh_count = int(m_row[2])

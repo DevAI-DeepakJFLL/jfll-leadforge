@@ -1,7 +1,7 @@
 /**
  * Hot Leads & Tax Invoice Cross-Reference Dataset
  * Sourced from Phase2/Client_Tax_Invoice_Data.xlsx
- * Total Records: 60
+ * Total Records: 59
  */
 
 import { HotLead, HotLeadRegionMeta, HotLeadRegionId } from '@/types/hotLeads';
@@ -15,8 +15,8 @@ export const HOT_LEAD_REGIONS: HotLeadRegionMeta[] = [
     coverage: 'National Cross-Corridor View',
     status: 'live',
     badge: 'Consolidated View',
-    totalAccounts: 60,
-    totalTurnover: 476606748,
+    totalAccounts: 59,
+    totalTurnover: 468634460,
     description: 'Consolidated view of verified commercial tax audit cross-reference leads across all operational JFLL hubs.',
     gateways: ['DEL', 'BOM', 'BLR', 'MAA', 'HYD', 'AMD', 'CCU'],
   },
@@ -27,9 +27,9 @@ export const HOT_LEAD_REGIONS: HotLeadRegionMeta[] = [
     code: 'DEL',
     coverage: 'Delhi, Gurugram, Noida, Faridabad, Sonipat',
     status: 'live',
-    badge: 'Live · 60 Accounts',
-    totalAccounts: 60,
-    totalTurnover: 476606748,
+    badge: 'Live · 59 Accounts',
+    totalAccounts: 59,
+    totalTurnover: 468634460,
     description: 'Northern corridor commercial audit. Sourced from Client Tax Invoice Ledger cross-referenced with Apollo Decision Makers.',
     gateways: ['DEL (IGI Air Cargo)', 'ICD Tughlakabad (TKD)', 'ICD Patparganj (PPG)'],
   },
@@ -391,26 +391,6 @@ const RAW_HOT_LEADS_DATA: HotLead[] = [
     "decisionMakerEmail": "-",
     "emailStatus": "Unavailable",
     "linkedinProfile": "http://www.linkedin.com/in/bara-abdullah-a8966849"
-  },
-  {
-    "srNo": 16,
-    "gstin": "07AAACR0301E1Z7",
-    "customerName": "RAHAT CARGO PRIVATE LIMITED",
-    "taxableTurnover": 7972288,
-    "crmStatus": "Prospect (Not in JFLL)",
-    "salesRep": "-",
-    "contactPerson": "-",
-    "phone": "-",
-    "email": "-",
-    "datamyneTradeActivity": "-",
-    "apolloMatchedEntity": "-",
-    "apolloDomain": "-",
-    "apolloEmployees": "-",
-    "apolloDecisionMaker": "-",
-    "decisionMakerTitle": "-",
-    "decisionMakerEmail": "-",
-    "emailStatus": "-",
-    "linkedinProfile": "-"
   },
   {
     "srNo": 17,

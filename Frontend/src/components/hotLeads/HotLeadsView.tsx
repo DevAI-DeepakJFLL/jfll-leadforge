@@ -110,7 +110,9 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
 
   const [category, setCategory] = useState<HotLeadCategory>(initialCat);
   const [contactFilter, setContactFilter] = useState<HotLeadContactFilter>(initialContact);
-  const [selectedRegion, setSelectedRegion] = useState<HotLeadRegionId>(initialRegion || 'all');
+  const [selectedRegion, setSelectedRegion] = useState<HotLeadRegionId>(
+    initialRegion && initialRegion !== 'all' ? initialRegion : 'delhi'
+  );
   const [searchQuery, setSearchQuery] = useState<string>(initialSearchQuery);
   const [sortBy, setSortBy] = useState<'turnover' | 'name' | 'status' | 'region'>('turnover');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
@@ -151,7 +153,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
   }, [initialCat, initialContact]);
 
   useEffect(() => {
-    if (initialRegion) {
+    if (initialRegion && initialRegion !== 'all') {
       setSelectedRegion(initialRegion);
     }
   }, [initialRegion]);
@@ -597,7 +599,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
               <MapPin className="w-3.5 h-3.5 text-blue-600" />
               <span>Sourcing Hub:</span>
             </span>
-            {HOT_LEAD_REGIONS.map((region) => {
+            {HOT_LEAD_REGIONS.filter((region) => region.id === 'delhi').map((region) => {
               const isSelected = selectedRegion === region.id;
               const isLive = region.status === 'live';
               return (
@@ -656,7 +658,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
               <div className="p-3 rounded-xl bg-slate-50/80 border border-slate-200/80 flex flex-col hover:border-slate-300 transition-colors shadow-2xs">
                 <span className="text-xs text-slate-600 font-medium flex items-center gap-1.5">
                   <TrendingUp className="w-3.5 h-3.5 text-emerald-600" />
-                  Verified Annual Turnover
+                  Verified Monthly
                 </span>
                 <span className="text-lg font-extrabold text-emerald-700 mt-1 font-mono tracking-tight">
                   {formatInrCurrency(metrics.totalTurnover)}
@@ -1019,7 +1021,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                     onClick={() => handleSortToggle('turnover')}
                   >
                     <div className="flex items-center justify-end gap-1.5">
-                      <span>Annual Turnover</span>
+                      <span>Monthly</span>
                       <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
                     </div>
                   </th>
@@ -1598,7 +1600,7 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                             onClick={() => setSelectedRegion('delhi')}
                             className="w-full sm:w-auto px-4 py-2 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white transition-all shadow-2xs cursor-pointer"
                           >
-                            View Delhi NCR Accounts (60 Active)
+                            {`View Delhi NCR Accounts (${HOT_LEADS_DATA.length} Active)`}
                           </button>
                           <button
                             type="button"

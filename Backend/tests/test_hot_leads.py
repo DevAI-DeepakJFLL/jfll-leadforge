@@ -57,20 +57,21 @@ def test_hot_leads_config_and_parquet_resolution():
     assert path.name == "client_tax_cross_reference_zstd.parquet"
 
 def test_list_hot_leads_default():
-    """Verify default query returns 50 of 60 records, metrics, and default turnover descending."""
+    """Verify default query returns 50 of 59 records (Rahat Cargo excluded), metrics, and default turnover descending."""
     response = client.get("/api/v1/hot-leads")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total_records"] == 60
+    assert payload["total_records"] == 59
     assert len(payload["data"]) == 50
     assert payload["has_next"] is True
     assert payload["page"] == 1
+    assert all(row["customer_name"] != "RAHAT CARGO PRIVATE LIMITED" for row in payload["data"])
 
     # Verify metrics
     metrics = payload["metrics"]
-    assert metrics["total_count"] == 60
-    assert metrics["total_turnover"] == 476606748
-    assert metrics["prospects_count"] == 38
+    assert metrics["total_count"] == 59
+    assert metrics["total_turnover"] == 468634460
+    assert metrics["prospects_count"] == 37
     assert metrics["reactivations_count"] == 8
     assert metrics["active_count"] == 14
     assert metrics["decision_makers_count"] == 39
@@ -82,12 +83,12 @@ def test_list_hot_leads_default():
     assert first["taxable_turnover_inr"] == 61177562
 
 def test_list_hot_leads_segment_prospects():
-    """Verify segment=prospects filters exactly to 38 accounts."""
+    """Verify segment=prospects filters exactly to 37 accounts."""
     response = client.get("/api/v1/hot-leads?segment=prospects&page_size=100")
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total_records"] == 38
-    assert len(payload["data"]) == 38
+    assert payload["total_records"] == 37
+    assert len(payload["data"]) == 37
     for item in payload["data"]:
         assert item["jfll_crm_status"] == "Prospect (Not in JFLL)"
 
@@ -135,10 +136,10 @@ def test_list_hot_leads_search():
 
 def test_list_hot_leads_new_taxonomy_and_contact_splits():
     """Verify new taxonomy (JFLL Active, JFLL Inactive, Fresh Data) split by With/Without Contacts."""
-    # Fresh Data (38 total: 21 with contacts, 17 without)
+    # Fresh Data (37 total: 21 with contacts, 16 without)
     res_fresh = client.get("/api/v1/hot-leads?segment=fresh&page_size=100")
     assert res_fresh.status_code == 200
-    assert res_fresh.json()["total_records"] == 38
+    assert res_fresh.json()["total_records"] == 37
 
     res_fresh_wc = client.get("/api/v1/hot-leads?segment=fresh-with-contacts&page_size=100")
     assert res_fresh_wc.status_code == 200
@@ -146,7 +147,7 @@ def test_list_hot_leads_new_taxonomy_and_contact_splits():
 
     res_fresh_woc = client.get("/api/v1/hot-leads?segment=fresh-without-contacts&page_size=100")
     assert res_fresh_woc.status_code == 200
-    assert res_fresh_woc.json()["total_records"] == 17
+    assert res_fresh_woc.json()["total_records"] == 16
 
     # JFLL Active (14 total: 12 with contacts, 2 without)
     res_active = client.get("/api/v1/hot-leads?segment=active&page_size=100")
@@ -179,20 +180,20 @@ def test_list_hot_leads_new_taxonomy_and_contact_splits():
     assert res_inactive_woc.status_code == 200
     assert res_inactive_woc.json()["total_records"] == 2
 
-    # With Contacts (39) and Without Contacts (21) across entire dataset
+    # With Contacts (39) and Without Contacts (20) across entire dataset
     res_wc = client.get("/api/v1/hot-leads?segment=with-contacts&page_size=100")
     assert res_wc.status_code == 200
     assert res_wc.json()["total_records"] == 39
 
     res_woc = client.get("/api/v1/hot-leads?segment=without-contacts&page_size=100")
     assert res_woc.status_code == 200
-    assert res_woc.json()["total_records"] == 21
+    assert res_woc.json()["total_records"] == 20
 
     # Verify metrics fields in response
     m = res_fresh.json()["metrics"]
-    assert m["fresh_count"] == 38
+    assert m["fresh_count"] == 37
     assert m["fresh_with_contacts_count"] == 21
-    assert m["fresh_without_contacts_count"] == 17
+    assert m["fresh_without_contacts_count"] == 16
     assert m["active_count"] == 14
     assert m["active_with_contacts_count"] == 12
     assert m["active_without_contacts_count"] == 2
@@ -200,7 +201,7 @@ def test_list_hot_leads_new_taxonomy_and_contact_splits():
     assert m["inactive_with_contacts_count"] == 6
     assert m["inactive_without_contacts_count"] == 2
     assert m["with_contacts_count"] == 39
-    assert m["without_contacts_count"] == 21
+    assert m["without_contacts_count"] == 20
 
 
 def test_list_hot_leads_multi_region_support():
@@ -216,15 +217,15 @@ def test_list_hot_leads_multi_region_support():
     # 2. Explicit region=delhi
     res_delhi = client.get("/api/v1/hot-leads?region=delhi&page_size=100")
     assert res_delhi.status_code == 200
-    assert res_delhi.json()["total_records"] == 60
-    assert len(res_delhi.json()["data"]) == 60
+    assert res_delhi.json()["total_records"] == 59
+    assert len(res_delhi.json()["data"]) == 59
     assert all(item["region_id"] == "delhi" for item in res_delhi.json()["data"])
     assert res_delhi.json()["metrics"]["region"] == "delhi"
 
     # 3. Explicit region=all
     res_all = client.get("/api/v1/hot-leads?region=all&page_size=100")
     assert res_all.status_code == 200
-    assert res_all.json()["total_records"] == 60
+    assert res_all.json()["total_records"] == 59
 
     # 4. Upcoming region (e.g., mumbai, gujarat, south, east)
     res_mumbai = client.get("/api/v1/hot-leads?region=mumbai")
