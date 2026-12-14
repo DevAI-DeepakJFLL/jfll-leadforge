@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Home,
   Search,
   Bell,
   Settings,
@@ -13,6 +12,10 @@ import {
   LogOut,
   ShieldCheck,
   ClipboardList,
+  TrendingUp,
+  Flame,
+  PanelLeftOpen,
+  PanelLeftClose,
 } from 'lucide-react';
 import { UserSession, canAccessAdminPortal, canAccessLeadTracker } from '@/types/auth';
 import { getStoredSession, DEFAULT_ANONYMOUS_SESSION } from '@/services/authService';
@@ -34,7 +37,10 @@ interface NavItem {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: number;
+  countBadge?: string;
 }
+
+const CRM_SIDEBAR_STORAGE_KEY = 'jfll_crm_sidebar_expanded';
 
 const getInitials = (name?: string): string => {
   if (!name || !name.trim()) return 'JF';
@@ -61,6 +67,30 @@ export const AppDock: React.FC<AppDockProps> = ({
   const hasTrackerAccess = canAccessLeadTracker(resolvedUser);
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(defaultShowProfileMenu);
+  const [isExpanded, setIsExpanded] = useState<boolean>(() => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage.getItem(CRM_SIDEBAR_STORAGE_KEY) === 'true';
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return false;
+  });
+
+  const toggleExpanded = () => {
+    setIsExpanded((prev) => {
+      const next = !prev;
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.setItem(CRM_SIDEBAR_STORAGE_KEY, String(next));
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+      return next;
+    });
+  };
   const [notifications, setNotifications] = useState([
     {
       id: '1',
@@ -109,53 +139,77 @@ export const AppDock: React.FC<AppDockProps> = ({
     }
   }, [showNotifications, showProfileMenu]);
 
-  // Streamlined navigation items focused on prospecting and admin-gated internal customer master
+  // CRM left sidebar navigation items covering all dashboard sections
   const PRIMARY_NAV_ITEMS: NavItem[] = [
-    { id: 'home', label: 'Prospecting Overview', icon: Home },
-    { id: 'search', label: 'Leads Explorer (Apollo)', icon: Search },
-    ...(isAdmin ? [{ id: 'jfll-customers', label: 'JFLL Customers', icon: Building2 }] : []),
-    { id: 'datamyne', label: 'DataMyne Leads', icon: Database },
-    ...(hasTrackerAccess ? [{ id: 'tracker', label: 'Lead Tracker', icon: ClipboardList }] : []),
+    ...(isAdmin ? [{ id: 'jfll-customers', label: 'JFLL Customers', icon: Building2, countBadge: '2.7k' }] : []),
+    { id: 'apollo', label: 'Apollo', icon: Search, countBadge: '15.5M' },
+    { id: 'datamyne', label: 'DataMyne', icon: Database, countBadge: '37.3k' },
+    ...(hasTrackerAccess ? [{ id: 'tracker', label: 'Lead Tracker', icon: ClipboardList, countBadge: 'Active' }] : []),
+    { id: 'commodity-radar', label: 'Commodity Radar', icon: TrendingUp, countBadge: 'Nov Peak' },
+    { id: 'hot-leads', label: 'Hot Leads', icon: Flame, countBadge: '₹46.8Cr' },
     { id: 'report', label: 'Client Reports', icon: FileText },
   ];
 
   const MOBILE_NAV_LABELS: Record<string, string> = {
-    home: 'Home',
-    search: 'Leads',
     'jfll-customers': 'Customers',
+    apollo: 'Apollo',
     datamyne: 'DataMyne',
     tracker: 'Tracker',
+    'commodity-radar': 'Radar',
+    'hot-leads': 'Hot Leads',
     report: 'Reports',
   };
 
   return (
     <>
-      {/* 1. Desktop Leftmost 64px Dark Dock (Hidden on mobile < md) */}
+      {/* 1. Desktop Collapsible CRM Left Sidebar (64px icon rail <-> 220px labeled sidebar) */}
       <aside
-        className={`hidden md:flex w-16 h-screen flex-shrink-0 bg-dock flex-col items-center justify-between py-3.5 z-30 select-none border-r border-[#172244]/60 relative ${className}`}
+        className={`hidden md:flex ${isExpanded ? 'w-56' : 'w-16'} h-screen flex-shrink-0 bg-dock flex-col justify-between py-3.5 z-30 select-none border-r border-[#172244]/60 relative transition-all duration-200 ${className}`}
         aria-label="Application Dock Navigation"
       >
-        {/* Top Section: Brand Logo & Navigation */}
-        <div className="flex flex-col items-center w-full space-y-4">
-          {/* Jet Freight Logistics Brand Logo */}
-          <button
-            onClick={() => onNavChange?.('search')}
-            className="w-10 h-10 rounded-xl bg-white p-1 border border-slate-700/80 flex items-center justify-center shadow-md hover:border-apollo-400/50 hover:shadow-apollo-500/20 transition-all duration-200 group focus:outline-none focus:ring-2 focus:ring-apollo-400"
-            title="Jet Freight Logistics - Sourcing Portal"
-            aria-label="Jet Freight Home"
-          >
-            <img
-              src="/assets/jfll-logo.jpeg"
-              alt="Jet Freight Logistics"
-              className="w-full h-full object-contain"
-            />
-          </button>
+        {/* Top Section: Brand Logo, Collapse Toggle & Navigation */}
+        <div className={`flex flex-col ${isExpanded ? 'items-stretch' : 'items-center'} w-full space-y-4 overflow-y-auto no-scrollbar`}>
+          <div className={`flex items-center ${isExpanded ? 'justify-between px-3' : 'justify-center'} w-full gap-2`}>
+            <button
+              onClick={() => onNavChange?.('apollo')}
+              className="w-10 h-10 rounded-xl bg-white p-1 border border-slate-700/80 flex items-center justify-center shadow-md hover:border-apollo-400/50 hover:shadow-apollo-500/20 transition-all duration-200 group focus:outline-none focus:ring-2 focus:ring-apollo-400 shrink-0"
+              title="Jet Freight Logistics - Sourcing Portal"
+              aria-label="Jet Freight Home"
+            >
+              <img
+                src="/assets/jfll-logo.jpeg"
+                alt="Jet Freight Logistics"
+                className="w-full h-full object-contain"
+              />
+            </button>
+            {isExpanded && (
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-bold text-white truncate">JFLL LeadForge</div>
+                <div className="text-[10px] text-slate-400 truncate">CRM Navigation</div>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              title={isExpanded ? 'Collapse CRM sidebar' : 'Expand CRM sidebar'}
+              aria-label={isExpanded ? 'Collapse CRM sidebar' : 'Expand CRM sidebar'}
+              className="w-7 h-7 rounded-md flex items-center justify-center text-slate-400 hover:text-white hover:bg-dock-hover transition-colors shrink-0 cursor-pointer"
+            >
+              {isExpanded ? <PanelLeftClose className="w-4 h-4" /> : <PanelLeftOpen className="w-4 h-4" />}
+            </button>
+          </div>
 
-          {/* Primary Functional Navigation Icons */}
-          <nav className="flex flex-col items-center space-y-1.5 w-full px-2" aria-label="Main Navigation">
+          {/* Primary Functional Navigation */}
+          <nav
+            className={`flex flex-col ${isExpanded ? 'items-stretch px-2.5' : 'items-center px-2'} space-y-1.5 w-full`}
+            aria-label="Main Navigation"
+          >
             {PRIMARY_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
-              const isActive = activeNav === item.id;
+              const isActive =
+                item.id === 'apollo'
+                  ? activeNav === 'apollo' || activeNav === 'search' || activeNav === 'companies' || activeNav === 'people' || activeNav === 'home'
+                  : activeNav === item.id;
 
               return (
                 <button
@@ -164,17 +218,30 @@ export const AppDock: React.FC<AppDockProps> = ({
                   title={item.label}
                   aria-label={item.label}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`w-10 h-10 rounded-lg flex items-center justify-center transition-all duration-150 relative group focus:outline-none focus:ring-2 focus:ring-apollo-400 ${
+                  className={`${
+                    isExpanded ? 'w-full px-2.5 justify-between' : 'w-10 justify-center'
+                  } h-10 rounded-lg flex items-center transition-all duration-150 relative group focus:outline-none focus:ring-2 focus:ring-apollo-400 cursor-pointer ${
                     isActive
                       ? 'bg-apollo-500/20 text-[#3890FE] border border-apollo-500/30 shadow-sm'
                       : 'text-slate-400 hover:text-slate-100 hover:bg-dock-hover'
                   }`}
                 >
-                  <Icon
-                    className={`w-5 h-5 transition-transform duration-150 ${
-                      isActive ? 'scale-105 stroke-[2.25]' : 'group-hover:scale-105'
-                    }`}
-                  />
+                  <span className="flex items-center gap-2.5 min-w-0">
+                    <Icon
+                      className={`w-5 h-5 shrink-0 transition-transform duration-150 ${
+                        isActive ? 'scale-105 stroke-[2.25]' : 'group-hover:scale-105'
+                      }`}
+                    />
+                    {isExpanded && (
+                      <span className="text-xs font-semibold truncate">{item.label}</span>
+                    )}
+                  </span>
+
+                  {isExpanded && item.countBadge && (
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800/80 text-slate-300 shrink-0">
+                      {item.countBadge}
+                    </span>
+                  )}
 
                   {item.badge && item.badge > 0 && (
                     <span className="absolute top-1 right-1 px-1 min-w-[14px] h-[14px] rounded-full bg-apollo text-[9px] font-bold text-white flex items-center justify-center">

@@ -18,7 +18,7 @@ const COMMERCIAL_SNEHAL: UserSession = {
 };
 
 describe('TopHeader Navigation & Landing Tab', () => {
-  it('renders JFLL Customers as the first primary tab for Admins (Tyra/Deepak) and Apollo with badge 15.5M', () => {
+  it('renders JFLL Customers as the active section title for Admins (Tyra/Deepak) and Apollo when active', () => {
     const html = renderToString(
       <TopHeader
         activeTab="jfll-customers"
@@ -27,22 +27,22 @@ describe('TopHeader Navigation & Landing Tab', () => {
       />
     );
 
-    // Verify JFLL Customers tab is present and rendered first for admins
     expect(html).toContain('JFLL Customers');
     expect(html).toContain('2.7k');
     expect(html).toContain('aria-current="page"');
 
-    // Verify consolidated Apollo tab with 15.5M badge matching actual Parquet dataset scale
-    expect(html).toContain('Apollo');
-    expect(html).toContain('15.5M');
-
-    // Verify subsequent tabs
-    expect(html).toContain('DataMyne');
-    expect(html).toContain('37.3k');
-    expect(html).toContain('Client Reports');
+    const htmlApollo = renderToString(
+      <TopHeader
+        activeTab="apollo"
+        currentUser={ADMIN_TYRA}
+        onTabChange={() => {}}
+      />
+    );
+    expect(htmlApollo).toContain('Apollo');
+    expect(htmlApollo).toContain('15.5M');
   });
 
-  it('strictly hides JFLL Customers tab for non-admin salespeople and unauthenticated callers', () => {
+  it('strictly hides JFLL Customers for non-admin salespeople and unauthenticated callers', () => {
     const htmlSales = renderToString(
       <TopHeader
         activeTab="apollo"
@@ -52,7 +52,6 @@ describe('TopHeader Navigation & Landing Tab', () => {
     );
     expect(htmlSales).not.toContain('JFLL Customers');
     expect(htmlSales).toContain('Apollo');
-    expect(htmlSales).toContain('DataMyne');
 
     const htmlAnon = renderToString(
       <TopHeader
@@ -116,7 +115,7 @@ describe('TopHeader Navigation & Landing Tab', () => {
     expect(html).toContain('aria-current="page"');
   });
 
-  it('renders Hot Leads tab with ₹47.6Cr badge and handles active tab state', () => {
+  it('renders Hot Leads section title with ₹46.8Cr badge and handles active tab state', () => {
     const html = renderToString(
       <TopHeader
         activeTab="hot-leads"
@@ -124,7 +123,7 @@ describe('TopHeader Navigation & Landing Tab', () => {
       />
     );
     expect(html).toContain('Hot Leads');
-    expect(html).toContain('₹47.6Cr');
+    expect(html).toContain('₹46.8Cr');
     expect(html).toContain('aria-current="page"');
   });
 });

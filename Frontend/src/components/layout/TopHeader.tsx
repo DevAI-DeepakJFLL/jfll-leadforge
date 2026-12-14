@@ -29,7 +29,7 @@ const BASE_TOP_NAV_TABS: TopNavTab[] = [
   { id: 'apollo', label: 'Apollo', badge: '15.5M' },
   { id: 'datamyne', label: 'DataMyne', badge: '37.3k' },
   { id: 'commodity-radar', label: 'Commodity Radar', badge: 'Nov Peak' },
-  { id: 'hot-leads', label: 'Hot Leads', badge: '₹47.6Cr' },
+  { id: 'hot-leads', label: 'Hot Leads', badge: '₹46.8Cr' },
   { id: 'report', label: 'Client Reports' },
 ];
 
@@ -42,7 +42,7 @@ const JFLL_CUSTOMERS_TAB: TopNavTab = {
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
   activeTab = 'apollo',
-  onTabChange,
+  onTabChange: _onTabChange,
   searchQuery = '',
   onSearchChange,
   onSearchSubmit,
@@ -116,47 +116,27 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             />
           </div>
 
-          {/* Navigation Tabs with Horizontal Scroll */}
-          <nav
-            className="flex space-x-1 sm:space-x-2 h-14 items-center shrink-0 overflow-x-auto no-scrollbar scroll-smooth flex-nowrap min-w-0"
-            aria-label="Audience Entity Tabs"
-          >
-            {navTabs.map((tab) => {
-              const isActive =
-                tab.id === 'apollo'
-                  ? activeTab === 'apollo' || activeTab === 'companies' || activeTab === 'people'
-                  : activeTab === tab.id;
-              const badge = tab.badge;
+          {/* Active Section Title (sections are navigated from the left CRM sidebar) */}
+          <div className="flex items-center gap-2 min-w-0">
+            {(() => {
+              const normalizedId =
+                activeTab === 'companies' || activeTab === 'people' ? 'apollo' : activeTab;
+              const activeSection =
+                navTabs.find((t) => t.id === normalizedId) || navTabs[0];
               return (
-                <button
-                  key={tab.id}
-                  onClick={() => onTabChange?.(tab.id)}
-                  className={`relative h-14 px-2.5 sm:px-3.5 flex items-center text-xs sm:text-sm font-medium transition-colors focus:outline-none shrink-0 whitespace-nowrap min-h-[44px] ${
-                    isActive
-                      ? 'text-apollo font-semibold'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                  aria-current={isActive ? 'page' : undefined}
-                >
-                  <span>{tab.label}</span>
-                  {badge && (
-                    <span
-                      className={`ml-1 sm:ml-1.5 text-[10px] font-mono font-semibold px-1.5 py-0.2 rounded-full border ${
-                        isActive
-                          ? 'bg-blue-50 text-apollo border-apollo/30'
-                          : 'bg-slate-100 text-slate-500 border-slate-200'
-                      }`}
-                    >
-                      {badge}
+                <div className="flex items-center gap-2 min-w-0" aria-current="page">
+                  <span className="text-sm sm:text-base font-bold text-slate-900 truncate">
+                    {activeSection?.label || 'Apollo'}
+                  </span>
+                  {activeSection?.badge && (
+                    <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-apollo border border-apollo/30 shrink-0">
+                      {activeSection.badge}
                     </span>
                   )}
-                  {isActive && (
-                    <span className="absolute bottom-0 left-0 right-0 h-[2.5px] bg-apollo rounded-t-sm" />
-                  )}
-                </button>
+                </div>
               );
-            })}
-          </nav>
+            })()}
+          </div>
         </div>
 
         {/* Right: Search Bar & Action Buttons */}

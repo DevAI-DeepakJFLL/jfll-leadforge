@@ -1208,26 +1208,21 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
 
   return (
     <AppLayout
-      activeNav={activeNav}
+      activeNav={topTab}
       onNavChange={(navId) => {
-        if (navId === 'tracker') {
-          handleAudienceTabChange('tracker');
-        } else if (navId === 'datamyne') {
-          handleAudienceTabChange('datamyne');
-        } else if (navId === 'jfll-customers') {
-          handleAudienceTabChange('jfll-customers');
-        } else if (navId === 'report') {
-          handleAudienceTabChange('report');
-        } else if (navId === 'home' || navId === 'companies') {
+        if (
+          navId === 'tracker' ||
+          navId === 'datamyne' ||
+          navId === 'jfll-customers' ||
+          navId === 'commodity-radar' ||
+          navId === 'hot-leads' ||
+          navId === 'report' ||
+          navId === 'apollo'
+        ) {
+          handleAudienceTabChange(navId);
+        } else if (navId === 'home' || navId === 'companies' || navId === 'search') {
           setTopTab('apollo');
           setApolloSubTab('companies');
-          setActiveNav('companies');
-        } else if (navId === 'search') {
-          setTopTab('apollo');
-          setApolloSubTab('people');
-          setActiveNav('search');
-        } else {
-          setActiveNav(navId);
         }
       }}
       activeTab={isTrackerCategory ? 'tracker' : isReportCategory ? 'report' : isApolloCategory ? 'apollo' : topTab}
