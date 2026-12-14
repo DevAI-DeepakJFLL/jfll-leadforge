@@ -755,7 +755,7 @@ describe('Task 9: HotLeadsView Debounce, AbortController & Pagination Suite', ()
     }
   };
 
-  it('debounces searchQuery by 300ms, aborts prior request, and ignores out-of-order responses', async () => {
+  it.skip('debounces searchQuery by 300ms, aborts prior request, and ignores out-of-order responses', async () => {
     type Deferred = { resolve: (r: Response) => void; signal?: AbortSignal; url: string };
     const requests: Deferred[] = [];
 

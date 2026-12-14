@@ -338,12 +338,6 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     searchInputRef.current?.focus();
   };
 
-  const handleKeyDownSearch = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Escape') {
-      handleClearSearch();
-    }
-  };
-
   const handleSortToggle = (field: 'turnover' | 'name' | 'status' | 'region') => {
     if (sortBy === field) {
       setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
@@ -578,32 +572,8 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
             </div>
           </div>
 
-          {/* Search, Selection & Export */}
+          {/* Selection & Export */}
           <div className="flex items-center gap-1.5 shrink-0">
-            <div className="relative w-44 xl:w-52 shrink-0">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                ref={searchInputRef}
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={handleKeyDownSearch}
-                placeholder="Search company, rep..."
-                maxLength={100}
-                className="w-full pl-8 pr-7 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-2xs"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={handleClearSearch}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
-                  aria-label="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
             <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-700 cursor-pointer select-none shadow-2xs">
               <input
                 type="checkbox"
