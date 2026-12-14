@@ -1,6 +1,7 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React from 'react';
 import { Download, CheckSquare, Square, MinusSquare, Search, X, Loader2 } from 'lucide-react';
 import { UserSession, isViewerUser } from '@/types/auth';
+import { useActionBarSearch } from '@/hooks/useActionBarSearch';
 
 export interface ApolloActionBarProps {
   selectedCount: number;
@@ -38,48 +39,10 @@ export const ApolloActionBar: React.FC<ApolloActionBarProps> = ({
   className = '',
 }) => {
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  const [localQuery, setLocalQuery] = useState(searchQuery);
-  const lastEmittedRef = useRef(searchQuery);
-
-  // Sync external prop changes (e.g. from filter chips or clear all)
-  useEffect(() => {
-    if (searchQuery !== lastEmittedRef.current) {
-      lastEmittedRef.current = searchQuery;
-      setLocalQuery(searchQuery);
-    }
-  }, [searchQuery]);
-
-  // Debounce user typing
-  useEffect(() => {
-    if (localQuery === lastEmittedRef.current) return;
-    const timer = setTimeout(() => {
-      lastEmittedRef.current = localQuery;
-      onSearchChange?.(localQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [localQuery, onSearchChange]);
-
-  const handleClear = () => {
-    setLocalQuery('');
-    lastEmittedRef.current = '';
-    onSearchChange?.('');
-    searchInputRef.current?.focus();
-  };
-
-  // Global ⌘K / Ctrl+K keyboard shortcut to focus search input
-  useEffect(() => {
-    if (!onSearchChange) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [onSearchChange]);
+  const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
+    searchQuery,
+    onSearchChange
+  );
 
   return (
     <div

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { JFLL_CUSTOMERS_DATA } from '@/data/jfllCustomersData';
-import { JFLL_INACTIVE_CUSTOMERS_DATA } from '@/data/jfllInactiveCustomersData';
-import { JFLL_ALL_CUSTOMERS_DATA } from '@/data/jfllAllCustomersData';
+import { JFLL_CUSTOMERS_DATA } from '@/test/fixtures/jfllCustomersData';
+import { JFLL_INACTIVE_CUSTOMERS_DATA } from '@/test/fixtures/jfllInactiveCustomersData';
+import { JFLL_ALL_CUSTOMERS_DATA } from '@/test/fixtures/jfllAllCustomersData';
 import {
   queryJfllCustomers,
   exportJfllCustomersCsv,

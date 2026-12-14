@@ -15,8 +15,8 @@ import {
   getDatamyneSubcategoryFacets,
 } from '@/services/datamyneService';
 import { normalizeCityString, MAX_CITY_NORM_CACHE, getCityNormCacheSize, clearCityNormCache } from '@/utils/cityUtils';
+import { DatamyneLeadSchema } from '@/test/schemas/datamyneLead';
 import {
-  DatamyneLeadSchema,
   DatamyneLead,
   CATEGORY_TO_TAB_MAP,
   TAB_TO_CATEGORY_MAP,

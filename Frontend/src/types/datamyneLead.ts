@@ -1,36 +1,30 @@
-import { z } from 'zod';
-
-export const DatamyneLeadSchema = z.object({
-  id: z.string(),
-  company_name: z.string(),
-  country: z.string().default('India'),
-  role: z.string(), // "Exporter" | "Importer" | "Both"
-  transport_mode: z.enum(['Air', 'Ocean', 'Air & Ocean']).default('Air'),
-  category: z.string(), // "Perishables" | "Pharma & Healthcare" | "Textiles & Apparel" | ...
-  subcategory: z.string(), // e.g. "Fresh Produce", "Fabrics & Technical Textiles"
-  contact_type: z.string(), // "Both Phone & Email" | "Phone only" | "Email only" | "Missing Phone & Email"
-  phone: z.string().default(''),
-  email: z.string().default(''),
-  tax_id: z.string().default(''),
-  city: z.string().default(''),
-  address: z.string().default(''),
-  pin_code: z.string().default(''),
-  directors: z.string().default(''),
-  trade_lanes: z.string().default(''),
-  top_hs_codes: z.string().default(''),
-  total_shipments: z.number().default(0),
-  total_value_usd: z.number().default(0),
-  total_weight_kg: z.number().optional(),
-  website: z.string().optional(),
-  linked_partners: z.string().optional(),
-  latest_activity_date: z.string().default(''),
-  dataset_type: z.enum(['valid', 'missing']).default('valid'),
-});
-
-export type DatamyneLead = Omit<z.infer<typeof DatamyneLeadSchema>, 'country'> & {
+export interface DatamyneLead {
+  id: string;
+  company_name: string;
   country?: string;
+  role: string; // "Exporter" | "Importer" | "Both"
+  transport_mode: TransportMode;
+  category: string; // "Perishables" | "Pharma & Healthcare" | "Textiles & Apparel" | ...
+  subcategory: string; // e.g. "Fresh Produce", "Fabrics & Technical Textiles"
+  contact_type: string; // "Both Phone & Email" | "Phone only" | "Email only" | "Missing Phone & Email"
+  phone: string;
+  email: string;
+  tax_id: string;
+  city: string;
+  address: string;
+  pin_code: string;
+  directors: string;
+  trade_lanes: string;
+  top_hs_codes: string;
+  total_shipments: number;
+  total_value_usd: number;
+  total_weight_kg?: number;
+  website?: string;
+  linked_partners?: string;
+  latest_activity_date: string;
+  dataset_type: 'valid' | 'missing';
   _normCity?: string;
-};
+}
 
 export type TransportMode = 'Air' | 'Ocean' | 'Air & Ocean';
 

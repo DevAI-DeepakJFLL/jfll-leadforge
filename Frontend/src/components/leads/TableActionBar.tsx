@@ -7,6 +7,7 @@ import {
   X,
 } from 'lucide-react';
 import { UserSession, isViewerUser } from '@/types/auth';
+import { useActionBarSearch } from '@/hooks/useActionBarSearch';
 
 export interface TableActionBarProps {
   selectedCount: number;
@@ -50,35 +51,11 @@ export const TableActionBar: React.FC<TableActionBarProps> = ({
   const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
   const [activeMenu, setActiveMenu] = useState<'select' | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-
-  const [localQuery, setLocalQuery] = useState(searchQuery);
-  const lastEmittedRef = useRef(searchQuery);
-
-  // Sync external prop changes (e.g. from filter chips or clear all)
-  useEffect(() => {
-    if (searchQuery !== lastEmittedRef.current) {
-      lastEmittedRef.current = searchQuery;
-      setLocalQuery(searchQuery);
-    }
-  }, [searchQuery]);
-
-  // Debounce user typing
-  useEffect(() => {
-    if (localQuery === lastEmittedRef.current) return;
-    const timer = setTimeout(() => {
-      lastEmittedRef.current = localQuery;
-      onSearchChange?.(localQuery);
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [localQuery, onSearchChange]);
-
-  const handleClear = () => {
-    setLocalQuery('');
-    lastEmittedRef.current = '';
-    onSearchChange?.('');
-    searchInputRef.current?.focus();
-  };
+  const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
+    searchQuery,
+    onSearchChange,
+    { enableShortcut: false }
+  );
 
   const hasSelection = selectedCount > 0;
 

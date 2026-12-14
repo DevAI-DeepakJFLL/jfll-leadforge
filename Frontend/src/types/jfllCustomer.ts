@@ -1,27 +1,23 @@
-import { z } from 'zod';
-
-export const JfllCustomerSchema = z.object({
-  id: z.string(),
-  fullName: z.string(),
-  territory: z.string().default('All Territories'),
-  contactPersonName: z.string().nullable().default(null),
-  mobileNumber: z.string().nullable().default(null),
-  email: z.string().nullable().default(null),
-  status: z.enum(['Active', 'Not Active']).default('Active'),
-  customerGroup: z.string(),
-  type: z.string(),
-  inDataMyne: z.boolean().optional(),
-  creditStatus: z.string().nullable().optional(),
-  salesPerson: z.string().nullable().optional(),
-  businessLast3m: z.number().nullable().optional(),
-  totalBusinessTillDate: z.number().nullable().optional(),
-  groupTotalBusiness: z.number().nullable().optional(),
-  coReps: z.string().nullable().optional(),
-  mergedCount: z.number().optional(),
-  mergedAliases: z.array(z.record(z.string(), z.any())).nullable().optional(),
-});
-
-export type JfllCustomer = z.infer<typeof JfllCustomerSchema>;
+export interface JfllCustomer {
+  id: string;
+  fullName: string;
+  territory: string;
+  contactPersonName: string | null;
+  mobileNumber: string | null;
+  email: string | null;
+  status: 'Active' | 'Not Active';
+  customerGroup: string;
+  type: string;
+  inDataMyne?: boolean;
+  creditStatus?: string | null;
+  salesPerson?: string | null;
+  businessLast3m?: number | null;
+  totalBusinessTillDate?: number | null;
+  groupTotalBusiness?: number | null;
+  coReps?: string | null;
+  mergedCount?: number;
+  mergedAliases?: Record<string, any>[] | null;
+}
 
 export type JfllCustomerTabType =
   | 'all'

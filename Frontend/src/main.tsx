@@ -3,7 +3,6 @@ import ReactDOM from 'react-dom/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import App from '@/App';
 import '@/styles/globals.css';
-import { initMocks } from '@/mocks/browser';
 import { initGlobalErrorLogging } from '@/utils/logger';
 import {
   isAutomatedBrowser,
@@ -21,6 +20,13 @@ const queryClient = new QueryClient({
     },
   },
 });
+
+async function initMocks() {
+  if (import.meta.env.DEV) {
+    const { initMocks: startMocks } = await import('@/mocks/browser');
+    return startMocks();
+  }
+}
 
 async function renderApp() {
   initGlobalErrorLogging();

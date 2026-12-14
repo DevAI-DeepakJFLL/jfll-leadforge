@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { queryDatamyneLeads, exportDatamyneLeadsCsv } from '@/services/datamyneService';
-import { DatamyneLeadSchema } from '@/types/datamyneLead';
+import { DatamyneLeadSchema } from '@/test/schemas/datamyneLead';
 
 describe('DataMyne Brazil Dataset Integration', () => {
   it('filters leads by country Brazil', () => {

@@ -1,8 +1,8 @@
 import React from 'react';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
+import { DatamyneLeadSchema } from '@/test/schemas/datamyneLead';
 import {
-  DatamyneLeadSchema,
   DatamyneLead,
   TURKEY_CITIES,
   TURKEY_CORRIDORS,

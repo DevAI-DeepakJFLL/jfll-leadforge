@@ -1,87 +1,75 @@
-import { z } from 'zod';
+export type LeadStatus = 'NET NEW' | 'COLD' | 'IN SEQUENCE';
 
-export const LeadStatusSchema = z.enum(['NET NEW', 'COLD', 'IN SEQUENCE']);
-export type LeadStatus = z.infer<typeof LeadStatusSchema>;
+export type AudienceTab = 'all' | 'new';
 
-export const AudienceTabSchema = z.enum(['all', 'new']);
-export type AudienceTab = z.infer<typeof AudienceTabSchema>;
+export interface Lead {
+  id: string;
+  name: string;
+  title: string;
+  company: string;
+  companyLogo: string;
+  logoBgColor?: string;
+  logoTextColor?: string;
+  logoInitials?: string;
+  industry: string;
+  department?: string;
+  status: LeadStatus;
+  location: string;
+  city?: string;
+  state?: string;
+  country?: string;
+  email: string;
+  phone: string;
+  workPhone?: string;
+  linkedin?: string;
+  employees: string;
+  revenue: string;
+  funding: string;
+  technologies?: string[];
+  jobChange?: boolean;
+  createdAt?: string;
+  decisionMaker?: boolean;
+  seniority?: string;
+  employeeCount?: number;
+}
 
-export const LeadSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  title: z.string(),
-  company: z.string(),
-  companyLogo: z.string().default(''),
-  logoBgColor: z.string().optional(),
-  logoTextColor: z.string().optional(),
-  logoInitials: z.string().optional(),
-  industry: z.string(),
-  department: z.string().optional(),
-  status: LeadStatusSchema,
-  location: z.string(),
-  city: z.string().optional(),
-  state: z.string().optional(),
-  country: z.string().optional(),
-  email: z.string(),
-  phone: z.string(),
-  workPhone: z.string().optional(),
-  linkedin: z.string().optional(),
-  employees: z.string(),
-  revenue: z.string(),
-  funding: z.string(),
-  technologies: z.array(z.string()).optional(),
-  jobChange: z.boolean().optional(),
-  createdAt: z.string().optional(),
-  decisionMaker: z.boolean().optional(),
-  seniority: z.string().optional(),
-  employeeCount: z.number().optional(),
-});
+export interface FilterParams {
+  q?: string;
+  organizationId?: string;
+  company?: string;
+  domain?: string;
+  jobTitles?: string[];
+  departments?: string[];
+  seniority?: string[];
+  locations?: string[];
+  industries?: string[];
+  status?: LeadStatus[];
+  companySize?: string[];
+  logisticsOnly?: boolean;
+  decisionMakersOnly?: boolean;
+  hasEmailOnly?: boolean;
+  hasLinkedinOnly?: boolean;
+  page: number;
+  limit: number;
+  sortBy?: string;
+  sortOrder: 'asc' | 'desc';
+  tab: AudienceTab;
+}
 
-export type Lead = z.infer<typeof LeadSchema>;
+export interface AudienceCounts {
+  all: number;
+  new: number;
+}
 
-export const FilterParamsSchema = z.object({
-  q: z.string().optional(),
-  organizationId: z.string().optional(),
-  company: z.string().optional(),
-  domain: z.string().optional(),
-  jobTitles: z.array(z.string()).optional(),
-  departments: z.array(z.string()).optional(),
-  seniority: z.array(z.string()).optional(),
-  locations: z.array(z.string()).optional(),
-  industries: z.array(z.string()).optional(),
-  status: z.array(LeadStatusSchema).optional(),
-  companySize: z.array(z.string()).optional(),
-  logisticsOnly: z.boolean().optional(),
-  decisionMakersOnly: z.boolean().optional(),
-  hasEmailOnly: z.boolean().optional(),
-  hasLinkedinOnly: z.boolean().optional(),
-  page: z.number().int().positive().default(1),
-  limit: z.number().int().positive().default(25),
-  sortBy: z.string().optional(),
-  sortOrder: z.enum(['asc', 'desc']).default('asc'),
-  tab: AudienceTabSchema.default('all'),
-});
-
-export type FilterParams = z.infer<typeof FilterParamsSchema>;
-
-export const AudienceCountsSchema = z.object({
-  all: z.number(),
-  new: z.number(),
-});
-
-export type AudienceCounts = z.infer<typeof AudienceCountsSchema>;
-
-export const LeadsResponseSchema = z.object({
-  items: z.array(LeadSchema),
-  totalEstimate: z.number(),
-  totalFormatted: z.string(),
-  page: z.number(),
-  limit: z.number(),
-  totalPages: z.number(),
-  audienceCounts: AudienceCountsSchema,
-});
-
-export type LeadsResponse = z.infer<typeof LeadsResponseSchema>;
+export interface LeadsResponse {
+  items: Lead[];
+  totalEstimate: number;
+  totalFormatted: string;
+  page: number;
+  limit: number;
+  totalPages: number;
+  audienceCounts: AudienceCounts;
+}
 
 export interface FilterOption {
   value: string;
