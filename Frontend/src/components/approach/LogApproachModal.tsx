@@ -11,7 +11,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  ALL_SALES_ACTIONS,
   ApproachEntityType,
   FUNNEL_RANKS,
   MANDATORY_NOTE_STATUSES,
@@ -45,7 +44,6 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
   const { showToast } = useToast();
   const session = getStoredSession();
 
-  const [action, setAction] = useState<SalesAction>('Called customer');
   const [selectedStatus, setSelectedStatus] = useState<SalesStatus>(currentStatus);
   const [note, setNote] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -55,7 +53,6 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setSelectedStatus(currentStatus);
-      setAction('Called customer');
       setNote('');
       setErrorMessage(null);
     }
@@ -95,21 +92,36 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
     }
 
     setIsSubmitting(true);
+    const derivedAction: SalesAction =
+      selectedStatus === 'Report Sent'
+        ? 'Sent report'
+        : selectedStatus === 'In Progress' || selectedStatus === 'Working on It'
+        ? 'Follow-up scheduled'
+        : selectedStatus === 'On Hold' || selectedStatus === 'No Response' || selectedStatus === 'Not Interested'
+        ? 'Other'
+        : 'Called customer';
     try {
       const result = await logApproachActivity(entityType, entityId, {
-        action,
+        action: derivedAction,
         status: selectedStatus,
         note: trimmedNote || null,
         company_name: companyName,
       });
 
+      const statusLabel =
+        selectedStatus === 'Report Sent'
+          ? 'Report Generated'
+          : selectedStatus === 'On Hold'
+          ? 'On Hold / No Response'
+          : selectedStatus;
+
       if (result.is_offline_pending) {
         showToast(
-          `Logged approach: ${action} (${selectedStatus}) (Saved offline, will sync when online)`,
+          `Logged: ${statusLabel} (Saved offline, will sync when online)`,
           'warning'
         );
       } else {
-        showToast(`Logged approach: ${action} (${selectedStatus})`, 'success');
+        showToast(`Logged: ${statusLabel}`, 'success');
       }
       onSuccess?.(result.current_status);
       onClose();
@@ -165,34 +177,11 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
             <SalesStatusBadge status={currentStatus} size="sm" />
           </div>
 
-          {/* Action Dropdown */}
-          <div>
-            <label htmlFor="approach-action-select" className="block text-xs font-semibold text-slate-800 mb-1.5">
-              Action Performed <span className="text-rose-500">*</span>
-            </label>
-            <div className="relative">
-              <select
-                id="approach-action-select"
-                value={action}
-                onChange={(e) => setAction(e.target.value as SalesAction)}
-                className="w-full appearance-none px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium text-slate-800 shadow-xs focus:outline-none focus:ring-2 focus:ring-apollo/20 focus:border-apollo transition-all cursor-pointer"
-                required
-              >
-                {ALL_SALES_ACTIONS.map((act) => (
-                  <option key={act} value={act}>
-                    {act}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            </div>
-          </div>
-
-          {/* Status Dropdown */}
+          {/* Stage / Outcome Dropdown */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label htmlFor="approach-status-select" className="block text-xs font-semibold text-slate-800">
-                New Status <span className="text-rose-500">*</span>
+                Stage / Outcome <span className="text-rose-500">*</span>
               </label>
               {/* Direction Indicator Badge */}
               {selectedStatus !== currentStatus && (
@@ -230,18 +219,14 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
                 required
               >
                 <optgroup label="Active Pipeline">
-                  {['Not Contacted', 'Contacted', 'Report Sent', 'Working on It', 'In Progress'].map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
+                  <option value="Not Contacted">Not Contacted</option>
+                  <option value="Contacted">Contacted</option>
+                  <option value="Report Sent">Report Generated</option>
+                  <option value="In Progress">In Progress</option>
                 </optgroup>
                 <optgroup label="Paused / Disqualified">
-                  {['On Hold', 'No Response', 'Not Interested'].map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
+                  <option value="On Hold">On Hold / No Response</option>
+                  <option value="Not Interested">Not Interested</option>
                 </optgroup>
               </select>
               <ChevronDown className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
