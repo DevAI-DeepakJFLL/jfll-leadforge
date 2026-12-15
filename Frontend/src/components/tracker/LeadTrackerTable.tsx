@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_TRACKER_STATUSES,
+  getTrackerStatusLabel,
   LeadTrackerItem,
   RoutingType,
   TrackerFollowupStatus,
@@ -444,7 +445,7 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                       >
                         {ALL_TRACKER_STATUSES.map((st) => (
                           <option key={st} value={st} className="bg-white text-slate-900 font-normal">
-                            {st}
+                            {getTrackerStatusLabel(st)}
                           </option>
                         ))}
                       </select>

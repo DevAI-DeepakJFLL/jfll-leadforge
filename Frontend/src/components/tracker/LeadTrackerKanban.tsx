@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   ALL_TRACKER_STATUSES,
+  getTrackerStatusLabel,
   LeadTrackerItem,
   RoutingType,
   TrackerStatus,
@@ -385,7 +386,7 @@ export const LeadTrackerKanbanCardBase: React.FC<LeadTrackerKanbanCardProps> = (
             >
               {ALL_TRACKER_STATUSES.map((st) => (
                 <option key={st} value={st}>
-                  {st}
+                  {getTrackerStatusLabel(st)}
                 </option>
               ))}
             </select>

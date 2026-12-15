@@ -42,6 +42,11 @@ export const ACTIVE_TRACKER_STATUSES: readonly TrackerStatus[] = [
   'On Hold',
 ];
 
+export function getTrackerStatusLabel(status: TrackerStatus | string): string {
+  if (status === 'Quoted') return 'Report Generated';
+  return status;
+}
+
 export type TransportMode =
   | 'Air Freight'
   | 'Ocean FCL'
