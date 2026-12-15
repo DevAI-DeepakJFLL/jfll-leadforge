@@ -4,7 +4,6 @@ import {
   Search,
   X,
   Building2,
-  UserCheck,
   FileText,
   Ship,
   ArrowUpDown,
@@ -1169,42 +1168,24 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onLogApproach(lead)}
-                                className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-indigo-700 hover:bg-indigo-50 shadow-2xs transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 text-[11px] font-semibold whitespace-nowrap shadow-2xs transition-colors cursor-pointer"
                                 title="Log Sales Activity"
                                 aria-label={`Log sales activity for ${lead.customerName}`}
                               >
-                                <PhoneCall className="w-3.5 h-3.5 text-indigo-600" />
+                                <PhoneCall className="w-3 h-3 text-indigo-600 shrink-0" />
+                                <span>Log</span>
                               </button>
                             )}
                             <button
                               type="button"
                               onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
-                              className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 shadow-2xs transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100 text-[11px] font-semibold whitespace-nowrap shadow-2xs transition-colors cursor-pointer"
                               title="Generate Client Report"
                               aria-label={`Generate report for ${lead.customerName}`}
                             >
-                              <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                              <FileText className="w-3 h-3 text-emerald-600 shrink-0" />
+                              <span>Report</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => onFindInApollo?.(lead.customerName)}
-                              className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-purple-700 hover:bg-purple-50 shadow-2xs transition-colors cursor-pointer"
-                              title="Search in Apollo"
-                              aria-label={`Search ${lead.customerName} in Apollo`}
-                            >
-                              <UserCheck className="w-3.5 h-3.5 text-purple-600" />
-                            </button>
-                            {lead.datamyneTradeActivity && lead.datamyneTradeActivity !== '-' && (
-                              <button
-                                type="button"
-                                onClick={() => onFindInDatamyne?.(lead.customerName)}
-                                className="p-1.5 rounded-md border border-slate-200 bg-white text-slate-600 hover:text-blue-700 hover:bg-blue-50 shadow-2xs transition-colors cursor-pointer"
-                                title="DataMyne Shipments"
-                                aria-label={`View DataMyne shipments for ${lead.customerName}`}
-                              >
-                                <Ship className="w-3.5 h-3.5 text-blue-600" />
-                              </button>
-                            )}
                           </div>
                         </td>
                       </tr>

@@ -681,9 +681,9 @@ export const HotLeadDetailDrawer: React.FC<HotLeadDetailDrawerProps> = ({
           <button
             type="button"
             onClick={() => onNavigateToReport?.(lead.customerName, String(lead.srNo), 'hot_leads')}
-            className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-2xs"
+            className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white transition-colors shadow-2xs whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <FileText className="w-4 h-4" />
+            <FileText className="w-4 h-4 shrink-0" />
             <span>Generate Client Report</span>
           </button>
 
