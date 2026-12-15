@@ -62,6 +62,18 @@
   }
 
   /* Tabular numerics across tables, metrics, and currency to eliminate cross-font digit jitter */
+  select {
+    background-color: #ffffff;
+    color: #0f294a;
+    color-scheme: light;
+  }
+
+  select option,
+  select optgroup {
+    background-color: #ffffff;
+    color: #0f294a;
+  }
+
   table,
   .tabular-nums,
   [data-tabular-nums] {

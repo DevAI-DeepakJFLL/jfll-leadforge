@@ -381,7 +381,7 @@ export const LeadTrackerKanbanCardBase: React.FC<LeadTrackerKanbanCardProps> = (
               }}
               aria-label={`Change stage for ${lead.company_name}`}
               data-testid={`kanban-stage-select-${lead.id}`}
-              className="w-full text-[10px] font-medium py-1 pl-2 pr-5 rounded-md border border-slate-200 bg-slate-50 text-slate-700 truncate appearance-none cursor-pointer hover:border-slate-300 focus:outline-hidden focus:ring-1 focus:ring-blue-500"
+              className="w-full text-[10px] font-medium py-1 pl-2 pr-5 rounded-md border border-slate-300 bg-white text-blue-950 truncate appearance-none cursor-pointer hover:border-blue-800 focus:outline-hidden focus:ring-1 focus:ring-blue-800"
             >
               {ALL_TRACKER_STATUSES.map((st) => (
                 <option key={st} value={st}>

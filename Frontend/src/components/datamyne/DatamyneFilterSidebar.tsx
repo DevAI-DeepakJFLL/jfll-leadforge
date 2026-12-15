@@ -743,7 +743,7 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
             <select
               value={filters.minShipments || 0}
               onChange={(e) => setMinShipments(Number(e.target.value))}
-              className="w-full text-xs p-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:ring-1 focus:ring-apollo"
+              className="w-full text-xs p-1.5 bg-white border border-slate-300 rounded-md text-blue-950 focus:outline-none focus:ring-1 focus:ring-blue-800 focus:border-blue-800"
             >
               <option value="0">All Volumes</option>
               <option value="10">10+ Shipments</option>
@@ -759,7 +759,7 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
             <select
               value={filters.minTradedValueUsd || 0}
               onChange={(e) => setMinTradedValueUsd(Number(e.target.value))}
-              className="w-full text-xs p-1.5 bg-slate-50 border border-slate-200 rounded-md text-slate-800 focus:outline-none focus:ring-1 focus:ring-apollo"
+              className="w-full text-xs p-1.5 bg-white border border-slate-300 rounded-md text-blue-950 focus:outline-none focus:ring-1 focus:ring-blue-800 focus:border-blue-800"
             >
               <option value="0">All Values</option>
               <option value="100000">$100k+ Traded</option>
