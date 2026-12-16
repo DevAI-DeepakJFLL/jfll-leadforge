@@ -21,6 +21,7 @@ import {
   ALL_ROUTING_TYPES,
   ALL_TRACKER_STATUSES,
   ALL_TRANSPORT_MODES,
+  getTrackerStatusLabel,
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   LeadTrackerUpdatePayload,
@@ -555,7 +556,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                     >
                       {ALL_TRACKER_STATUSES.map((st) => (
                         <option key={st} value={st}>
-                          {st}
+                          {getTrackerStatusLabel(st)}
                         </option>
                       ))}
                     </select>
@@ -900,10 +901,10 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                             onChange={(e) => setTouchNewStatus(e.target.value as TrackerStatus | '')}
                             className="w-full text-xs px-2.5 py-1.5 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
                           >
-                            <option value="">Keep current ({lead.status})</option>
+                            <option value="">Keep current ({getTrackerStatusLabel(lead.status)})</option>
                             {ALL_TRACKER_STATUSES.map((st) => (
                               <option key={st} value={st}>
-                                {st}
+                                {getTrackerStatusLabel(st)}
                               </option>
                             ))}
                           </select>

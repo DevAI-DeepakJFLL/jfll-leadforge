@@ -79,6 +79,12 @@ export const MANDATORY_NOTE_STATUSES = new Set<SalesStatus>([
   'Not Interested',
 ]);
 
+export function getSalesStatusLabel(status: SalesStatus | string): string {
+  if (status === 'Report Sent') return 'Report Generated';
+  if (status === 'On Hold') return 'On Hold / No Response';
+  return status;
+}
+
 export interface ApproachLogEntry {
   id: string;
   action: SalesAction;

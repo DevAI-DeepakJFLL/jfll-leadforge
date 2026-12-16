@@ -12,10 +12,8 @@ import { JfllCustomerFilterSidebar } from '@/components/jfll/JfllCustomerFilterS
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { DatamyneLead } from '@/types/datamyneLead';
 import {
-  ALL_SALES_ACTIONS,
   FUNNEL_RANKS,
   MANDATORY_NOTE_STATUSES,
-  STANDARD_SELECTABLE_STATUSES,
 } from '@/types/approachLog';
 import {
   convertClientToActive,
@@ -147,15 +145,13 @@ describe('Sales Approach & Active Conversion Suite', () => {
       expect(html).toContain('Acme Global Logistics');
       expect(html).toContain('Current Status:');
 
-      // Verify all 10 actions exist as select options
-      for (const action of ALL_SALES_ACTIONS) {
-        expect(html).toContain(`value="${action}"`);
-      }
-
-      // Verify 8 standard selectable statuses exist
-      for (const st of STANDARD_SELECTABLE_STATUSES) {
+      // Verify consolidated single Stage / Outcome dropdown options and aligned labels
+      expect(html).toContain('Stage / Outcome');
+      for (const st of ['Not Contacted', 'Contacted', 'Report Sent', 'In Progress', 'On Hold', 'Not Interested']) {
         expect(html).toContain(`value="${st}"`);
       }
+      expect(html).toContain('Report Generated');
+      expect(html).toContain('On Hold / No Response');
 
       // Verify semantic optgroups for pipeline clarity
       expect(html).toContain('<optgroup label="Active Pipeline">');

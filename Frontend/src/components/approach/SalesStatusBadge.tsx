@@ -9,7 +9,7 @@ import {
   UserX,
   XCircle,
 } from 'lucide-react';
-import { SalesStatus } from '@/types/approachLog';
+import { getSalesStatusLabel, SalesStatus } from '@/types/approachLog';
 
 interface SalesStatusBadgeProps {
   status: SalesStatus | string | null | undefined;
@@ -56,10 +56,10 @@ export const SalesStatusBadge: React.FC<SalesStatusBadgeProps> = ({
       return (
         <span
           className={`inline-flex items-center gap-1.5 font-medium rounded-full bg-cyan-50 text-cyan-800 border border-cyan-200 shadow-xs whitespace-nowrap ${sizeClasses} ${className}`}
-          title="Status: Report Sent"
+          title={`Status: ${getSalesStatusLabel('Report Sent')}`}
         >
           {showIcon && <FileCheck className={`${iconSizeClass} text-cyan-600 shrink-0`} />}
-          <span>Report Sent</span>
+          <span>{getSalesStatusLabel('Report Sent')}</span>
         </span>
       );
 
@@ -94,10 +94,10 @@ export const SalesStatusBadge: React.FC<SalesStatusBadgeProps> = ({
       return (
         <span
           className={`inline-flex items-center gap-1.5 font-medium rounded-full bg-orange-50 text-orange-800 border border-orange-200 shadow-xs whitespace-nowrap ${sizeClasses} ${className}`}
-          title="Status: On Hold"
+          title={`Status: ${getSalesStatusLabel('On Hold')}`}
         >
           {showIcon && <Clock className={`${iconSizeClass} text-orange-500 shrink-0`} />}
-          <span>On Hold</span>
+          <span>{getSalesStatusLabel('On Hold')}</span>
         </span>
       );
 

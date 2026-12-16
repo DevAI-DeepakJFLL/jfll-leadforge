@@ -1,6 +1,6 @@
 import React, { useMemo, useCallback } from 'react';
 import { Check } from 'lucide-react';
-import { ALL_SALES_STATUSES, SalesStatus } from '@/types/approachLog';
+import { ALL_SALES_STATUSES, getSalesStatusLabel, SalesStatus } from '@/types/approachLog';
 
 export interface CompactSalesApproachFilterProps {
   selectedStatuses: string[];
@@ -228,13 +228,13 @@ export const CompactSalesApproachFilter: React.FC<CompactSalesApproachFilterProp
                   ? `${meta.activeBg} ${meta.activeBorder} ${meta.activeText} font-semibold shadow-2xs`
                   : 'bg-white border-slate-200/90 text-slate-600 hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900'
               }`}
-              title={`Filter by: ${status}`}
+              title={`Filter by: ${getSalesStatusLabel(status)}`}
             >
               <span
                 className={`w-1.5 h-1.5 rounded-full shrink-0 ${meta.dotColor}`}
                 aria-hidden="true"
               />
-              <span className="leading-tight">{status}</span>
+              <span className="leading-tight">{getSalesStatusLabel(status)}</span>
               {isSelected && (
                 <Check
                   className="w-2.5 h-2.5 text-current shrink-0 stroke-[2.5]"

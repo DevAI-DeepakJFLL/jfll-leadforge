@@ -13,6 +13,7 @@ import {
 import {
   ApproachEntityType,
   FUNNEL_RANKS,
+  getSalesStatusLabel,
   MANDATORY_NOTE_STATUSES,
   SalesAction,
   SalesStatus,
@@ -108,12 +109,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
         company_name: companyName,
       });
 
-      const statusLabel =
-        selectedStatus === 'Report Sent'
-          ? 'Report Generated'
-          : selectedStatus === 'On Hold'
-          ? 'On Hold / No Response'
-          : selectedStatus;
+      const statusLabel = getSalesStatusLabel(selectedStatus);
 
       if (result.is_offline_pending) {
         showToast(
