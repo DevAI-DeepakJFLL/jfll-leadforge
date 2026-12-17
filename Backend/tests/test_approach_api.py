@@ -608,7 +608,8 @@ def test_bulk_statuses_augments_from_lead_tracker_sqlite_and_dsql(tmp_path, monk
         {
             "company_name": "SQLite Only Freight Co",
             "branch": "Mumbai",
-            "assigned_to": "Edward",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
             "status": "Quoted",
             "feedback_notes": "Quoted BOM-HAM",
             "linked_entity_type": "datamyne",
@@ -645,10 +646,10 @@ def test_bulk_statuses_augments_from_lead_tracker_sqlite_and_dsql(tmp_path, monk
     conn.execute(
         """
         INSERT INTO lead_tracker_items (
-            id, company_name, branch, assigned_to, assigned_date, status, transport_mode, routing_type,
+            id, company_name, branch, assigned_to, assigned_to_email, assigned_date, status, transport_mode, routing_type,
             feedback_notes, linked_entity_type, linked_entity_id, created_at, updated_at, is_archived
         ) VALUES (
-            'trk_dsql_bulk_1', 'DSQL Tracker Co', 'Mumbai', 'Edward', '2026-12-01', 'Quoted', 'Air Freight', 'Freehand',
+            'trk_dsql_bulk_1', 'DSQL Tracker Co', 'Mumbai', 'Snehal Birje', 'snehal.birje@jfll.com', '2026-12-01', 'Quoted', 'Air Freight', 'Freehand',
             'Tracker quote note', 'datamyne', 'dm_dsql_tracker_only', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z', FALSE
         )
         """
@@ -820,7 +821,7 @@ def test_bulk_statuses_scopes_tracker_leads_to_owner_and_supports_entity_ids(tmp
     body_snehal = res_snehal.json()
     assert "dm_snehal_only" in body_snehal["statuses"]
     assert body_snehal["notes"].get("dm_snehal_only") == "Snehal private note"
-    assert "dm_akash_only" in body_snehal["statuses"]
+    assert "dm_akash_only" not in body_snehal["statuses"]
     assert "dm_akash_only" not in body_snehal["notes"]
     assert "akash bulk shipper" not in body_snehal["company_notes"]
 
@@ -835,48 +836,67 @@ def test_bulk_statuses_scopes_tracker_leads_to_owner_and_supports_entity_ids(tmp
     assert "dm_snehal_only" not in body_admin["statuses"]
 
 
-def test_sync_to_lead_tracker_preserves_owner_status_and_notes_when_teammate_logs(tmp_path, monkeypatch):
-    """Non-owner logging on an assigned lead appends timeline activity without overwriting owner status or notes."""
+def test_sync_to_lead_tracker_creates_per_user_rows_and_isolates_logs(tmp_path, monkeypatch):
+    """Akash and Snehal each get their own tracker row and see only their own approach logs; Admin sees both."""
     from src.api.auth import create_token
-    from src.api.lead_tracker_db import create_lead, get_lead_by_id, init_db
+    from src.api.lead_tracker_db import get_all_leads, get_lead_by_id, init_db
 
-    db_file = tmp_path / "tracker_owner_preserve.db"
+    db_file = tmp_path / "tracker_per_user.db"
     init_db(db_file)
     monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
 
-    lead = create_lead(
-        {
-            "company_name": "Overlap Guard Logistics",
-            "assigned_to": "Akash Dhara",
-            "assigned_to_email": "akash.dhara@jfll.com",
-            "status": "Contacted",
-            "linked_entity_type": "hot_leads",
-            "linked_entity_id": "401",
-            "feedback_notes": "Akash rate discussion note",
-        },
-        db_path=db_file,
-    )
-
+    tok_akash, _ = create_token({"sub": "akash.dhara@jfll.com", "name": "Akash Dhara", "role": "Operations"})
     tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
-    res = client.post(
+    tok_deepak, _ = create_token({"sub": "deepak@jfll.com", "name": "Deepak Naidu", "role": "Tech Lead"})
+
+    res_a = client.post(
         "/api/v1/approach-logs/hot_leads/401",
         json={
             "action": "Internal work (no customer contact)",
             "status": "Report Generated",
-            "note": "Snehal prepared deck",
+            "note": "Akash prepared deck",
+            "company_name": "Overlap Guard Logistics",
+        },
+        headers={"Authorization": f"Bearer {tok_akash}"},
+    )
+    assert res_a.status_code == 200
+
+    res_s = client.post(
+        "/api/v1/approach-logs/hot_leads/401",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "note": "Snehal sent report",
             "company_name": "Overlap Guard Logistics",
         },
         headers={"Authorization": f"Bearer {tok_snehal}"},
     )
-    assert res.status_code == 200
+    assert res_s.status_code == 200
 
-    updated = get_lead_by_id(lead["id"], db_path=db_file)
-    assert updated is not None
-    assert updated["assigned_to"] == "Akash Dhara"
-    assert updated["assigned_to_email"] == "akash.dhara@jfll.com"
-    assert updated["status"] == "Contacted"
-    assert updated["feedback_notes"] == "Akash rate discussion note"
-    assert any(h["author_email"] == "snehal.birje@jfll.com" and h["notes"] == "Snehal prepared deck" for h in updated["history"])
+    # Akash sees only Report Generated in both Hot Leads and Lead Status Tracker
+    bulk_a = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=hot_leads&entity_ids=401", headers={"Authorization": f"Bearer {tok_akash}"}).json()
+    assert bulk_a["statuses"].get("401") == "Report Generated"
+    hist_a = client.get("/api/v1/approach-logs/hot_leads/401", headers={"Authorization": f"Bearer {tok_akash}"}).json()
+    assert hist_a["current_status"] == "Report Generated"
+    assert len(hist_a["logs"]) == 1
+
+    # Snehal sees only Report Sent in both Hot Leads and Lead Status Tracker
+    bulk_s = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=hot_leads&entity_ids=401", headers={"Authorization": f"Bearer {tok_snehal}"}).json()
+    assert bulk_s["statuses"].get("401") == "Report Sent"
+    hist_s = client.get("/api/v1/approach-logs/hot_leads/401", headers={"Authorization": f"Bearer {tok_snehal}"}).json()
+    assert hist_s["current_status"] == "Report Sent"
+    assert len(hist_s["logs"]) == 1
+
+    # Admin (Deepak) sees both users' tracker rows and both approach logs
+    all_rows = get_all_leads(db_path=db_file)
+    assert len(all_rows) == 2
+    by_email = {r["assigned_to_email"]: r["status"] for r in all_rows}
+    assert by_email["akash.dhara@jfll.com"] == "Quoted"
+    assert by_email["snehal.birje@jfll.com"] == "Report Sent"
+
+    hist_admin = client.get("/api/v1/approach-logs/hot_leads/401", headers={"Authorization": f"Bearer {tok_deepak}"}).json()
+    assert len(hist_admin["logs"]) == 2
+    assert get_lead_by_id(all_rows[0]["id"], db_path=db_file) is not None
 
 
 def test_sync_to_lead_tracker_owner_empty_note_preserves_notes_and_maps_report_sent(tmp_path, monkeypatch):

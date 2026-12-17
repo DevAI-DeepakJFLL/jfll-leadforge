@@ -318,6 +318,14 @@ def _authorize_approach_access(
     return user
 
 
+def _is_admin_caller(user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    email = str(user.get("sub") or "").strip().lower()
+    role = str(user.get("role") or "").strip()
+    return email in ROOT_ADMIN_EMAILS or has_permission(role, Permission.ADMIN_PORTAL)
+
+
 @approach_router.get(
     "/bulk-statuses",
     response_model=BulkStatusesResponse,
@@ -334,6 +342,8 @@ def get_bulk_statuses(
     including mapped company-level statuses and notes for seamless cross-dataset visibility.
     """
     user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    is_admin = _is_admin_caller(user)
+    caller_email = str(user.get("sub") or "").strip().lower()
     clean_entity_ids = [eid.strip() for eid in (entity_ids or []) if eid and eid.strip()][:200]
 
     statuses: dict[str, SalesStatus] = {}
@@ -347,6 +357,9 @@ def get_bulk_statuses(
         try:
             dsql_where = "entity_type = ?"
             dsql_params: list[Any] = [entity_type]
+            if not is_admin and caller_email:
+                dsql_where += " AND LOWER(TRIM(logged_by_email)) = ?"
+                dsql_params.append(caller_email)
             if clean_entity_ids:
                 placeholders = ",".join("?" for _ in clean_entity_ids)
                 dsql_where += f" AND entity_id IN ({placeholders})"
@@ -396,16 +409,28 @@ def get_bulk_statuses(
         for key, entity_record in entities_snapshot.items():
             if key.startswith(prefix):
                 raw_id = entity_record.get("entity_id") or key.split(":", 1)[1]
-                raw_status = entity_record.get("current_status", SalesStatus.NOT_CONTACTED.value)
+                logs = entity_record.get("logs", [])
+                if not is_admin and caller_email:
+                    user_logs = [
+                        l for l in logs
+                        if str(l.get("salesperson_email") or "").strip().lower() == caller_email
+                    ]
+                    if not user_logs:
+                        continue
+                    user_logs.sort(key=lambda l: l.get("created_at", ""))
+                    raw_status = user_logs[-1].get("status", SalesStatus.NOT_CONTACTED.value)
+                    scoped_logs = user_logs
+                else:
+                    raw_status = entity_record.get("current_status", SalesStatus.NOT_CONTACTED.value)
+                    scoped_logs = logs
                 try:
                     st = SalesStatus(raw_status)
                 except ValueError:
                     st = SalesStatus.NOT_CONTACTED
                 statuses[raw_id] = st
 
-                logs = entity_record.get("logs", [])
                 latest_note = ""
-                for log in reversed(logs):
+                for log in reversed(scoped_logs):
                     n = (log.get("note") or "").strip()
                     if n:
                         latest_note = n
@@ -440,6 +465,9 @@ def get_bulk_statuses(
             f"is_archived = {bool_literal(False, use_dsql=use_dsql_tracker)}",
         ]
         tracker_params: list[Any] = [entity_type]
+        if not is_admin and caller_email:
+            tracker_clauses.append("LOWER(TRIM(assigned_to_email)) = ?")
+            tracker_params.append(caller_email)
         if clean_entity_ids:
             placeholders = ",".join("?" for _ in clean_entity_ids)
             tracker_clauses.append(f"linked_entity_id IN ({placeholders})")
@@ -710,6 +738,14 @@ def _load_tracker_fallback_history(
     )
 
 
+def _is_admin_caller(user: dict[str, Any] | None) -> bool:
+    if not user:
+        return False
+    email = str(user.get("sub") or "").strip().lower()
+    role = str(user.get("role") or "").strip()
+    return email in ROOT_ADMIN_EMAILS or has_permission(role, Permission.ADMIN_PORTAL)
+
+
 @approach_router.get(
     "/{entity_type}/{entity_id}",
     response_model=EntityApproachHistory,
@@ -726,7 +762,23 @@ def get_entity_approach_history(
     Retrieves full audit log history and current status for a specific lead or customer.
     Defaults to 'Not Contacted' if no outreach has been logged yet.
     """
-    _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    is_admin = _is_admin_caller(user)
+    caller_email = str(user.get("sub") or "").strip().lower()
+
+    def _scope_history(hist: EntityApproachHistory) -> EntityApproachHistory:
+        if is_admin or not caller_email:
+            return hist
+        own_logs = [l for l in hist.logs if l.salesperson_email.strip().lower() == caller_email]
+        return EntityApproachHistory(
+            entity_type=hist.entity_type,
+            entity_id=hist.entity_id,
+            current_status=own_logs[0].status if own_logs else SalesStatus.NOT_CONTACTED,
+            is_active_converted=hist.is_active_converted,
+            converted_at=hist.converted_at,
+            conversion_start_date=hist.conversion_start_date,
+            logs=own_logs,
+        )
 
     from src.api.dsql_client import is_dsql_enabled
 
@@ -734,7 +786,7 @@ def get_entity_approach_history(
         try:
             dsql_res = _load_entity_history_from_dsql(entity_type, entity_id, company_name=company_name)
             if dsql_res is not None:
-                return dsql_res[0]
+                return _scope_history(dsql_res[0])
         except Exception as err:
             logger.warning("Failed to query DSQL prospect_approach_logs history: %s", err)
             raise HTTPException(
@@ -746,7 +798,7 @@ def get_entity_approach_history(
             try:
                 fallback = _load_tracker_fallback_history(entity_type, entity_id, company_name)
                 if fallback is not None:
-                    return fallback
+                    return _scope_history(fallback)
             except Exception as err:
                 logger.debug("Failed to query fallback approach history: %s", err)
 
@@ -802,14 +854,16 @@ def get_entity_approach_history(
     logs_data = list(record.get("logs", []))
     logs_data.sort(key=lambda l: l.get("created_at", ""), reverse=True)
 
-    return EntityApproachHistory(
-        entity_type=entity_type,
-        entity_id=entity_id,
-        current_status=SalesStatus(record.get("current_status", SalesStatus.NOT_CONTACTED.value)),
-        is_active_converted=record.get("is_active_converted", False),
-        converted_at=record.get("converted_at"),
-        conversion_start_date=record.get("conversion_start_date"),
-        logs=[ApproachLogEntry(**item) for item in logs_data],
+    return _scope_history(
+        EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=SalesStatus(record.get("current_status", SalesStatus.NOT_CONTACTED.value)),
+            is_active_converted=record.get("is_active_converted", False),
+            converted_at=record.get("converted_at"),
+            conversion_start_date=record.get("conversion_start_date"),
+            logs=[ApproachLogEntry(**item) for item in logs_data],
+        )
     )
 
 
@@ -880,18 +934,20 @@ def _sync_to_lead_tracker(
         from src.api.relational_store import bool_literal
         from src.api.relational_store import fetch_all as store_fetch_all
 
+        caller_email_norm = user_email.strip().lower()
         matched_rows = store_fetch_all(
             f"""
             SELECT id, assigned_to, assigned_to_email, status
             FROM lead_tracker_items
             WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
+              AND LOWER(TRIM(COALESCE(assigned_to_email, ''))) = ?
               AND (
                 (linked_entity_type = ? AND linked_entity_id = ?)
                 OR (LOWER(TRIM(company_name)) = LOWER(TRIM(?)))
               )
             LIMIT 1
             """,
-            [entity_type, entity_id, clean_company],
+            [caller_email_norm, entity_type, entity_id, clean_company],
             use_dsql=use_dsql,
             sqlite_connect=lambda: get_db_connection(db_path),
         )
@@ -1113,6 +1169,7 @@ def log_approach_activity(
 
     from src.api.dsql_client import is_dsql_enabled
 
+    is_admin = _is_admin_caller(user)
     target_status = payload.status
     now_iso = datetime.now(UTC).isoformat()
     log_id = str(uuid.uuid4())
@@ -1128,7 +1185,14 @@ def log_approach_activity(
 
         existing_hist = dsql_res[0] if dsql_res else None
         latest_company = dsql_res[1] if dsql_res else None
-        current_status = existing_hist.current_status if existing_hist else SalesStatus.NOT_CONTACTED
+        if is_admin:
+            current_status = existing_hist.current_status if existing_hist else SalesStatus.NOT_CONTACTED
+        else:
+            own_dsql_logs = [
+                l for l in (existing_hist.logs if existing_hist else [])
+                if l.salesperson_email.strip().lower() == user_email
+            ]
+            current_status = own_dsql_logs[0].status if own_dsql_logs else SalesStatus.NOT_CONTACTED
         _validate_approach_transition(current_status, payload)
 
         effective_company = payload.company_name or latest_company
@@ -1206,7 +1270,21 @@ def log_approach_activity(
         data = load_approach_data()
         entity = _get_or_create_entity(data, entity_type, entity_id)
 
-        current_status_val = entity.get("current_status", SalesStatus.NOT_CONTACTED.value)
+        if is_admin:
+            current_status_val = entity.get("current_status", SalesStatus.NOT_CONTACTED.value)
+        else:
+            own_file_logs = sorted(
+                [
+                    l for l in entity.get("logs", [])
+                    if str(l.get("salesperson_email") or "").strip().lower() == user_email
+                ],
+                key=lambda l: l.get("created_at", ""),
+            )
+            current_status_val = (
+                own_file_logs[-1].get("status", SalesStatus.NOT_CONTACTED.value)
+                if own_file_logs
+                else SalesStatus.NOT_CONTACTED.value
+            )
         try:
             current_status = SalesStatus(current_status_val)
         except ValueError:
