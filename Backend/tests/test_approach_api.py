@@ -886,8 +886,16 @@ def test_sync_to_lead_tracker_creates_per_user_rows_and_isolates_logs(tmp_path, 
     hist_s = client.get("/api/v1/approach-logs/hot_leads/401", headers={"Authorization": f"Bearer {tok_snehal}"}).json()
     assert hist_s["current_status"] == "Report Sent"
     assert len(hist_s["logs"]) == 1
+    assert bulk_a["user_statuses"] == {}
+    assert bulk_s["user_statuses"] == {}
 
-    # Admin (Deepak) sees both users' tracker rows and both approach logs
+    # Admin (Deepak) sees both users' tracker rows, both approach logs, and per-user breakdown in bulk-statuses
+    bulk_admin = client.get("/api/v1/approach-logs/bulk-statuses?entity_type=hot_leads&entity_ids=401", headers={"Authorization": f"Bearer {tok_deepak}"}).json()
+    per_user = {u["user_email"]: u["status"] for u in bulk_admin["user_statuses"]["401"]}
+    assert per_user == {
+        "akash.dhara@jfll.com": "Report Generated",
+        "snehal.birje@jfll.com": "Report Sent",
+    }
     all_rows = get_all_leads(db_path=db_file)
     assert len(all_rows) == 2
     by_email = {r["assigned_to_email"]: r["status"] for r in all_rows}

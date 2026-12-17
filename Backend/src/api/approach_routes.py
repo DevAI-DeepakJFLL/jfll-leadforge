@@ -25,6 +25,7 @@ from src.api.approach_models import (
     EntityApproachHistory,
     SalesAction,
     SalesStatus,
+    UserStatusSummary,
 )
 from src.api.config import settings
 from src.api.helpers import require_permission
@@ -350,6 +351,27 @@ def get_bulk_statuses(
     notes: dict[str, str] = {}
     company_statuses: dict[str, SalesStatus] = {}
     company_notes: dict[str, str] = {}
+    user_statuses: dict[str, list[UserStatusSummary]] = {}
+    seen_user_keys: dict[str, set[str]] = {}
+
+    def _record_user_status(eid_key: str, u_name: str, u_email: str, u_status: SalesStatus, u_note: str | None) -> None:
+        if not is_admin or not eid_key:
+            return
+        norm_email = (u_email or "").strip().lower() or (u_name or "").strip().lower()
+        if not norm_email:
+            return
+        seen = seen_user_keys.setdefault(eid_key, set())
+        if norm_email in seen:
+            return
+        seen.add(norm_email)
+        user_statuses.setdefault(eid_key, []).append(
+            UserStatusSummary(
+                user_name=(u_name or norm_email.split("@")[0].replace(".", " ").title()).strip(),
+                user_email=norm_email,
+                status=u_status,
+                note=u_note or None,
+            )
+        )
 
     from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
@@ -364,12 +386,13 @@ def get_bulk_statuses(
                 placeholders = ",".join("?" for _ in clean_entity_ids)
                 dsql_where += f" AND entity_id IN ({placeholders})"
                 dsql_params.extend(clean_entity_ids)
+            partition_cols = "entity_id, LOWER(TRIM(COALESCE(logged_by_email, '')))" if is_admin else "entity_id"
             rows = execute_dsql_query(
                 f"""
-                SELECT entity_id, company_name, status, note, created_at
+                SELECT entity_id, company_name, status, note, logged_by, logged_by_email, created_at
                 FROM (
-                    SELECT entity_id, company_name, status, note, created_at,
-                           ROW_NUMBER() OVER (PARTITION BY entity_id ORDER BY created_at DESC) AS rn
+                    SELECT entity_id, company_name, status, note, logged_by, logged_by_email, created_at,
+                           ROW_NUMBER() OVER (PARTITION BY {partition_cols} ORDER BY created_at DESC) AS rn
                     FROM prospect_approach_logs
                     WHERE {dsql_where}
                 ) ranked
@@ -388,6 +411,14 @@ def get_bulk_statuses(
                     st = SalesStatus(r_status)
                 except ValueError:
                     st = SalesStatus.CONTACTED
+                if eid:
+                    _record_user_status(
+                        eid,
+                        str(row.get("logged_by") or ""),
+                        str(row.get("logged_by_email") or ""),
+                        st,
+                        note_val,
+                    )
                 if eid and eid not in statuses:
                     statuses[eid] = st
                     if note_val:
@@ -445,6 +476,25 @@ def get_bulk_statuses(
                         if c:
                             comp_name = c
                             break
+                if is_admin:
+                    latest_per_user: dict[str, dict[str, Any]] = {}
+                    for log in sorted(logs, key=lambda l: l.get("created_at", "")):
+                        le = str(log.get("salesperson_email") or "").strip().lower()
+                        if le:
+                            latest_per_user[le] = log
+                    for le, ulog in sorted(latest_per_user.items(), key=lambda kv: kv[1].get("created_at", ""), reverse=True):
+                        try:
+                            ust = SalesStatus(ulog.get("status", SalesStatus.NOT_CONTACTED.value))
+                        except ValueError:
+                            ust = SalesStatus.NOT_CONTACTED
+                        _record_user_status(
+                            raw_id,
+                            str(ulog.get("salesperson_name") or ""),
+                            le,
+                            ust,
+                            (ulog.get("note") or "").strip(),
+                        )
+
                 if comp_name:
                     norm_c = comp_name.lower()
                     company_statuses[norm_c] = st
@@ -499,6 +549,14 @@ def get_bulk_statuses(
                     st = s
                     break
 
+            if lid:
+                _record_user_status(
+                    str(lid),
+                    str(row.get("assigned_to") or ""),
+                    str(row.get("assigned_to_email") or ""),
+                    st,
+                    f_notes,
+                )
             if lid and lid not in statuses:
                 statuses[lid] = st
                 if f_notes:
@@ -519,6 +577,7 @@ def get_bulk_statuses(
         notes=notes,
         company_statuses=company_statuses,
         company_notes=company_notes,
+        user_statuses=user_statuses,
     )
 
 

@@ -114,6 +114,13 @@ class EntityApproachHistory(BaseModel):
     logs: list[ApproachLogEntry] = Field(default_factory=list)
 
 
+class UserStatusSummary(BaseModel):
+    user_name: str
+    user_email: str
+    status: SalesStatus
+    note: str | None = None
+
+
 class BulkStatusesResponse(BaseModel):
     entity_type: ApproachEntityType
     total_tracked: int
@@ -121,3 +128,4 @@ class BulkStatusesResponse(BaseModel):
     notes: dict[str, str] = {}
     company_statuses: dict[str, SalesStatus] = {}
     company_notes: dict[str, str] = {}
+    user_statuses: dict[str, list[UserStatusSummary]] = {}

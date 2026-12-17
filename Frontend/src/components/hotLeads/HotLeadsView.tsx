@@ -55,6 +55,7 @@ import { SalesStatusBadge } from '@/components/approach';
 import {
   APPROACH_STATUS_CHANGED_EVENT,
   getCachedApproachStatus,
+  getCachedUserApproachStatuses,
 } from '@/services/approachLogService';
 import { triggerCsvDownload } from '@/utils/csv';
 import { UserSession, isViewerUser } from '@/types/auth';
@@ -850,18 +851,37 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                               String(lead.srNo),
                               lead.customerName
                             );
+                            const userStatuses = getCachedUserApproachStatuses(
+                              'hot_leads',
+                              String(lead.srNo)
+                            );
+                            const statusContent =
+                              userStatuses.length > 1 ? (
+                                <div className="flex flex-col items-start gap-1">
+                                  {userStatuses.map((us) => (
+                                    <div key={us.user_email} className="inline-flex items-center gap-1">
+                                      <span className="text-[10px] font-semibold text-slate-600">
+                                        {us.user_name.split(' ')[0]}:
+                                      </span>
+                                      <SalesStatusBadge status={us.status} size="sm" showIcon={false} />
+                                    </div>
+                                  ))}
+                                </div>
+                              ) : (
+                                <SalesStatusBadge status={salesStatus} size="sm" />
+                              );
                             return !isViewer && onLogApproach ? (
                               <button
                                 type="button"
                                 onClick={() => onLogApproach(lead)}
-                                className="inline-flex items-center hover:opacity-85 transition-opacity cursor-pointer"
+                                className="inline-flex items-center hover:opacity-85 transition-opacity cursor-pointer text-left"
                                 title={`Log sales activity for ${lead.customerName}`}
                                 aria-label={`Sales status ${salesStatus} for ${lead.customerName}`}
                               >
-                                <SalesStatusBadge status={salesStatus} size="sm" />
+                                {statusContent}
                               </button>
                             ) : (
-                              <SalesStatusBadge status={salesStatus} size="sm" />
+                              statusContent
                             );
                           })()}
                         </td>

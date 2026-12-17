@@ -12,6 +12,7 @@ import {
   MANDATORY_NOTE_STATUSES,
   SalesAction,
   SalesStatus,
+  UserStatusSummary,
 } from '@/types/approachLog';
 
 const APPROACH_STORAGE_KEY_PREFIX = 'jfll_approach_logs_v1';
@@ -171,11 +172,18 @@ const cachedBulkCompanyNotes: Record<ApproachEntityType, Record<string, string>>
   hot_leads: {},
 };
 
+const cachedBulkUserStatuses: Record<ApproachEntityType, Record<string, UserStatusSummary[]>> = {
+  datamyne: {},
+  jfll_customer: {},
+  hot_leads: {},
+};
+
 export interface PersistedBulkApproachData {
   statuses: Record<string, SalesStatus>;
   notes: Record<string, string>;
   company_statuses: Record<string, SalesStatus>;
   company_notes: Record<string, string>;
+  user_statuses?: Record<string, UserStatusSummary[]>;
 }
 
 export function getBulkApproachStorageKey(entityType: ApproachEntityType): string {
@@ -325,6 +333,9 @@ export function clearCachedBulkStatuses(): void {
   cachedBulkCompanyNotes.datamyne = {};
   cachedBulkCompanyNotes.jfll_customer = {};
   cachedBulkCompanyNotes.hot_leads = {};
+  cachedBulkUserStatuses.datamyne = {};
+  cachedBulkUserStatuses.jfll_customer = {};
+  cachedBulkUserStatuses.hot_leads = {};
 }
 
 function removeKeysByPrefix(storage: Storage | undefined, prefixes: string[]): void {
@@ -399,7 +410,21 @@ function ensureBulkCacheHydrated(entityType: ApproachEntityType): void {
         ...cachedBulkCompanyNotes[entityType],
       };
     }
+    if (data.user_statuses) {
+      cachedBulkUserStatuses[entityType] = {
+        ...data.user_statuses,
+        ...cachedBulkUserStatuses[entityType],
+      };
+    }
   }
+}
+
+export function getCachedUserApproachStatuses(
+  entityType: ApproachEntityType,
+  entityId: string
+): UserStatusSummary[] {
+  ensureBulkCacheHydrated(entityType);
+  return cachedBulkUserStatuses[entityType]?.[entityId] || [];
 }
 
 export function getCachedApproachStatus(
@@ -959,6 +984,11 @@ export async function fetchBulkStatuses(
       if (data.company_notes) {
         cachedBulkCompanyNotes[entityType] = { ...data.company_notes };
       }
+      if (data.user_statuses) {
+        cachedBulkUserStatuses[entityType] = { ...data.user_statuses };
+      } else {
+        cachedBulkUserStatuses[entityType] = {};
+      }
 
       // Persist the updated maps into storage so other views or reloads retain the company statuses and notes
       savePersistedBulkData(entityType, {
@@ -966,6 +996,7 @@ export async function fetchBulkStatuses(
         notes: cachedBulkNotes[entityType],
         company_statuses: cachedBulkCompanyStatuses[entityType],
         company_notes: cachedBulkCompanyNotes[entityType],
+        user_statuses: cachedBulkUserStatuses[entityType],
       });
 
       if (typeof window !== 'undefined') {

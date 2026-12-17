@@ -125,6 +125,13 @@ export interface ConvertToActivePayload {
   note?: string | null;
 }
 
+export interface UserStatusSummary {
+  user_name: string;
+  user_email: string;
+  status: SalesStatus;
+  note?: string | null;
+}
+
 export interface BulkStatusesResponse {
   entity_type: ApproachEntityType;
   total_tracked: number;
@@ -132,4 +139,5 @@ export interface BulkStatusesResponse {
   notes?: Record<string, string>;
   company_statuses?: Record<string, SalesStatus>;
   company_notes?: Record<string, string>;
+  user_statuses?: Record<string, UserStatusSummary[]>;
 }
