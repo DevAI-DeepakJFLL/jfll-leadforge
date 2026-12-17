@@ -1089,13 +1089,13 @@ def test_backfill_missing_per_user_tracker_rows_is_idempotent(clean_approach_sto
     db_file = tmp_path / "backfill_tracker.db"
     init_db(db_file)
 
-    # Akash already has a tracker row for company 501 (Quoted / Report Generated)
+    # Akash already has a tracker row for company 501 that was previously overwritten to Report Sent
     create_lead(
         {
             "company_name": "Backfill Cargo Ltd",
             "assigned_to": "Akash Dhara",
             "assigned_to_email": "akash.dhara@jfll.com",
-            "status": "Quoted",
+            "status": "Report Sent",
             "linked_entity_type": "hot_leads",
             "linked_entity_id": "501",
         },
@@ -1142,7 +1142,7 @@ def test_backfill_missing_per_user_tracker_rows_is_idempotent(clean_approach_sto
     )
 
     created_first = backfill_missing_per_user_tracker_rows(db_path=db_file)
-    assert created_first == 1
+    assert created_first == 2
 
     # Second run is idempotent
     created_second = backfill_missing_per_user_tracker_rows(db_path=db_file)

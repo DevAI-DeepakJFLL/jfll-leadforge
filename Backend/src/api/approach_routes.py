@@ -1045,6 +1045,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         backup_db_to_s3,
         create_lead,
         get_db_connection,
+        update_lead,
     )
     from src.api.relational_store import bool_literal
     from src.api.relational_store import fetch_all as store_fetch_all
@@ -1118,7 +1119,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
     existing_rows = store_fetch_all(
         f"""
-        SELECT linked_entity_type, linked_entity_id, company_name, assigned_to_email
+        SELECT id, status, linked_entity_type, linked_entity_id, company_name, assigned_to_email
         FROM lead_tracker_items
         WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
         """,
@@ -1126,25 +1127,24 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         use_dsql=use_dsql,
         sqlite_connect=lambda: get_db_connection(db_path),
     )
-    existing_by_entity: set[tuple[str, str, str]] = set()
-    existing_by_company: set[tuple[str, str]] = set()
+    existing_by_entity: dict[tuple[str, str, str], tuple[str, str]] = {}
+    existing_by_company: dict[tuple[str, str], tuple[str, str]] = {}
     for er in existing_rows or []:
         oe = str(er.get("assigned_to_email") or "").strip().lower()
         if not oe:
             continue
+        row_info = (str(er["id"]), str(er.get("status") or ""))
         let = str(er.get("linked_entity_type") or "").strip().lower()
         leid = str(er.get("linked_entity_id") or "").strip()
         if let and leid:
-            existing_by_entity.add((let, leid, oe))
+            existing_by_entity[(let, leid, oe)] = row_info
         cn = str(er.get("company_name") or "").strip().lower()
         if cn:
-            existing_by_company.add((cn, oe))
+            existing_by_company[(cn, oe)] = row_info
 
     created_count = 0
     for (et, eid, u_email), entry in latest_by_user.items():
         clean_company = entry["company_name"] or eid.replace("dm_", "").replace("cust_", "").replace("_", " ").title()
-        if (et, eid, u_email) in existing_by_entity or (clean_company.lower(), u_email) in existing_by_company:
-            continue
         try:
             st_enum = SalesStatus(entry["status"])
         except ValueError:
@@ -1154,7 +1154,19 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         except ValueError:
             act_enum = SalesAction.CALLED_CUSTOMER
         mapped_status = _map_approach_to_tracker_status(st_enum, act_enum)
-        create_lead(
+
+        existing_match = existing_by_entity.get((et, eid, u_email)) or existing_by_company.get((clean_company.lower(), u_email))
+        if existing_match:
+            existing_id, existing_status = existing_match
+            if (
+                existing_status != mapped_status
+                and existing_status in {"Quoted", "Report Sent"}
+                and mapped_status in {"Quoted", "Report Sent"}
+            ):
+                update_lead(lead_id=existing_id, update_data={"status": mapped_status}, db_path=db_path)
+                created_count += 1
+            continue
+        created_lead = create_lead(
             lead_data={
                 "company_name": clean_company,
                 "assigned_to": entry["user_name"],
@@ -1177,8 +1189,9 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
             },
             db_path=db_path,
         )
-        existing_by_entity.add((et, eid, u_email))
-        existing_by_company.add((clean_company.lower(), u_email))
+        new_info = (str(created_lead["id"]), mapped_status)
+        existing_by_entity[(et, eid, u_email)] = new_info
+        existing_by_company[(clean_company.lower(), u_email)] = new_info
         created_count += 1
 
     if created_count > 0 and db_path is not None and (
