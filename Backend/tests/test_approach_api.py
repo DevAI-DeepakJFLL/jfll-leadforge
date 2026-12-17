@@ -1081,6 +1081,81 @@ def test_dsql_multi_user_approach_isolation(monkeypatch):
         conn.close()
 
 
+def test_backfill_missing_per_user_tracker_rows_is_idempotent(clean_approach_store, tmp_path):
+    """Backfills Snehal's historical Report Sent log into Lead Tracker without duplicating Akash's existing row."""
+    from src.api.approach_routes import backfill_missing_per_user_tracker_rows, save_approach_data
+    from src.api.lead_tracker_db import create_lead, get_all_leads, init_db
+
+    db_file = tmp_path / "backfill_tracker.db"
+    init_db(db_file)
+
+    # Akash already has a tracker row for company 501 (Quoted / Report Generated)
+    create_lead(
+        {
+            "company_name": "Backfill Cargo Ltd",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "status": "Quoted",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "501",
+        },
+        db_path=db_file,
+    )
+
+    # Historical approach logs contain both Akash's Report Generated and Snehal's Report Sent
+    save_approach_data(
+        {
+            "version": 1,
+            "entities": {
+                "hot_leads:501": {
+                    "entity_type": "hot_leads",
+                    "entity_id": "501",
+                    "company_name": "Backfill Cargo Ltd",
+                    "current_status": "Report Sent",
+                    "logs": [
+                        {
+                            "id": "b1",
+                            "action": "Internal work (no customer contact)",
+                            "previous_status": "Not Contacted",
+                            "status": "Report Generated",
+                            "note": "Akash generated",
+                            "company_name": "Backfill Cargo Ltd",
+                            "salesperson_name": "Akash Dhara",
+                            "salesperson_email": "akash.dhara@jfll.com",
+                            "created_at": "2026-12-16T09:00:00Z",
+                        },
+                        {
+                            "id": "b2",
+                            "action": "Sent report",
+                            "previous_status": "Not Contacted",
+                            "status": "Report Sent",
+                            "note": "Snehal sent",
+                            "company_name": "Backfill Cargo Ltd",
+                            "salesperson_name": "Snehal Birje",
+                            "salesperson_email": "snehal.birje@jfll.com",
+                            "created_at": "2026-12-16T10:00:00Z",
+                        },
+                    ],
+                }
+            },
+        }
+    )
+
+    created_first = backfill_missing_per_user_tracker_rows(db_path=db_file)
+    assert created_first == 1
+
+    # Second run is idempotent
+    created_second = backfill_missing_per_user_tracker_rows(db_path=db_file)
+    assert created_second == 0
+
+    rows = get_all_leads(db_path=db_file)
+    assert len(rows) == 2
+    by_email = {r["assigned_to_email"]: r for r in rows}
+    assert by_email["akash.dhara@jfll.com"]["status"] == "Quoted"
+    assert by_email["snehal.birje@jfll.com"]["status"] == "Report Sent"
+    assert by_email["snehal.birje@jfll.com"]["feedback_notes"] == "Snehal sent"
+
+
 
 
 

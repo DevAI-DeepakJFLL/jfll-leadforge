@@ -135,6 +135,24 @@ def get_db_path() -> Path:
     return get_lead_tracker_db_storage_path()
 
 
+_PER_USER_BACKFILL_DONE = False
+
+
+def _run_per_user_backfill_once(db_path: Path | None) -> None:
+    global _PER_USER_BACKFILL_DONE
+    if _PER_USER_BACKFILL_DONE or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    _PER_USER_BACKFILL_DONE = True
+    try:
+        from src.api.approach_routes import backfill_missing_per_user_tracker_rows
+
+        created = backfill_missing_per_user_tracker_rows(db_path=db_path)
+        if created:
+            logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)
+    except Exception as err:
+        logger.warning("Per-user Lead Tracker backfill notice: %s", err)
+
+
 def _ensure_db_initialized() -> Path | None:
     """Ensures DSQL schema (runtime) or SQLite schema (local/tests) is initialized."""
     global _DB_INITIALIZED
@@ -146,6 +164,7 @@ def _ensure_db_initialized() -> Path | None:
             if not _DB_INITIALIZED:
                 init_dsql_schema()
                 _DB_INITIALIZED = True
+        _run_per_user_backfill_once(None)
         return None
 
     db_path = get_db_path()
@@ -163,6 +182,7 @@ def _ensure_db_initialized() -> Path | None:
         if cnt == 0:
             migrate_from_json_if_needed(json_path=get_storage_path(), db_path=db_path)
         _DB_INITIALIZED = True
+    _run_per_user_backfill_once(db_path)
     return db_path
 
 
@@ -182,8 +202,9 @@ def _maybe_backup_sqlite_to_s3(db_path: Path | None) -> None:
 
 def reset_tracker_cache() -> None:
     """Resets memory state for clean test isolation."""
-    global _DB_INITIALIZED
+    global _DB_INITIALIZED, _PER_USER_BACKFILL_DONE
     _DB_INITIALIZED = False
+    _PER_USER_BACKFILL_DONE = False
 
 
 def require_lead_tracker_auth(

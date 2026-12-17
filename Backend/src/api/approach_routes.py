@@ -1034,6 +1034,161 @@ def _sync_to_lead_tracker(
         logger.warning("Lead Tracker Sync: Failed to sync activity for %s %s: %s", entity_type, entity_id, err)
 
 
+def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
+    """
+    Idempotently creates missing per-user Lead Tracker rows from historical approach logs
+    (e.g. Snehal's earlier Report Sent logs when a shared company row already existed for Akash).
+    """
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
+    from src.api.lead_tracker_db import (
+        _use_dsql_authoritative,
+        backup_db_to_s3,
+        create_lead,
+        get_db_connection,
+    )
+    from src.api.relational_store import bool_literal
+    from src.api.relational_store import fetch_all as store_fetch_all
+
+    use_dsql = _use_dsql_authoritative(db_path)
+    latest_by_user: dict[tuple[str, str, str], dict[str, Any]] = {}
+
+    if db_path is None and is_dsql_enabled():
+        rows = execute_dsql_query(
+            """
+            SELECT entity_type, entity_id, company_name, action, status, note,
+                   logged_by, logged_by_email, created_at
+            FROM prospect_approach_logs
+            ORDER BY created_at ASC
+            """,
+            fetch_all=True,
+        )
+        for r in rows or []:
+            u_email = str(r.get("logged_by_email") or "").strip().lower()
+            if not u_email or u_email == "sales.coordinator@jfll.com":
+                continue
+            st_val = str(r.get("status") or "")
+            if not st_val or st_val == SalesStatus.NOT_CONTACTED.value:
+                continue
+            et = str(r.get("entity_type") or "").strip().lower()
+            eid = str(r.get("entity_id") or "").strip()
+            if not et or not eid:
+                continue
+            latest_by_user[(et, eid, u_email)] = {
+                "entity_type": et,
+                "entity_id": eid,
+                "company_name": (r.get("company_name") or "").strip(),
+                "action": r.get("action") or SalesAction.CALLED_CUSTOMER.value,
+                "status": st_val,
+                "note": (r.get("note") or "").strip() or None,
+                "user_name": (r.get("logged_by") or u_email.split("@")[0].replace(".", " ").title()).strip(),
+                "user_email": u_email,
+            }
+    else:
+        with _FILE_LOCK:
+            data = load_approach_data()
+            entities_snapshot = dict(data.get("entities", {}))
+        for ent in entities_snapshot.values():
+            et = str(ent.get("entity_type") or "").strip().lower()
+            eid = str(ent.get("entity_id") or "").strip()
+            ent_company = (ent.get("company_name") or "").strip()
+            if not et or not eid:
+                continue
+            logs = sorted(ent.get("logs", []), key=lambda l: l.get("created_at", ""))
+            for l in logs:
+                u_email = str(l.get("salesperson_email") or "").strip().lower()
+                if not u_email or u_email == "sales.coordinator@jfll.com":
+                    continue
+                st_val = str(l.get("status") or "")
+                if not st_val or st_val == SalesStatus.NOT_CONTACTED.value:
+                    continue
+                c_name = (l.get("company_name") or ent_company).strip()
+                latest_by_user[(et, eid, u_email)] = {
+                    "entity_type": et,
+                    "entity_id": eid,
+                    "company_name": c_name,
+                    "action": l.get("action") or SalesAction.CALLED_CUSTOMER.value,
+                    "status": st_val,
+                    "note": (l.get("note") or "").strip() or None,
+                    "user_name": (l.get("salesperson_name") or u_email.split("@")[0].replace(".", " ").title()).strip(),
+                    "user_email": u_email,
+                }
+
+    if not latest_by_user:
+        return 0
+
+    existing_rows = store_fetch_all(
+        f"""
+        SELECT linked_entity_type, linked_entity_id, company_name, assigned_to_email
+        FROM lead_tracker_items
+        WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
+        """,
+        [],
+        use_dsql=use_dsql,
+        sqlite_connect=lambda: get_db_connection(db_path),
+    )
+    existing_by_entity: set[tuple[str, str, str]] = set()
+    existing_by_company: set[tuple[str, str]] = set()
+    for er in existing_rows or []:
+        oe = str(er.get("assigned_to_email") or "").strip().lower()
+        if not oe:
+            continue
+        let = str(er.get("linked_entity_type") or "").strip().lower()
+        leid = str(er.get("linked_entity_id") or "").strip()
+        if let and leid:
+            existing_by_entity.add((let, leid, oe))
+        cn = str(er.get("company_name") or "").strip().lower()
+        if cn:
+            existing_by_company.add((cn, oe))
+
+    created_count = 0
+    for (et, eid, u_email), entry in latest_by_user.items():
+        clean_company = entry["company_name"] or eid.replace("dm_", "").replace("cust_", "").replace("_", " ").title()
+        if (et, eid, u_email) in existing_by_entity or (clean_company.lower(), u_email) in existing_by_company:
+            continue
+        try:
+            st_enum = SalesStatus(entry["status"])
+        except ValueError:
+            st_enum = SalesStatus.CONTACTED
+        try:
+            act_enum = SalesAction(entry["action"])
+        except ValueError:
+            act_enum = SalesAction.CALLED_CUSTOMER
+        mapped_status = _map_approach_to_tracker_status(st_enum, act_enum)
+        create_lead(
+            lead_data={
+                "company_name": clean_company,
+                "assigned_to": entry["user_name"],
+                "assigned_to_email": u_email,
+                "assigned_by": entry["user_name"],
+                "status": mapped_status,
+                "feedback_notes": entry["note"],
+                "linked_entity_type": et,
+                "linked_entity_id": eid,
+                "branch": "Mumbai",
+                "history": [
+                    {
+                        "author_name": entry["user_name"],
+                        "author_email": u_email,
+                        "action": entry["action"],
+                        "new_status": mapped_status,
+                        "notes": entry["note"],
+                    }
+                ],
+            },
+            db_path=db_path,
+        )
+        existing_by_entity.add((et, eid, u_email))
+        existing_by_company.add((clean_company.lower(), u_email))
+        created_count += 1
+
+    if created_count > 0 and db_path is not None and (
+        os.getenv("AWS_LAMBDA_FUNCTION_NAME") or os.getenv("ENABLE_S3_TRACKER_BACKUP") or settings.env != "local"
+    ):
+        backup_db_to_s3(db_path)
+
+    return created_count
+
+
 def _write_approach_log_to_dsql(
     log_id: str,
     entity_type: str,
