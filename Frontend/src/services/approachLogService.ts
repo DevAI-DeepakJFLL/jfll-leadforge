@@ -14,10 +14,23 @@ import {
   SalesStatus,
 } from '@/types/approachLog';
 
-const APPROACH_STORAGE_KEY = 'jfll_approach_logs_v1';
-const OUTBOX_STORAGE_KEY = 'jfll_approach_outbox_v1';
+const APPROACH_STORAGE_KEY_PREFIX = 'jfll_approach_logs_v1';
+const OUTBOX_STORAGE_KEY_PREFIX = 'jfll_approach_outbox_v1';
+const BULK_APPROACH_STORAGE_KEY_PREFIX = 'jfll_bulk_approach_';
 export const MAX_OUTBOX_QUEUE = 200;
 export const APPROACH_STATUS_CHANGED_EVENT = 'jfll-approach-status-updated';
+
+function getActiveUserScopeKey(): string {
+  return getStoredSession()?.email?.trim().toLowerCase() || 'anon';
+}
+
+function getApproachStorageKey(): string {
+  return `${APPROACH_STORAGE_KEY_PREFIX}_${getActiveUserScopeKey()}`;
+}
+
+function getOutboxStorageKey(): string {
+  return `${OUTBOX_STORAGE_KEY_PREFIX}_${getActiveUserScopeKey()}`;
+}
 
 export interface ApproachOutboxItem {
   id: string;
@@ -30,7 +43,7 @@ export interface ApproachOutboxItem {
 
 export function getPendingOutbox(): ApproachOutboxItem[] {
   try {
-    const raw = localStorage.getItem(OUTBOX_STORAGE_KEY);
+    const raw = localStorage.getItem(getOutboxStorageKey());
     return raw ? JSON.parse(raw) : [];
   } catch {
     return [];
@@ -39,7 +52,7 @@ export function getPendingOutbox(): ApproachOutboxItem[] {
 
 function savePendingOutbox(items: ApproachOutboxItem[]): void {
   try {
-    localStorage.setItem(OUTBOX_STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(getOutboxStorageKey(), JSON.stringify(items));
   } catch (err) {
     logger.warn('APPROACH_SERVICE', 'Failed to save pending outbox', { error: String(err) });
   }
@@ -166,7 +179,7 @@ export interface PersistedBulkApproachData {
 }
 
 export function getBulkApproachStorageKey(entityType: ApproachEntityType): string {
-  return `jfll_bulk_approach_${entityType}`;
+  return `${BULK_APPROACH_STORAGE_KEY_PREFIX}${getActiveUserScopeKey()}_${entityType}`;
 }
 
 export function loadPersistedBulkData(
@@ -256,6 +269,7 @@ export function savePersistedBulkData(
 }
 
 export function hydrateBulkCaches(): void {
+  ensureActiveCacheUserScope();
   const entityTypes: ApproachEntityType[] = ['datamyne', 'jfll_customer', 'hot_leads'];
   for (const entityType of entityTypes) {
     const data = loadPersistedBulkData(entityType);
@@ -283,6 +297,19 @@ export function hydrateBulkCaches(): void {
 }
 
 const _hydratedEntityTypes = new Set<ApproachEntityType>();
+let _cachedLocalStore: Record<string, LocalStorageRecord> | null = null;
+const MAX_LOCAL_STORE_ENTRIES = 200;
+let _activeCacheUserKey: string = getActiveUserScopeKey();
+
+function ensureActiveCacheUserScope(): string {
+  const currentKey = getActiveUserScopeKey();
+  if (currentKey !== _activeCacheUserKey) {
+    clearCachedBulkStatuses();
+    _cachedLocalStore = null;
+    _activeCacheUserKey = currentKey;
+  }
+  return currentKey;
+}
 
 export function clearCachedBulkStatuses(): void {
   _hydratedEntityTypes.clear();
@@ -300,18 +327,46 @@ export function clearCachedBulkStatuses(): void {
   cachedBulkCompanyNotes.hot_leads = {};
 }
 
+function removeKeysByPrefix(storage: Storage | undefined, prefixes: string[]): void {
+  if (!storage) return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < storage.length; i++) {
+      const k = storage.key(i);
+      if (k && prefixes.some((prefix) => k.startsWith(prefix))) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      storage.removeItem(k);
+    }
+  } catch {}
+}
+
 export function clearApproachLogCaches(purgeStorage: boolean = false): void {
   clearCachedBulkStatuses();
   _cachedLocalStore = null;
-  if (purgeStorage && typeof window !== 'undefined') {
+  _activeCacheUserKey = getActiveUserScopeKey();
+  if (purgeStorage) {
     try {
-      window.localStorage?.removeItem(APPROACH_STORAGE_KEY);
-      window.localStorage?.removeItem(OUTBOX_STORAGE_KEY);
-      (['datamyne', 'jfll_customer', 'hot_leads'] as ApproachEntityType[]).forEach((t) => {
-        const key = getBulkApproachStorageKey(t);
-        window.sessionStorage?.removeItem(key);
-        window.localStorage?.removeItem(key);
-      });
+      if (typeof localStorage !== 'undefined' && localStorage) {
+        localStorage.removeItem(getApproachStorageKey());
+        localStorage.removeItem(getOutboxStorageKey());
+        (['datamyne', 'jfll_customer', 'hot_leads'] as ApproachEntityType[]).forEach((t) => {
+          localStorage.removeItem(getBulkApproachStorageKey(t));
+        });
+        removeKeysByPrefix(localStorage, [
+          APPROACH_STORAGE_KEY_PREFIX,
+          OUTBOX_STORAGE_KEY_PREFIX,
+          BULK_APPROACH_STORAGE_KEY_PREFIX,
+        ]);
+      }
+      if (typeof sessionStorage !== 'undefined' && sessionStorage) {
+        (['datamyne', 'jfll_customer', 'hot_leads'] as ApproachEntityType[]).forEach((t) => {
+          sessionStorage.removeItem(getBulkApproachStorageKey(t));
+        });
+        removeKeysByPrefix(sessionStorage, [BULK_APPROACH_STORAGE_KEY_PREFIX]);
+      }
     } catch {}
   }
 }
@@ -320,6 +375,7 @@ export function clearApproachLogCaches(purgeStorage: boolean = false): void {
 hydrateBulkCaches();
 
 function ensureBulkCacheHydrated(entityType: ApproachEntityType): void {
+  ensureActiveCacheUserScope();
   if (_hydratedEntityTypes.has(entityType)) return;
   _hydratedEntityTypes.add(entityType);
 
@@ -510,15 +566,13 @@ export function isNetworkError(err: unknown): boolean {
   );
 }
 
-let _cachedLocalStore: Record<string, LocalStorageRecord> | null = null;
-const MAX_LOCAL_STORE_ENTRIES = 200;
-
 function getLocalStore(): Record<string, LocalStorageRecord> {
+  ensureActiveCacheUserScope();
   if (_cachedLocalStore) {
     return _cachedLocalStore;
   }
   try {
-    const raw = localStorage.getItem(APPROACH_STORAGE_KEY);
+    const raw = localStorage.getItem(getApproachStorageKey());
     _cachedLocalStore = raw ? JSON.parse(raw) : {};
     return _cachedLocalStore!;
   } catch (err) {
@@ -528,6 +582,7 @@ function getLocalStore(): Record<string, LocalStorageRecord> {
 }
 
 function saveLocalStore(store: Record<string, LocalStorageRecord>): void {
+  ensureActiveCacheUserScope();
   const keys = Object.keys(store);
   let targetStore = store;
   if (keys.length > MAX_LOCAL_STORE_ENTRIES) {
@@ -538,8 +593,9 @@ function saveLocalStore(store: Record<string, LocalStorageRecord>): void {
     }
   }
   _cachedLocalStore = targetStore;
+  const storageKey = getApproachStorageKey();
   try {
-    localStorage.setItem(APPROACH_STORAGE_KEY, JSON.stringify(targetStore));
+    localStorage.setItem(storageKey, JSON.stringify(targetStore));
   } catch (err) {
     logger.warn('APPROACH_SERVICE', 'Failed to write local approach store, pruning older entries', { error: String(err) });
     try {
@@ -549,7 +605,7 @@ function saveLocalStore(store: Record<string, LocalStorageRecord>): void {
         pruned[k] = targetStore[k];
       }
       _cachedLocalStore = pruned;
-      localStorage.setItem(APPROACH_STORAGE_KEY, JSON.stringify(pruned));
+      localStorage.setItem(storageKey, JSON.stringify(pruned));
     } catch {}
   }
 }
@@ -562,6 +618,7 @@ function notifyApproachStatusUpdated(
   companyName?: string | null,
   note?: string | null
 ): void {
+  ensureActiveCacheUserScope();
   if (!cachedBulkStatuses[entityType]) {
     cachedBulkStatuses[entityType] = {};
   }
@@ -889,6 +946,7 @@ export async function fetchBulkStatuses(
     });
 
     if (res.ok) {
+      ensureActiveCacheUserScope();
       const data: BulkStatusesResponse = await res.json();
       const statusMap = data.statuses || {};
       cachedBulkStatuses[entityType] = { ...statusMap };
@@ -922,6 +980,7 @@ export async function fetchBulkStatuses(
   }
 
   // Local fallback
+  ensureActiveCacheUserScope();
   const storedData = loadPersistedBulkData(entityType);
   const prefix = `${entityType}:`;
   const result: Record<string, SalesStatus> = {

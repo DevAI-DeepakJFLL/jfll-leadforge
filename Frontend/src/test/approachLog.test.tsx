@@ -29,7 +29,9 @@ import {
   savePersistedBulkData,
   hydrateBulkCaches,
   getBulkApproachStorageKey,
+  clearApproachLogCaches,
 } from '@/services/approachLogService';
+import { getStoredSession } from '@/services/authService';
 
 vi.mock('@/services/authService', () => ({
   getStoredSession: vi.fn(() => ({
@@ -970,6 +972,94 @@ describe('Sales Approach & Active Conversion Suite', () => {
         expect(outbox.some((item) => item.entityId === 'cust_convert_403')).toBe(false);
       } finally {
         globalThis.fetch = originalFetch;
+      }
+    });
+  });
+
+  describe('User-scoped cache isolation', () => {
+    it('namespaces storage keys by normalized user email and falls back to anon', () => {
+      const mockedGetStoredSession = vi.mocked(getStoredSession);
+      const originalImpl = mockedGetStoredSession.getMockImplementation();
+
+      try {
+        mockedGetStoredSession.mockReturnValue({
+          email: '  Alice.Smith@JFLL.COM ',
+          name: 'Alice',
+          role: 'Sales Coordinator',
+          token: 'token-a',
+        });
+        expect(getBulkApproachStorageKey('datamyne')).toBe('jfll_bulk_approach_alice.smith@jfll.com_datamyne');
+
+        mockedGetStoredSession.mockReturnValue(null);
+        expect(getBulkApproachStorageKey('datamyne')).toBe('jfll_bulk_approach_anon_datamyne');
+      } finally {
+        if (originalImpl) {
+          mockedGetStoredSession.mockImplementation(originalImpl);
+        }
+      }
+    });
+
+    it('isolates in-memory and localStorage caches when switching users without leaking previous user status', async () => {
+      const mockedGetStoredSession = vi.mocked(getStoredSession);
+      const originalImpl = mockedGetStoredSession.getMockImplementation();
+
+      try {
+        // User A logs an offline approach activity
+        mockedGetStoredSession.mockReturnValue({
+          email: 'user-a@jfll.com',
+          name: 'User A',
+          role: 'Sales Coordinator',
+          token: 'token-a',
+        });
+
+        await logApproachActivity('datamyne', 'dm_iso_1', {
+          action: 'Called customer',
+          status: 'Working on It',
+          note: 'User A private note',
+          company_name: 'Isolation Corp',
+        });
+
+        expect(getCachedApproachStatus('datamyne', 'dm_iso_1')).toBe('Working on It');
+        expect(getCachedApproachLatestNote('datamyne', 'dm_iso_1')).toBe('User A private note');
+        expect(getPendingOutbox().some((item) => item.entityId === 'dm_iso_1')).toBe(true);
+
+        // Switch to User B without calling clearApproachLogCaches
+        mockedGetStoredSession.mockReturnValue({
+          email: 'user-b@jfll.com',
+          name: 'User B',
+          role: 'Sales Coordinator',
+          token: 'token-b',
+        });
+
+        // User B must not see User A's in-memory or persisted status/note/outbox
+        expect(getCachedApproachStatus('datamyne', 'dm_iso_1', 'Isolation Corp')).toBe('Not Contacted');
+        expect(getCachedApproachLatestNote('datamyne', 'dm_iso_1', 'Isolation Corp')).toBe('—');
+        expect(getPendingOutbox().some((item) => item.entityId === 'dm_iso_1')).toBe(false);
+
+        // Switch back to User A and verify User A's persisted state is still intact
+        mockedGetStoredSession.mockReturnValue({
+          email: 'user-a@jfll.com',
+          name: 'User A',
+          role: 'Sales Coordinator',
+          token: 'token-a',
+        });
+        expect(getCachedApproachStatus('datamyne', 'dm_iso_1')).toBe('Working on It');
+
+        // Purge after session is cleared (simulating logout)
+        mockedGetStoredSession.mockReturnValue(null);
+        clearApproachLogCaches(true);
+
+        mockedGetStoredSession.mockReturnValue({
+          email: 'user-a@jfll.com',
+          name: 'User A',
+          role: 'Sales Coordinator',
+          token: 'token-a',
+        });
+        expect(getCachedApproachStatus('datamyne', 'dm_iso_1')).toBe('Not Contacted');
+      } finally {
+        if (originalImpl) {
+          mockedGetStoredSession.mockImplementation(originalImpl);
+        }
       }
     });
   });

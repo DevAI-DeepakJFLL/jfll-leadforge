@@ -542,6 +542,7 @@ def _build_dsql_entity_history(
 ) -> tuple[EntityApproachHistory, str | None]:
     sorted_rows = sorted(rows, key=lambda r: _serialize_dt(r.get("created_at")))
     prev_status = SalesStatus.NOT_CONTACTED
+    prev_by_user: dict[str, SalesStatus] = {}
     is_conv = False
     converted_at: str | None = None
     conversion_start_date: str | None = None
@@ -563,11 +564,15 @@ def _build_dsql_entity_history(
         if comp_val:
             latest_company = comp_val
 
+        logged_email = (r.get("logged_by_email") or "sales@jfll.com").strip()
+        user_key = logged_email.lower()
+        user_prev_status = prev_by_user.get(user_key, SalesStatus.NOT_CONTACTED)
+
         dsql_logs.append(
             ApproachLogEntry(
                 id=str(r["id"]),
                 action=act_enum,
-                previous_status=prev_status,
+                previous_status=user_prev_status,
                 status=st_enum,
                 note=note_val,
                 salesperson_name=r.get("logged_by") or "Sales Coordinator",
@@ -579,6 +584,7 @@ def _build_dsql_entity_history(
             is_conv = True
             converted_at = created_str
             conversion_start_date = _extract_conversion_start_date(note_val) or conversion_start_date
+        prev_by_user[user_key] = st_enum
         prev_status = st_enum
 
     dsql_logs.reverse()
@@ -648,66 +654,53 @@ def _load_tracker_fallback_history(
     entity_type: ApproachEntityType,
     entity_id: str,
     company_name: str,
+    caller_email: str | None = None,
+    is_admin: bool = True,
 ) -> EntityApproachHistory | None:
-    from src.api.dsql_client import execute_dsql_query
     from src.api.lead_tracker_db import _use_dsql_authoritative, get_db_connection
+    from src.api.relational_store import bool_literal
+    from src.api.relational_store import fetch_all as store_fetch_all
 
-    row: dict[str, Any] | None = None
-    act_rows: list[dict[str, Any]] = []
-    if _use_dsql_authoritative():
-        rows = execute_dsql_query(
-            """
-            SELECT id, status, feedback_notes, assigned_to, updated_at
-            FROM lead_tracker_items
-            WHERE (linked_entity_type = ? AND linked_entity_id = ?)
-               OR LOWER(TRIM(company_name)) = LOWER(TRIM(?))
-            LIMIT 1
-            """,
-            (entity_type, entity_id, company_name.strip()),
-            fetch_all=False,
-        )
-        if rows:
-            row = rows[0]
-            act_rows = execute_dsql_query(
-                """
-                SELECT id, author_name, author_email, action, notes, new_status, timestamp
-                FROM lead_tracker_activities
-                WHERE lead_id = ?
-                ORDER BY timestamp DESC
-                """,
-                (row["id"],),
-                fetch_all=True,
-            )
-    else:
-        conn = get_db_connection()
-        try:
-            cur = conn.execute(
-                """
-                SELECT id, status, feedback_notes, assigned_to, updated_at
-                FROM lead_tracker_items
-                WHERE (linked_entity_type = ? AND linked_entity_id = ?)
-                   OR LOWER(TRIM(company_name)) = LOWER(TRIM(?))
-                LIMIT 1
-                """,
-                (entity_type, entity_id, company_name.strip()),
-            )
-            fetched = cur.fetchone()
-            if fetched:
-                row = dict(fetched)
-                cur_act = conn.execute(
-                    """
-                    SELECT id, author_name, author_email, action, notes, new_status, timestamp
-                    FROM lead_tracker_activities
-                    WHERE lead_id = ?
-                    ORDER BY timestamp DESC
-                    """,
-                    (row["id"],),
-                )
-                act_rows = [dict(a) for a in cur_act.fetchall()]
-        finally:
-            conn.close()
+    use_dsql = _use_dsql_authoritative()
+    clauses = [
+        "((linked_entity_type = ? AND linked_entity_id = ?) OR LOWER(TRIM(company_name)) = LOWER(TRIM(?)))",
+        f"is_archived = {bool_literal(False, use_dsql=use_dsql)}",
+    ]
+    params: list[Any] = [entity_type, entity_id, company_name.strip()]
+    normalized_email = (caller_email or "").strip().lower()
+    if not is_admin and normalized_email:
+        clauses.append("LOWER(TRIM(COALESCE(assigned_to_email, ''))) = ?")
+        params.append(normalized_email)
 
-    if not row or not act_rows:
+    where_sql = " AND ".join(clauses)
+    rows = store_fetch_all(
+        f"""
+        SELECT id, status, feedback_notes, assigned_to, updated_at
+        FROM lead_tracker_items
+        WHERE {where_sql}
+        LIMIT 1
+        """,
+        params,
+        use_dsql=use_dsql,
+        sqlite_connect=get_db_connection,
+    )
+    if not rows:
+        return None
+    row = rows[0]
+
+    act_rows = store_fetch_all(
+        """
+        SELECT id, author_name, author_email, action, notes, new_status, timestamp
+        FROM lead_tracker_activities
+        WHERE lead_id = ?
+        ORDER BY timestamp DESC
+        """,
+        (row["id"],),
+        use_dsql=use_dsql,
+        sqlite_connect=get_db_connection,
+    )
+
+    if not act_rows:
         return None
 
     fallback_logs: list[ApproachLogEntry] = []
@@ -746,6 +739,26 @@ def _is_admin_caller(user: dict[str, Any] | None) -> bool:
     return email in ROOT_ADMIN_EMAILS or has_permission(role, Permission.ADMIN_PORTAL)
 
 
+def _scope_history_for_caller(
+    hist: EntityApproachHistory,
+    is_admin: bool,
+    caller_email: str,
+) -> EntityApproachHistory:
+    normalized_email = caller_email.strip().lower()
+    if is_admin or not normalized_email:
+        return hist
+    own_logs = [l for l in hist.logs if l.salesperson_email.strip().lower() == normalized_email]
+    return EntityApproachHistory(
+        entity_type=hist.entity_type,
+        entity_id=hist.entity_id,
+        current_status=own_logs[0].status if own_logs else SalesStatus.NOT_CONTACTED,
+        is_active_converted=hist.is_active_converted,
+        converted_at=hist.converted_at,
+        conversion_start_date=hist.conversion_start_date,
+        logs=own_logs,
+    )
+
+
 @approach_router.get(
     "/{entity_type}/{entity_id}",
     response_model=EntityApproachHistory,
@@ -766,27 +779,13 @@ def get_entity_approach_history(
     is_admin = _is_admin_caller(user)
     caller_email = str(user.get("sub") or "").strip().lower()
 
-    def _scope_history(hist: EntityApproachHistory) -> EntityApproachHistory:
-        if is_admin or not caller_email:
-            return hist
-        own_logs = [l for l in hist.logs if l.salesperson_email.strip().lower() == caller_email]
-        return EntityApproachHistory(
-            entity_type=hist.entity_type,
-            entity_id=hist.entity_id,
-            current_status=own_logs[0].status if own_logs else SalesStatus.NOT_CONTACTED,
-            is_active_converted=hist.is_active_converted,
-            converted_at=hist.converted_at,
-            conversion_start_date=hist.conversion_start_date,
-            logs=own_logs,
-        )
-
     from src.api.dsql_client import is_dsql_enabled
 
     if is_dsql_enabled():
         try:
             dsql_res = _load_entity_history_from_dsql(entity_type, entity_id, company_name=company_name)
             if dsql_res is not None:
-                return _scope_history(dsql_res[0])
+                return _scope_history_for_caller(dsql_res[0], is_admin, caller_email)
         except Exception as err:
             logger.warning("Failed to query DSQL prospect_approach_logs history: %s", err)
             raise HTTPException(
@@ -796,9 +795,15 @@ def get_entity_approach_history(
 
         if company_name and company_name.strip():
             try:
-                fallback = _load_tracker_fallback_history(entity_type, entity_id, company_name)
+                fallback = _load_tracker_fallback_history(
+                    entity_type,
+                    entity_id,
+                    company_name,
+                    caller_email=caller_email,
+                    is_admin=is_admin,
+                )
                 if fallback is not None:
-                    return _scope_history(fallback)
+                    return _scope_history_for_caller(fallback, is_admin, caller_email)
             except Exception as err:
                 logger.debug("Failed to query fallback approach history: %s", err)
 
@@ -836,9 +841,15 @@ def get_entity_approach_history(
     if not record:
         if company_name and company_name.strip():
             try:
-                fallback = _load_tracker_fallback_history(entity_type, entity_id, company_name)
+                fallback = _load_tracker_fallback_history(
+                    entity_type,
+                    entity_id,
+                    company_name,
+                    caller_email=caller_email,
+                    is_admin=is_admin,
+                )
                 if fallback is not None:
-                    return fallback
+                    return _scope_history_for_caller(fallback, is_admin, caller_email)
             except Exception as err:
                 logger.debug(f"Failed to query fallback approach history: {err}")
 
@@ -854,7 +865,7 @@ def get_entity_approach_history(
     logs_data = list(record.get("logs", []))
     logs_data.sort(key=lambda l: l.get("created_at", ""), reverse=True)
 
-    return _scope_history(
+    return _scope_history_for_caller(
         EntityApproachHistory(
             entity_type=entity_type,
             entity_id=entity_id,
@@ -863,7 +874,9 @@ def get_entity_approach_history(
             converted_at=record.get("converted_at"),
             conversion_start_date=record.get("conversion_start_date"),
             logs=[ApproachLogEntry(**item) for item in logs_data],
-        )
+        ),
+        is_admin,
+        caller_email,
     )
 
 
@@ -1256,14 +1269,18 @@ def log_approach_activity(
             created_at=now_iso,
         )
         prior_logs = list(existing_hist.logs) if existing_hist else []
-        return EntityApproachHistory(
-            entity_type=entity_type,
-            entity_id=entity_id,
-            current_status=target_status,
-            is_active_converted=existing_hist.is_active_converted if existing_hist else False,
-            converted_at=existing_hist.converted_at if existing_hist else None,
-            conversion_start_date=existing_hist.conversion_start_date if existing_hist else None,
-            logs=[new_log_entry, *prior_logs],
+        return _scope_history_for_caller(
+            EntityApproachHistory(
+                entity_type=entity_type,
+                entity_id=entity_id,
+                current_status=target_status,
+                is_active_converted=existing_hist.is_active_converted if existing_hist else False,
+                converted_at=existing_hist.converted_at if existing_hist else None,
+                conversion_start_date=existing_hist.conversion_start_date if existing_hist else None,
+                logs=[new_log_entry, *prior_logs],
+            ),
+            is_admin,
+            user_email,
         )
 
     with _FILE_LOCK:
@@ -1344,14 +1361,18 @@ def log_approach_activity(
     logs_sorted = list(entity["logs"])
     logs_sorted.sort(key=lambda l: l.get("created_at", ""), reverse=True)
 
-    return EntityApproachHistory(
-        entity_type=entity_type,
-        entity_id=entity_id,
-        current_status=target_status,
-        is_active_converted=entity.get("is_active_converted", False),
-        converted_at=entity.get("converted_at"),
-        conversion_start_date=entity.get("conversion_start_date"),
-        logs=[ApproachLogEntry(**item) for item in logs_sorted],
+    return _scope_history_for_caller(
+        EntityApproachHistory(
+            entity_type=entity_type,
+            entity_id=entity_id,
+            current_status=target_status,
+            is_active_converted=entity.get("is_active_converted", False),
+            converted_at=entity.get("converted_at"),
+            conversion_start_date=entity.get("conversion_start_date"),
+            logs=[ApproachLogEntry(**item) for item in logs_sorted],
+        ),
+        is_admin,
+        user_email,
     )
 
 

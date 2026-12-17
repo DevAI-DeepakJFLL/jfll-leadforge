@@ -983,6 +983,105 @@ def test_sync_to_lead_tracker_ignores_archived_leads(tmp_path, monkeypatch):
     assert active_leads[0]["status"] == "Report Sent"
 
 
+def test_dsql_multi_user_approach_isolation(monkeypatch):
+    """Non-admin users see only their own DSQL approach logs, statuses, and per-user previous_status."""
+    import sqlite3
+
+    from src.api import dsql_client, session_store
+    from src.api.dsql_schema import init_dsql_tables
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    conn.execute(session_store._USER_SESSIONS_DDL)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    try:
+        akash_headers = _auth_header(email="akash.dhara@jfll.com", name="Akash Dhara", role="Operations")
+        snehal_headers = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+        admin_headers = _auth_header(email="deepak@jfll.com", name="Deepak Naidu", role="Tech Lead")
+
+        # 1. Akash logs Report Generated
+        res_akash = client.post(
+            "/api/v1/approach-logs/datamyne/dm_dsql_iso_1",
+            json={
+                "action": "Internal work (no customer contact)",
+                "status": "Report Generated",
+                "note": "Akash generated trade report",
+                "company_name": "DSQL Isolation Co",
+            },
+            headers=akash_headers,
+        )
+        assert res_akash.status_code == 200
+
+        # 2. Snehal logs Report Sent on the same entity
+        res_snehal = client.post(
+            "/api/v1/approach-logs/datamyne/dm_dsql_iso_1",
+            json={
+                "action": "Sent report",
+                "status": "Report Sent",
+                "note": "Snehal sent report to client",
+                "company_name": "DSQL Isolation Co",
+            },
+            headers=snehal_headers,
+        )
+        assert res_snehal.status_code == 200
+        snehal_post = res_snehal.json()
+        assert snehal_post["current_status"] == "Report Sent"
+        assert len(snehal_post["logs"]) == 1
+        assert snehal_post["logs"][0]["salesperson_email"] == "snehal.birje@jfll.com"
+        assert snehal_post["logs"][0]["previous_status"] == "Not Contacted"
+
+        # 3. Snehal's GET history contains only Snehal's log with previous_status == 'Not Contacted'
+        res_snehal_get = client.get(
+            "/api/v1/approach-logs/datamyne/dm_dsql_iso_1",
+            headers=snehal_headers,
+        )
+        assert res_snehal_get.status_code == 200
+        snehal_get = res_snehal_get.json()
+        assert snehal_get["current_status"] == "Report Sent"
+        assert len(snehal_get["logs"]) == 1
+        assert snehal_get["logs"][0]["salesperson_email"] == "snehal.birje@jfll.com"
+        assert snehal_get["logs"][0]["previous_status"] == "Not Contacted"
+
+        # 4. Akash's GET history and /bulk-statuses show only Report Generated
+        res_akash_get = client.get(
+            "/api/v1/approach-logs/datamyne/dm_dsql_iso_1",
+            headers=akash_headers,
+        )
+        assert res_akash_get.status_code == 200
+        akash_get = res_akash_get.json()
+        assert akash_get["current_status"] == "Report Generated"
+        assert len(akash_get["logs"]) == 1
+        assert akash_get["logs"][0]["salesperson_email"] == "akash.dhara@jfll.com"
+        assert akash_get["logs"][0]["previous_status"] == "Not Contacted"
+
+        res_akash_bulk = client.get(
+            "/api/v1/approach-logs/bulk-statuses?entity_type=datamyne&entity_ids=dm_dsql_iso_1",
+            headers=akash_headers,
+        )
+        assert res_akash_bulk.status_code == 200
+        akash_bulk = res_akash_bulk.json()
+        assert akash_bulk["statuses"].get("dm_dsql_iso_1") == "Report Generated"
+
+        # 5. Deepak (Admin) sees both logs in GET history
+        res_admin_get = client.get(
+            "/api/v1/approach-logs/datamyne/dm_dsql_iso_1",
+            headers=admin_headers,
+        )
+        assert res_admin_get.status_code == 200
+        admin_get = res_admin_get.json()
+        assert len(admin_get["logs"]) == 2
+        emails = {entry["salesperson_email"] for entry in admin_get["logs"]}
+        assert emails == {"akash.dhara@jfll.com", "snehal.birje@jfll.com"}
+        for entry in admin_get["logs"]:
+            assert entry["previous_status"] == "Not Contacted"
+    finally:
+        conn.close()
+
+
+
 
 
 
