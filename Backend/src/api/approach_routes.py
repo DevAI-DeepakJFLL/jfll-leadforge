@@ -1052,8 +1052,26 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
     use_dsql = _use_dsql_authoritative(db_path)
     latest_by_user: dict[tuple[str, str, str], dict[str, Any]] = {}
+    pre_separation_cutoff = "2026-12-17T06:15:00"
+    akash_email = "akash.dhara@jfll.com"
 
     if db_path is None and is_dsql_enabled():
+        execute_dsql_query(
+            """
+            UPDATE prospect_approach_logs
+            SET status = ?
+            WHERE LOWER(TRIM(logged_by_email)) = ?
+              AND status = ?
+              AND created_at < ?
+            """,
+            (
+                SalesStatus.REPORT_GENERATED.value,
+                akash_email,
+                SalesStatus.REPORT_SENT.value,
+                pre_separation_cutoff,
+            ),
+            fetch_all=False,
+        )
         rows = execute_dsql_query(
             """
             SELECT entity_type, entity_id, company_name, action, status, note,
@@ -1087,6 +1105,28 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
     else:
         with _FILE_LOCK:
             data = load_approach_data()
+            changed_json = False
+            for ent in data.get("entities", {}).values():
+                ent_logs = ent.get("logs", [])
+                for l in ent_logs:
+                    if (
+                        str(l.get("salesperson_email") or "").strip().lower() == akash_email
+                        and l.get("status") == SalesStatus.REPORT_SENT.value
+                        and str(l.get("created_at") or "") < pre_separation_cutoff
+                    ):
+                        l["status"] = SalesStatus.REPORT_GENERATED.value
+                        changed_json = True
+                if ent_logs:
+                    latest_log = max(ent_logs, key=lambda l: l.get("created_at", ""))
+                    if (
+                        str(latest_log.get("salesperson_email") or "").strip().lower() == akash_email
+                        and latest_log.get("status") == SalesStatus.REPORT_GENERATED.value
+                        and ent.get("current_status") == SalesStatus.REPORT_SENT.value
+                    ):
+                        ent["current_status"] = SalesStatus.REPORT_GENERATED.value
+                        changed_json = True
+            if changed_json:
+                save_approach_data(data)
             entities_snapshot = dict(data.get("entities", {}))
         for ent in entities_snapshot.values():
             et = str(ent.get("entity_type") or "").strip().lower()

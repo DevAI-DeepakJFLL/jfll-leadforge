@@ -1156,6 +1156,77 @@ def test_backfill_missing_per_user_tracker_rows_is_idempotent(clean_approach_sto
     assert by_email["snehal.birje@jfll.com"]["feedback_notes"] == "Snehal sent"
 
 
+def test_backfill_migrates_akash_pre_separation_report_sent_to_report_generated(clean_approach_store, tmp_path):
+    """Migrates Akash's pre-78142ce 'Report Sent' (aliased Report Generated) logs to 'Report Generated' / 'Quoted'."""
+    from src.api.approach_routes import backfill_missing_per_user_tracker_rows, load_approach_data, save_approach_data
+    from src.api.lead_tracker_db import create_lead, get_all_leads, init_db
+
+    db_file = tmp_path / "akash_migrate.db"
+    init_db(db_file)
+
+    create_lead(
+        {
+            "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "status": "Report Sent",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "1",
+        },
+        db_path=db_file,
+    )
+
+    save_approach_data(
+        {
+            "version": 1,
+            "entities": {
+                "hot_leads:1": {
+                    "entity_type": "hot_leads",
+                    "entity_id": "1",
+                    "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+                    "current_status": "Report Sent",
+                    "logs": [
+                        {
+                            "id": "old-akash-1",
+                            "action": "Sent report",
+                            "previous_status": "Not Contacted",
+                            "status": "Report Sent",
+                            "note": "Akash generated before split",
+                            "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+                            "salesperson_name": "Akash Dhara",
+                            "salesperson_email": "akash.dhara@jfll.com",
+                            "created_at": "2026-12-16T10:00:00Z",
+                        },
+                        {
+                            "id": "snehal-1",
+                            "action": "Sent report",
+                            "previous_status": "Not Contacted",
+                            "status": "Report Sent",
+                            "note": "Snehal sent",
+                            "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+                            "salesperson_name": "Snehal Birje",
+                            "salesperson_email": "snehal.birje@jfll.com",
+                            "created_at": "2026-12-17T07:00:00Z",
+                        },
+                    ],
+                }
+            },
+        }
+    )
+
+    backfill_missing_per_user_tracker_rows(db_path=db_file)
+
+    data = load_approach_data()
+    logs = data["entities"]["hot_leads:1"]["logs"]
+    assert logs[0]["status"] == "Report Generated"
+    assert logs[1]["status"] == "Report Sent"
+
+    rows = get_all_leads(db_path=db_file)
+    by_email = {r["assigned_to_email"]: r["status"] for r in rows}
+    assert by_email["akash.dhara@jfll.com"] == "Quoted"
+    assert by_email["snehal.birje@jfll.com"] == "Report Sent"
+
+
 
 
 
