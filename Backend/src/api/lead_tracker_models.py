@@ -27,6 +27,7 @@ class TrackerStatus(str, Enum):
     CONTACTED = "Contacted"
     MEETING_SCHEDULED = "Meeting Scheduled"
     QUOTED = "Quoted"
+    REPORT_SENT = "Report Sent"
     FEEDBACK_RECEIVED = "Feedback Received"
     TRIAL_SHIPMENT = "Trial Shipment"
     WON = "Won"

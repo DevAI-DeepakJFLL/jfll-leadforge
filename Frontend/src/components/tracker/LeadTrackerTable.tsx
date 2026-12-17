@@ -129,6 +129,11 @@ export function getStatusStyle(status: TrackerStatus | string): {
         badge: 'bg-amber-50 text-amber-800 border-amber-200',
         dot: 'bg-amber-500',
       };
+    case 'Report Sent':
+      return {
+        badge: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+        dot: 'bg-cyan-500',
+      };
     case 'Feedback Received':
       return {
         badge: 'bg-cyan-50 text-cyan-800 border-cyan-200',

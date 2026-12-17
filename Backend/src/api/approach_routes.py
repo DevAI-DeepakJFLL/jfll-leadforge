@@ -826,7 +826,7 @@ def _map_approach_to_tracker_status(sales_status: SalesStatus, action: SalesActi
         SalesStatus.NOT_CONTACTED: "Assigned",
         SalesStatus.CONTACTED: "Contacted",
         SalesStatus.REPORT_GENERATED: "Quoted",
-        SalesStatus.REPORT_SENT: "Quoted",
+        SalesStatus.REPORT_SENT: "Report Sent",
         SalesStatus.WORKING_ON_IT: "Contacted",
         SalesStatus.IN_PROGRESS: "Feedback Received",
         SalesStatus.ON_HOLD: "On Hold",
@@ -877,41 +877,38 @@ def _sync_to_lead_tracker(
         if not clean_company:
             clean_company = entity_id.replace("dm_", "").replace("cust_", "").replace("_", " ").title()
 
-        existing_lead_id = None
-        if use_dsql:
-            from src.api.dsql_client import execute_dsql_query
+        from src.api.relational_store import bool_literal
+        from src.api.relational_store import fetch_all as store_fetch_all
 
-            rows = execute_dsql_query(
-                """
-                SELECT id FROM lead_tracker_items
-                WHERE (linked_entity_type = ? AND linked_entity_id = ?)
-                   OR (LOWER(TRIM(company_name)) = LOWER(TRIM(?)))
-                LIMIT 1
-                """,
-                (entity_type, entity_id, clean_company),
-                fetch_all=False,
+        matched_rows = store_fetch_all(
+            f"""
+            SELECT id, assigned_to, assigned_to_email, status
+            FROM lead_tracker_items
+            WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
+              AND (
+                (linked_entity_type = ? AND linked_entity_id = ?)
+                OR (LOWER(TRIM(company_name)) = LOWER(TRIM(?)))
+              )
+            LIMIT 1
+            """,
+            [entity_type, entity_id, clean_company],
+            use_dsql=use_dsql,
+            sqlite_connect=lambda: get_db_connection(db_path),
+        )
+        existing_row = matched_rows[0] if matched_rows else None
+        existing_lead_id = existing_row["id"] if existing_row else None
+
+        if existing_lead_id and existing_row is not None:
+            owner_email = (existing_row.get("assigned_to_email") or "").strip().lower()
+            owner_name = (existing_row.get("assigned_to") or "").strip().lower()
+            caller_email = user_email.strip().lower()
+            caller_name = user_name.strip().lower()
+            is_owner = (
+                (not owner_email and not owner_name)
+                or (bool(owner_email) and owner_email == caller_email)
+                or (not owner_email and owner_name == caller_name)
             )
-            if rows:
-                existing_lead_id = rows[0]["id"]
-        else:
-            conn = get_db_connection(db_path)
-            try:
-                cur = conn.execute(
-                    """
-                    SELECT id, company_name, status FROM lead_tracker_items
-                    WHERE (linked_entity_type = ? AND linked_entity_id = ?)
-                       OR (LOWER(TRIM(company_name)) = LOWER(TRIM(?)))
-                    LIMIT 1
-                    """,
-                    (entity_type, entity_id, clean_company),
-                )
-                row = cur.fetchone()
-                if row:
-                    existing_lead_id = row["id"]
-            finally:
-                conn.close()
 
-        if existing_lead_id:
             add_activity(
                 lead_id=existing_lead_id,
                 activity_data={
@@ -919,20 +916,24 @@ def _sync_to_lead_tracker(
                     "author_email": user_email,
                     "action": action,
                     "notes": note,
-                    "new_status": mapped_status,
+                    "new_status": mapped_status if is_owner else (existing_row.get("status") or mapped_status),
+                    "update_lead_notes": is_owner,
                 },
                 db_path=db_path,
             )
-            update_lead(
-                lead_id=existing_lead_id,
-                update_data={
+            if is_owner:
+                update_payload: dict[str, Any] = {
                     "status": mapped_status,
-                    "feedback_notes": note,
                     "linked_entity_type": entity_type,
                     "linked_entity_id": entity_id,
-                },
-                db_path=db_path,
-            )
+                }
+                if note:
+                    update_payload["feedback_notes"] = note
+                update_lead(
+                    lead_id=existing_lead_id,
+                    update_data=update_payload,
+                    db_path=db_path,
+                )
         else:
             create_lead(
                 lead_data={

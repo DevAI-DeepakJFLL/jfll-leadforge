@@ -75,6 +75,12 @@ export const STAGE_CONFIGS: Record<TrackerStatus, ColumnStyleConfig> = {
     badgeBg: 'bg-amber-100 text-amber-800',
     dotColor: 'bg-amber-500',
   },
+  'Report Sent': {
+    accentBorder: 'border-t-cyan-600',
+    headerBg: 'bg-cyan-50/60 text-cyan-950',
+    badgeBg: 'bg-cyan-100 text-cyan-800',
+    dotColor: 'bg-cyan-600',
+  },
   'Feedback Received': {
     accentBorder: 'border-t-cyan-500',
     headerBg: 'bg-cyan-50/60 text-cyan-950',

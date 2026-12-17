@@ -835,6 +835,134 @@ def test_bulk_statuses_scopes_tracker_leads_to_owner_and_supports_entity_ids(tmp
     assert "dm_snehal_only" not in body_admin["statuses"]
 
 
+def test_sync_to_lead_tracker_preserves_owner_status_and_notes_when_teammate_logs(tmp_path, monkeypatch):
+    """Non-owner logging on an assigned lead appends timeline activity without overwriting owner status or notes."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import create_lead, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_owner_preserve.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    lead = create_lead(
+        {
+            "company_name": "Overlap Guard Logistics",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "status": "Contacted",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "401",
+            "feedback_notes": "Akash rate discussion note",
+        },
+        db_path=db_file,
+    )
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+    res = client.post(
+        "/api/v1/approach-logs/hot_leads/401",
+        json={
+            "action": "Internal work (no customer contact)",
+            "status": "Report Generated",
+            "note": "Snehal prepared deck",
+            "company_name": "Overlap Guard Logistics",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert res.status_code == 200
+
+    updated = get_lead_by_id(lead["id"], db_path=db_file)
+    assert updated is not None
+    assert updated["assigned_to"] == "Akash Dhara"
+    assert updated["assigned_to_email"] == "akash.dhara@jfll.com"
+    assert updated["status"] == "Contacted"
+    assert updated["feedback_notes"] == "Akash rate discussion note"
+    assert any(h["author_email"] == "snehal.birje@jfll.com" and h["notes"] == "Snehal prepared deck" for h in updated["history"])
+
+
+def test_sync_to_lead_tracker_owner_empty_note_preserves_notes_and_maps_report_sent(tmp_path, monkeypatch):
+    """Owner logging Report Sent with empty note updates status to 'Report Sent' and keeps existing feedback_notes."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import create_lead, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_report_sent.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    lead = create_lead(
+        {
+            "company_name": "Report Sent Shippers",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "status": "Quoted",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "402",
+            "feedback_notes": "Existing owner note",
+        },
+        db_path=db_file,
+    )
+
+    tok_akash, _ = create_token({"sub": "akash.dhara@jfll.com", "name": "Akash Dhara", "role": "Operations"})
+    res = client.post(
+        "/api/v1/approach-logs/hot_leads/402",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "note": None,
+            "company_name": "Report Sent Shippers",
+        },
+        headers={"Authorization": f"Bearer {tok_akash}"},
+    )
+    assert res.status_code == 200
+
+    updated = get_lead_by_id(lead["id"], db_path=db_file)
+    assert updated is not None
+    assert updated["status"] == "Report Sent"
+    assert updated["feedback_notes"] == "Existing owner note"
+
+
+def test_sync_to_lead_tracker_ignores_archived_leads(tmp_path, monkeypatch):
+    """Archived tracker rows are ignored during sync so a new active row is created for the caller."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import create_lead, delete_lead, get_all_leads, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_archived_ignore.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    archived = create_lead(
+        {
+            "company_name": "Archived Freight Co",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "status": "On Hold",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "403",
+        },
+        db_path=db_file,
+    )
+    delete_lead(archived["id"], db_path=db_file)
+
+    tok_akash, _ = create_token({"sub": "akash.dhara@jfll.com", "name": "Akash Dhara", "role": "Operations"})
+    res = client.post(
+        "/api/v1/approach-logs/hot_leads/403",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "company_name": "Archived Freight Co",
+        },
+        headers={"Authorization": f"Bearer {tok_akash}"},
+    )
+    assert res.status_code == 200
+
+    old_row = get_lead_by_id(archived["id"], db_path=db_file)
+    assert old_row is not None and old_row["status"] == "On Hold"
+
+    active_leads = get_all_leads(db_path=db_file)
+    assert len(active_leads) == 1
+    assert active_leads[0]["assigned_to_email"] == "akash.dhara@jfll.com"
+    assert active_leads[0]["status"] == "Report Sent"
+
+
 
 
 

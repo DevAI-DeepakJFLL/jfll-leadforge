@@ -9,6 +9,7 @@ export type TrackerStatus =
   | 'Contacted'
   | 'Meeting Scheduled'
   | 'Quoted'
+  | 'Report Sent'
   | 'Feedback Received'
   | 'Trial Shipment'
   | 'Won'
@@ -20,6 +21,7 @@ export const ALL_TRACKER_STATUSES: TrackerStatus[] = [
   'Contacted',
   'Meeting Scheduled',
   'Quoted',
+  'Report Sent',
   'Feedback Received',
   'Trial Shipment',
   'Won',
@@ -37,6 +39,7 @@ export const ACTIVE_TRACKER_STATUSES: readonly TrackerStatus[] = [
   'Contacted',
   'Meeting Scheduled',
   'Quoted',
+  'Report Sent',
   'Feedback Received',
   'Trial Shipment',
   'On Hold',
