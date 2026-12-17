@@ -272,7 +272,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('TITAN LABORATORIES PVT LTD');
       expect(html).toContain('ID: trk_titan_001');
       expect(html).toContain('Source: datamyne');
-      expect(html).toContain('Tasneem (Mumbai)');
+      expect(html).toContain('Snehal Birje (Mumbai)');
       expect(html).toContain('Save Details');
     });
 
@@ -389,13 +389,10 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
       expect(html).toContain('All Coordinators');
-      expect(html).toContain('Edward (Mumbai)');
-      expect(html).toContain('Tasneem (Mumbai)');
-      expect(html).toContain('Priyanka Sardesai (Mumbai)');
-      expect(html).toContain('Utkarsha (Mumbai)');
-      expect(html).toContain('Sanjay (Mumbai)');
-      expect(html).toContain('Sidhart Ji (Gujarat)');
-      expect(html).toContain('Jaya (South India)');
+      expect(html).toContain('Snehal Birje (Mumbai)');
+      expect(html).toContain('Akash Dhara (Mumbai)');
+      expect(html).toContain('Deepak Naidu (Mumbai)');
+      expect(html).toContain('Tyra Theknath (Mumbai)');
     });
 
     it('renders Pipeline Stage dropdown, Urgency filter, Source Type filter, and Search input', () => {

@@ -23,9 +23,12 @@ import {
   ALL_TRACKER_STATUSES,
   ALL_TRANSPORT_MODES,
   ALL_ROUTING_TYPES,
+  getTrackerStatusLabel,
   LeadTrackerItem,
+  SalesRep,
   TrackerKPIs,
 } from '@/types/leadTracker';
+import { fetchAssignableReps } from '@/services/leadTrackerService';
 import { STANDARD_BRANCHES, STANDARD_SALES_REPS } from './LeadTrackerDrawer';
 
 export interface LeadTrackerFilterSidebarProps {
@@ -94,6 +97,34 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMobileOpen, onCloseMobile]);
   const [repSearch, setRepSearch] = useState('');
+  const [roleReps, setRoleReps] = useState<SalesRep[]>(() => [...STANDARD_SALES_REPS]);
+
+  useEffect(() => {
+    if (!canFilterByRep) return;
+    let active = true;
+    fetchAssignableReps()
+      .then((list) => {
+        if (!active || !Array.isArray(list) || list.length === 0) return;
+        setRoleReps(
+          list.map((item) => {
+            const known = STANDARD_SALES_REPS.find(
+              (r) => r.email.toLowerCase() === item.email.toLowerCase() || r.name.toLowerCase() === item.name.toLowerCase()
+            );
+            return {
+              name: item.name,
+              email: item.email,
+              branch: known?.branch || 'Mumbai',
+            };
+          })
+        );
+      })
+      .catch(() => {
+        if (active) setRoleReps([...STANDARD_SALES_REPS]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [canFilterByRep]);
 
   // Compute live counts per branch
   const branchCounts = React.useMemo(() => {
@@ -114,7 +145,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   }, [leads]);
 
   // Filtered reps for quick filter search
-  const filteredReps = STANDARD_SALES_REPS.filter((rep) =>
+  const filteredReps = roleReps.filter((rep) =>
     rep.name.toLowerCase().includes(repSearch.toLowerCase()) ||
     rep.branch.toLowerCase().includes(repSearch.toLowerCase())
   );
@@ -292,7 +323,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
                       : 'text-slate-600 hover:bg-slate-50'
                   }`}
                 >
-                  <span className="truncate">{st}</span>
+                  <span className="truncate">{getTrackerStatusLabel(st)}</span>
                   {active && <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                 </button>
               );

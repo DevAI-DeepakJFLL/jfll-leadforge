@@ -25,6 +25,7 @@ class SalesAction(str, Enum):
 class SalesStatus(str, Enum):
     NOT_CONTACTED = "Not Contacted"
     CONTACTED = "Contacted"
+    REPORT_GENERATED = "Report Generated"
     REPORT_SENT = "Report Sent"
     WORKING_ON_IT = "Working on It"
     IN_PROGRESS = "In Progress"
@@ -37,13 +38,14 @@ class SalesStatus(str, Enum):
 FUNNEL_RANKS: dict[SalesStatus, int] = {
     SalesStatus.NOT_CONTACTED: 0,
     SalesStatus.CONTACTED: 1,
-    SalesStatus.REPORT_SENT: 2,
-    SalesStatus.WORKING_ON_IT: 3,
-    SalesStatus.IN_PROGRESS: 4,
-    SalesStatus.ON_HOLD: 5,
-    SalesStatus.NO_RESPONSE: 6,
-    SalesStatus.NOT_INTERESTED: 7,
-    SalesStatus.CONVERTED_TO_ACTIVE: 8,
+    SalesStatus.REPORT_GENERATED: 2,
+    SalesStatus.REPORT_SENT: 3,
+    SalesStatus.WORKING_ON_IT: 4,
+    SalesStatus.IN_PROGRESS: 5,
+    SalesStatus.ON_HOLD: 6,
+    SalesStatus.NO_RESPONSE: 7,
+    SalesStatus.NOT_INTERESTED: 8,
+    SalesStatus.CONVERTED_TO_ACTIVE: 9,
 }
 
 MANDATORY_NOTE_STATUSES = {

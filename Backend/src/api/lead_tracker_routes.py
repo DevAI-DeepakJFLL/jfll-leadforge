@@ -284,21 +284,12 @@ def get_tracker_kpis(
 def get_assignable_reps(
     _user: dict[str, Any] = Depends(require_lead_tracker_auth),
 ) -> list[dict[str, str]]:
-    """Returns deduplicated sales team roster merged from allowlist and standard reps."""
+    """Returns deduplicated active users with non-viewer roles from the allowlist."""
     by_email: dict[str, dict[str, str]] = {}
-
-    for name, email in SALES_REP_EMAILS.items():
-        clean_email = email.strip().lower()
-        if clean_email not in by_email or len(name) > len(by_email[clean_email]["name"]):
-            by_email[clean_email] = {
-                "name": name.title(),
-                "email": clean_email,
-                "role": "Sales Representative",
-            }
 
     for entry in get_allowlist(status="active"):
         role = str(entry.get("role") or "").strip()
-        if role.lower() == "viewer":
+        if not role or role.lower() == "viewer":
             continue
         email = str(entry.get("email") or "").strip().lower()
         if not email:

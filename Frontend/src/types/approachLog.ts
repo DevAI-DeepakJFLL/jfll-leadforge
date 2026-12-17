@@ -26,6 +26,7 @@ export const ALL_SALES_ACTIONS: SalesAction[] = [
 export type SalesStatus =
   | 'Not Contacted'
   | 'Contacted'
+  | 'Report Generated'
   | 'Report Sent'
   | 'Working on It'
   | 'In Progress'
@@ -37,6 +38,7 @@ export type SalesStatus =
 export const ALL_SALES_STATUSES: SalesStatus[] = [
   'Not Contacted',
   'Contacted',
+  'Report Generated',
   'Report Sent',
   'Working on It',
   'In Progress',
@@ -53,6 +55,7 @@ export const ALL_SALES_STATUSES: SalesStatus[] = [
 export const STANDARD_SELECTABLE_STATUSES: SalesStatus[] = [
   'Not Contacted',
   'Contacted',
+  'Report Generated',
   'Report Sent',
   'Working on It',
   'In Progress',
@@ -64,13 +67,14 @@ export const STANDARD_SELECTABLE_STATUSES: SalesStatus[] = [
 export const FUNNEL_RANKS: Record<SalesStatus, number> = {
   'Not Contacted': 0,
   'Contacted': 1,
-  'Report Sent': 2,
-  'Working on It': 3,
-  'In Progress': 4,
-  'On Hold': 5,
-  'No Response': 6,
-  'Not Interested': 7,
-  'Converted to Active': 8,
+  'Report Generated': 2,
+  'Report Sent': 3,
+  'Working on It': 4,
+  'In Progress': 5,
+  'On Hold': 6,
+  'No Response': 7,
+  'Not Interested': 8,
+  'Converted to Active': 9,
 };
 
 export const MANDATORY_NOTE_STATUSES = new Set<SalesStatus>([
@@ -80,7 +84,6 @@ export const MANDATORY_NOTE_STATUSES = new Set<SalesStatus>([
 ]);
 
 export function getSalesStatusLabel(status: SalesStatus | string): string {
-  if (status === 'Report Sent') return 'Report Generated';
   if (status === 'On Hold') return 'On Hold / No Response';
   return status;
 }

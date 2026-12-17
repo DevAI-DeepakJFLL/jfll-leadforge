@@ -94,7 +94,9 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
 
     setIsSubmitting(true);
     const derivedAction: SalesAction =
-      selectedStatus === 'Report Sent'
+      selectedStatus === 'Report Generated'
+        ? 'Internal work (no customer contact)'
+        : selectedStatus === 'Report Sent'
         ? 'Sent report'
         : selectedStatus === 'In Progress' || selectedStatus === 'Working on It'
         ? 'Follow-up scheduled'
@@ -217,7 +219,8 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
                 <optgroup label="Active Pipeline">
                   <option value="Not Contacted">Not Contacted</option>
                   <option value="Contacted">Contacted</option>
-                  <option value="Report Sent">Report Generated</option>
+                  <option value="Report Generated">Report Generated</option>
+                  <option value="Report Sent">Report Sent</option>
                   <option value="In Progress">In Progress</option>
                 </optgroup>
                 <optgroup label="Paused / Disqualified">

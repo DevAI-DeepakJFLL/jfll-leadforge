@@ -825,6 +825,7 @@ def _map_approach_to_tracker_status(sales_status: SalesStatus, action: SalesActi
     status_map = {
         SalesStatus.NOT_CONTACTED: "Assigned",
         SalesStatus.CONTACTED: "Contacted",
+        SalesStatus.REPORT_GENERATED: "Quoted",
         SalesStatus.REPORT_SENT: "Quoted",
         SalesStatus.WORKING_ON_IT: "Contacted",
         SalesStatus.IN_PROGRESS: "Feedback Received",

@@ -531,7 +531,7 @@ describe('Lead Tracker Service Suite', () => {
 
       const result = await createTrackedLead({
         company_name: 'Sun Pharma Special Cargo',
-        assigned_to: 'Edward',
+        assigned_to: 'Snehal Birje',
         branch: 'Mumbai',
         status: 'Assigned',
         transport_mode: 'Air Freight',
@@ -540,25 +540,25 @@ describe('Lead Tracker Service Suite', () => {
 
       expect(result.id).toMatch(/^trk_/);
       expect(result.company_name).toBe('Sun Pharma Special Cargo');
-      expect(result.assigned_to_email).toBe('edward@jfll.com');
+      expect(result.assigned_to_email).toBe('snehal.birje@jfll.com');
       expect(result.history).toHaveLength(1);
       expect(result.history[0].action).toBe('Lead Created / Assigned');
       expect(getTrackerCachedItem(result.id)).toBeDefined();
     });
 
-    it('createTrackedLead resolves Alexander to alexander@jfll.com', async () => {
+    it('createTrackedLead resolves Deepak Naidu to deepak@jfll.com', async () => {
       global.fetch = vi.fn().mockRejectedValue(new Error('Offline'));
 
       const result = await createTrackedLead({
-        company_name: 'Alexander Shipping Enterprise',
-        assigned_to: 'Alexander',
+        company_name: 'Deepak Shipping Enterprise',
+        assigned_to: 'Deepak Naidu',
         branch: 'Mumbai',
         status: 'Assigned',
         transport_mode: 'Ocean FCL',
       });
 
-      expect(result.assigned_to).toBe('Alexander');
-      expect(result.assigned_to_email).toBe('alexander@jfll.com');
+      expect(result.assigned_to).toBe('Deepak Naidu');
+      expect(result.assigned_to_email).toBe('deepak@jfll.com');
     });
 
     it('createTrackedLead with requireRemoteSync throws descriptive AWS error when offline instead of saving locally', async () => {
@@ -615,7 +615,7 @@ describe('Lead Tracker Service Suite', () => {
 
       global.fetch = vi.fn().mockRejectedValue(new Error('Offline'));
       const repsOffline = await fetchAssignableReps();
-      expect(repsOffline.length).toBeGreaterThan(5);
+      expect(repsOffline.length).toBe(4);
     });
 
     it('updateTrackedLead updates cache optimistically and appends history', async () => {

@@ -147,10 +147,11 @@ describe('Sales Approach & Active Conversion Suite', () => {
 
       // Verify consolidated single Stage / Outcome dropdown options and aligned labels
       expect(html).toContain('Stage / Outcome');
-      for (const st of ['Not Contacted', 'Contacted', 'Report Sent', 'In Progress', 'On Hold', 'Not Interested']) {
+      for (const st of ['Not Contacted', 'Contacted', 'Report Generated', 'Report Sent', 'In Progress', 'On Hold', 'Not Interested']) {
         expect(html).toContain(`value="${st}"`);
       }
       expect(html).toContain('Report Generated');
+      expect(html).toContain('Report Sent');
       expect(html).toContain('On Hold / No Response');
 
       // Verify semantic optgroups for pipeline clarity
@@ -260,10 +261,11 @@ describe('Sales Approach & Active Conversion Suite', () => {
     it('correctly ranks statuses in funnel progression', () => {
       expect(FUNNEL_RANKS['Not Contacted']).toBe(0);
       expect(FUNNEL_RANKS['Contacted']).toBe(1);
-      expect(FUNNEL_RANKS['Report Sent']).toBe(2);
-      expect(FUNNEL_RANKS['Working on It']).toBe(3);
-      expect(FUNNEL_RANKS['In Progress']).toBe(4);
-      expect(FUNNEL_RANKS['Converted to Active']).toBe(8);
+      expect(FUNNEL_RANKS['Report Generated']).toBe(2);
+      expect(FUNNEL_RANKS['Report Sent']).toBe(3);
+      expect(FUNNEL_RANKS['Working on It']).toBe(4);
+      expect(FUNNEL_RANKS['In Progress']).toBe(5);
+      expect(FUNNEL_RANKS['Converted to Active']).toBe(9);
     });
 
     it('allows forward progression and defaults to Not Contacted', async () => {
@@ -479,6 +481,7 @@ describe('Sales Approach & Active Conversion Suite', () => {
       // Verify all 9 status labels are rendered
       expect(html).toContain('Not Contacted');
       expect(html).toContain('Contacted');
+      expect(html).toContain('Report Generated');
       expect(html).toContain('Report Sent');
       expect(html).toContain('Working on It');
       expect(html).toContain('In Progress');
@@ -504,7 +507,7 @@ describe('Sales Approach & Active Conversion Suite', () => {
         />
       );
 
-      expect(html).toContain('2 of 9 selected');
+      expect(html).toContain('2 of 10 selected');
       expect(html).toContain('Reset to all');
       expect(html).toContain('bg-blue-50');
       expect(html).toContain('bg-amber-50');
@@ -513,7 +516,7 @@ describe('Sales Approach & Active Conversion Suite', () => {
     it('highlights the Pipeline preset tab when all pipeline statuses are selected', () => {
       const html = renderToString(
         <CompactSalesApproachFilter
-          selectedStatuses={['Contacted', 'Report Sent', 'Working on It', 'In Progress']}
+          selectedStatuses={['Contacted', 'Report Generated', 'Report Sent', 'Working on It', 'In Progress']}
           onToggleStatus={vi.fn()}
           onSelectStatuses={vi.fn()}
           onClear={vi.fn()}
@@ -521,7 +524,7 @@ describe('Sales Approach & Active Conversion Suite', () => {
       );
 
       expect(html).toContain('text-blue-700 shadow-2xs font-bold');
-      expect(html).toContain('4 of 9 selected');
+      expect(html).toContain('5 of 10 selected');
     });
   });
 

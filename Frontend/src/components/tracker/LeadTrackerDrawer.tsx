@@ -26,12 +26,14 @@ import {
   LeadTrackerItem,
   LeadTrackerUpdatePayload,
   RoutingType,
+  SalesRep,
   STANDARD_SALES_REPS,
   TrackerActivityCreatePayload,
   TrackerStatus,
   TransportMode,
 } from '@/types/leadTracker';
 import {
+  fetchAssignableReps,
   logTrackerActivity,
   updateTrackedLead,
   createTrackedLead,
@@ -111,7 +113,37 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const isEdit = mode === 'edit' && !!lead;
   const canChangeOwner = !currentUser?.email || canAssignTrackerLeadToOthers(currentUser);
   const [companyName, setCompanyName] = useState(isEdit ? lead.company_name || '' : '');
-  const [assignedTo, setAssignedTo] = useState(isEdit ? lead.assigned_to || 'Edward' : 'Edward');
+  const [assignedTo, setAssignedTo] = useState(
+    isEdit ? lead.assigned_to || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje' : STANDARD_SALES_REPS[0]?.name || 'Snehal Birje'
+  );
+  const [roleReps, setRoleReps] = useState<SalesRep[]>(() => [...STANDARD_SALES_REPS]);
+
+  useEffect(() => {
+    if (!isOpen || !canChangeOwner) return;
+    let active = true;
+    fetchAssignableReps()
+      .then((list) => {
+        if (!active || !Array.isArray(list) || list.length === 0) return;
+        setRoleReps(
+          list.map((item) => {
+            const known = STANDARD_SALES_REPS.find(
+              (r) => r.email.toLowerCase() === item.email.toLowerCase() || r.name.toLowerCase() === item.name.toLowerCase()
+            );
+            return {
+              name: item.name,
+              email: item.email,
+              branch: known?.branch || 'Mumbai',
+            };
+          })
+        );
+      })
+      .catch(() => {
+        if (active) setRoleReps([...STANDARD_SALES_REPS]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, canChangeOwner]);
   const [branch, setBranch] = useState(isEdit ? lead.branch || 'Mumbai' : 'Mumbai');
   const [status, setStatus] = useState<TrackerStatus>(isEdit ? lead.status || 'Assigned' : 'Assigned');
   const [transportMode, setTransportMode] = useState<TransportMode>(
@@ -165,7 +197,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       setFeedbackNotes(lead.feedback_notes || '');
     } else if (mode === 'create') {
       setCompanyName('');
-      setAssignedTo('Edward');
+      setAssignedTo(STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
       setBranch('Mumbai');
       setStatus('Assigned');
       setTransportMode('Air Freight');
@@ -503,10 +535,10 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                         className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
                       >
                         {assignedTo &&
-                          !STANDARD_SALES_REPS.some((rep) => rep.name.toLowerCase() === assignedTo.toLowerCase()) && (
+                          !roleReps.some((rep) => rep.name.toLowerCase() === assignedTo.toLowerCase()) && (
                             <option value={assignedTo}>{assignedTo}</option>
                           )}
-                        {STANDARD_SALES_REPS.map((rep) => (
+                        {roleReps.map((rep) => (
                           <option key={rep.name} value={rep.name}>
                             {`${rep.name} (${rep.branch})`}
                           </option>

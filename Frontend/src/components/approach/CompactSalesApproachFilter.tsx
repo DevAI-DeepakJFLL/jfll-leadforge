@@ -30,6 +30,12 @@ const STATUS_CONFIG: Record<SalesStatus, StatusVisualMeta> = {
     activeBorder: 'border-blue-300',
     activeText: 'text-blue-800',
   },
+  'Report Generated': {
+    dotColor: 'bg-indigo-500',
+    activeBg: 'bg-indigo-50',
+    activeBorder: 'border-indigo-300',
+    activeText: 'text-indigo-900',
+  },
   'Report Sent': {
     dotColor: 'bg-cyan-500',
     activeBg: 'bg-cyan-50',
@@ -76,6 +82,7 @@ const STATUS_CONFIG: Record<SalesStatus, StatusVisualMeta> = {
 
 const PIPELINE_STATUSES: SalesStatus[] = [
   'Contacted',
+  'Report Generated',
   'Report Sent',
   'Working on It',
   'In Progress',

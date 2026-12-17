@@ -52,6 +52,17 @@ export const SalesStatusBadge: React.FC<SalesStatusBadgeProps> = ({
         </span>
       );
 
+    case 'Report Generated':
+      return (
+        <span
+          className={`inline-flex items-center gap-1.5 font-medium rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 shadow-xs whitespace-nowrap ${sizeClasses} ${className}`}
+          title="Status: Report Generated"
+        >
+          {showIcon && <FileCheck className={`${iconSizeClass} text-indigo-600 shrink-0`} />}
+          <span>Report Generated</span>
+        </span>
+      );
+
     case 'Report Sent':
       return (
         <span
