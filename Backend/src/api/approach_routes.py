@@ -352,26 +352,40 @@ def get_bulk_statuses(
     company_statuses: dict[str, SalesStatus] = {}
     company_notes: dict[str, str] = {}
     user_statuses: dict[str, list[UserStatusSummary]] = {}
+    company_user_statuses: dict[str, list[UserStatusSummary]] = {}
     seen_user_keys: dict[str, set[str]] = {}
+    seen_comp_user_keys: dict[str, set[str]] = {}
 
-    def _record_user_status(eid_key: str, u_name: str, u_email: str, u_status: SalesStatus, u_note: str | None) -> None:
-        if not is_admin or not eid_key:
+    def _record_user_status(
+        eid_key: str,
+        u_name: str,
+        u_email: str,
+        u_status: SalesStatus,
+        u_note: str | None,
+        comp_name: str = "",
+    ) -> None:
+        if not is_admin:
             return
         norm_email = (u_email or "").strip().lower() or (u_name or "").strip().lower()
         if not norm_email:
             return
-        seen = seen_user_keys.setdefault(eid_key, set())
-        if norm_email in seen:
-            return
-        seen.add(norm_email)
-        user_statuses.setdefault(eid_key, []).append(
-            UserStatusSummary(
-                user_name=(u_name or norm_email.split("@")[0].replace(".", " ").title()).strip(),
-                user_email=norm_email,
-                status=u_status,
-                note=u_note or None,
-            )
+        summary = UserStatusSummary(
+            user_name=(u_name or norm_email.split("@")[0].replace(".", " ").title()).strip(),
+            user_email=norm_email,
+            status=u_status,
+            note=u_note or None,
         )
+        if eid_key:
+            seen = seen_user_keys.setdefault(eid_key, set())
+            if norm_email not in seen:
+                seen.add(norm_email)
+                user_statuses.setdefault(eid_key, []).append(summary)
+        norm_comp = (comp_name or "").strip().lower()
+        if norm_comp:
+            seen_c = seen_comp_user_keys.setdefault(norm_comp, set())
+            if norm_email not in seen_c:
+                seen_c.add(norm_email)
+                company_user_statuses.setdefault(norm_comp, []).append(summary)
 
     from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
 
@@ -411,13 +425,14 @@ def get_bulk_statuses(
                     st = SalesStatus(r_status)
                 except ValueError:
                     st = SalesStatus.CONTACTED
-                if eid:
+                if eid or cname:
                     _record_user_status(
                         eid,
                         str(row.get("logged_by") or ""),
                         str(row.get("logged_by_email") or ""),
                         st,
                         note_val,
+                        cname,
                     )
                 if eid and eid not in statuses:
                     statuses[eid] = st
@@ -493,6 +508,7 @@ def get_bulk_statuses(
                             le,
                             ust,
                             (ulog.get("note") or "").strip(),
+                            (entity_record.get("company_name") or str(ulog.get("company_name") or "")).strip(),
                         )
 
                 if comp_name:
@@ -549,13 +565,14 @@ def get_bulk_statuses(
                     st = s
                     break
 
-            if lid:
+            if lid or cname:
                 _record_user_status(
-                    str(lid),
+                    str(lid or ""),
                     str(row.get("assigned_to") or ""),
                     str(row.get("assigned_to_email") or ""),
                     st,
                     f_notes,
+                    cname,
                 )
             if lid and lid not in statuses:
                 statuses[lid] = st
@@ -578,6 +595,7 @@ def get_bulk_statuses(
         company_statuses=company_statuses,
         company_notes=company_notes,
         user_statuses=user_statuses,
+        company_user_statuses=company_user_statuses,
     )
 
 

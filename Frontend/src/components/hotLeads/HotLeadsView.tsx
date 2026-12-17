@@ -853,10 +853,11 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                             );
                             const userStatuses = getCachedUserApproachStatuses(
                               'hot_leads',
-                              String(lead.srNo)
+                              String(lead.srNo),
+                              lead.customerName
                             );
                             const statusContent =
-                              userStatuses.length > 1 ? (
+                              userStatuses.length >= 1 ? (
                                 <div className="flex flex-col items-start gap-1">
                                   {userStatuses.map((us) => (
                                     <div key={us.user_email} className="inline-flex items-center gap-1">

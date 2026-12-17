@@ -140,4 +140,5 @@ export interface BulkStatusesResponse {
   company_statuses?: Record<string, SalesStatus>;
   company_notes?: Record<string, string>;
   user_statuses?: Record<string, UserStatusSummary[]>;
+  company_user_statuses?: Record<string, UserStatusSummary[]>;
 }

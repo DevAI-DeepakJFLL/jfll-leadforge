@@ -129,3 +129,4 @@ class BulkStatusesResponse(BaseModel):
     company_statuses: dict[str, SalesStatus] = {}
     company_notes: dict[str, str] = {}
     user_statuses: dict[str, list[UserStatusSummary]] = {}
+    company_user_statuses: dict[str, list[UserStatusSummary]] = {}
