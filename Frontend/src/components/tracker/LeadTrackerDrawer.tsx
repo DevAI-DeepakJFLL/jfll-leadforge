@@ -26,14 +26,12 @@ import {
   LeadTrackerItem,
   LeadTrackerUpdatePayload,
   RoutingType,
-  SalesRep,
   STANDARD_SALES_REPS,
   TrackerActivityCreatePayload,
   TrackerStatus,
   TransportMode,
 } from '@/types/leadTracker';
 import {
-  fetchAssignableReps,
   logTrackerActivity,
   updateTrackedLead,
   createTrackedLead,
@@ -44,6 +42,7 @@ import {
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import { formatDateTime } from '@/utils/formatters';
 import { getStatusStyle } from './LeadTrackerTable';
+import { useAssignableReps } from './useAssignableReps';
 
 export interface LeadTrackerDrawerProps {
   isOpen: boolean;
@@ -116,34 +115,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const [assignedTo, setAssignedTo] = useState(
     isEdit ? lead.assigned_to || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje' : STANDARD_SALES_REPS[0]?.name || 'Snehal Birje'
   );
-  const [roleReps, setRoleReps] = useState<SalesRep[]>(() => [...STANDARD_SALES_REPS]);
-
-  useEffect(() => {
-    if (!isOpen || !canChangeOwner) return;
-    let active = true;
-    fetchAssignableReps()
-      .then((list) => {
-        if (!active || !Array.isArray(list) || list.length === 0) return;
-        setRoleReps(
-          list.map((item) => {
-            const known = STANDARD_SALES_REPS.find(
-              (r) => r.email.toLowerCase() === item.email.toLowerCase() || r.name.toLowerCase() === item.name.toLowerCase()
-            );
-            return {
-              name: item.name,
-              email: item.email,
-              branch: known?.branch || 'Mumbai',
-            };
-          })
-        );
-      })
-      .catch(() => {
-        if (active) setRoleReps([...STANDARD_SALES_REPS]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [isOpen, canChangeOwner]);
+  const roleReps = useAssignableReps(isOpen && canChangeOwner);
   const [branch, setBranch] = useState(isEdit ? lead.branch || 'Mumbai' : 'Mumbai');
   const [status, setStatus] = useState<TrackerStatus>(isEdit ? lead.status || 'Assigned' : 'Assigned');
   const [transportMode, setTransportMode] = useState<TransportMode>(

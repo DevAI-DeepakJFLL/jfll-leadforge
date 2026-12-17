@@ -500,7 +500,7 @@ export const LeadTrackerKanban: React.FC<LeadTrackerKanbanProps> = ({
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className={`w-2 h-2 rounded-full shrink-0 ${stageConfig.dotColor}`} />
-                  <h3 className="text-xs font-bold truncate tracking-tight">{status}</h3>
+                  <h3 className="text-xs font-bold truncate tracking-tight">{getTrackerStatusLabel(status)}</h3>
                 </div>
                 <span
                   data-testid={`kanban-count-${statusSlug}`}

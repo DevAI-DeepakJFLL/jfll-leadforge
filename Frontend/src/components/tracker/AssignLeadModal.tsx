@@ -8,7 +8,8 @@ import {
   STANDARD_SALES_REPS,
 } from '@/types/leadTracker';
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
-import { createTrackedLead, fetchAssignableReps } from '@/services/leadTrackerService';
+import { createTrackedLead } from '@/services/leadTrackerService';
+import { useAssignableReps } from './useAssignableReps';
 
 export interface AssignLeadModalProps {
   isOpen: boolean;
@@ -35,7 +36,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
   const selfName = currentUser?.name || currentUser?.email?.split('@')[0] || 'Sales User';
   const selfEmail = currentUser?.email || '';
 
-  const [reps, setReps] = useState<SalesRep[]>(() => [...STANDARD_SALES_REPS]);
+  const reps = useAssignableReps(isOpen && canAssignOthers);
   const [assignedTo, setAssignedTo] = useState<string>(selfName);
   const [branch, setBranch] = useState<string>('Mumbai');
   const [nextFollowupDate, setNextFollowupDate] = useState<string>('');
@@ -46,7 +47,6 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
   useEffect(() => {
     if (!isOpen || !initialData) return;
 
-    let active = true;
     const defaultRep = initialData.assigned_to || STANDARD_SALES_REPS[0]?.name || selfName;
     const initialRep = canAssignOthers ? defaultRep : selfName;
     setAssignedTo(initialRep);
@@ -55,37 +55,13 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
     setNotes(initialData.feedback_notes || '');
     setError(null);
     setIsSaving(false);
-
-    if (canAssignOthers) {
-      fetchAssignableReps()
-        .then((fetched) => {
-          if (!active || fetched.length === 0) return;
-          const mappedReps: SalesRep[] = fetched.map((f) => {
-            const known = STANDARD_SALES_REPS.find(
-              (r) =>
-                r.email.toLowerCase() === f.email.toLowerCase() ||
-                r.name.toLowerCase() === f.name.toLowerCase()
-            );
-            return {
-              name: f.name,
-              email: f.email,
-              branch: known?.branch || 'Mumbai',
-            };
-          });
-          setReps(mappedReps);
-          if (!initialData.branch) {
-            setBranch(resolveBranchForRep(initialRep, mappedReps, 'Mumbai'));
-          }
-        })
-        .catch(() => {
-          if (active) setReps([...STANDARD_SALES_REPS]);
-        });
-    }
-
-    return () => {
-      active = false;
-    };
   }, [isOpen, initialData, canAssignOthers, selfName]);
+
+  useEffect(() => {
+    if (isOpen && initialData && !initialData.branch) {
+      setBranch(resolveBranchForRep(assignedTo, reps, 'Mumbai'));
+    }
+  }, [isOpen, initialData, assignedTo, reps]);
 
   useEffect(() => {
     if (!isOpen || typeof window === 'undefined') return;

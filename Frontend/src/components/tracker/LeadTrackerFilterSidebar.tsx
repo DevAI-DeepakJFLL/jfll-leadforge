@@ -25,11 +25,10 @@ import {
   ALL_ROUTING_TYPES,
   getTrackerStatusLabel,
   LeadTrackerItem,
-  SalesRep,
   TrackerKPIs,
 } from '@/types/leadTracker';
-import { fetchAssignableReps } from '@/services/leadTrackerService';
-import { STANDARD_BRANCHES, STANDARD_SALES_REPS } from './LeadTrackerDrawer';
+import { STANDARD_BRANCHES } from './LeadTrackerDrawer';
+import { useAssignableReps } from './useAssignableReps';
 
 export interface LeadTrackerFilterSidebarProps {
   selectedBranch: string;
@@ -97,34 +96,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isMobileOpen, onCloseMobile]);
   const [repSearch, setRepSearch] = useState('');
-  const [roleReps, setRoleReps] = useState<SalesRep[]>(() => [...STANDARD_SALES_REPS]);
-
-  useEffect(() => {
-    if (!canFilterByRep) return;
-    let active = true;
-    fetchAssignableReps()
-      .then((list) => {
-        if (!active || !Array.isArray(list) || list.length === 0) return;
-        setRoleReps(
-          list.map((item) => {
-            const known = STANDARD_SALES_REPS.find(
-              (r) => r.email.toLowerCase() === item.email.toLowerCase() || r.name.toLowerCase() === item.name.toLowerCase()
-            );
-            return {
-              name: item.name,
-              email: item.email,
-              branch: known?.branch || 'Mumbai',
-            };
-          })
-        );
-      })
-      .catch(() => {
-        if (active) setRoleReps([...STANDARD_SALES_REPS]);
-      });
-    return () => {
-      active = false;
-    };
-  }, [canFilterByRep]);
+  const roleReps = useAssignableReps(canFilterByRep);
 
   // Compute live counts per branch
   const branchCounts = React.useMemo(() => {
