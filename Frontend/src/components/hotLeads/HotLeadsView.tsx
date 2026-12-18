@@ -338,6 +338,12 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
     searchInputRef.current?.focus();
   };
 
+  const handleKeyDownSearch = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Escape') {
+      handleClearSearch();
+    }
+  };
+
   const handleSortToggle = (field: 'turnover' | 'name' | 'status' | 'region') => {
     if (sortBy === field) {
       setSortOrder((prev) => (prev === 'desc' ? 'asc' : 'desc'));
@@ -474,6 +480,31 @@ export const HotLeadsView: React.FC<HotLeadsViewProps> = ({
                   </span>
                 </h1>
               </div>
+            </div>
+
+            {/* Right-justified Search Bar on Title Row */}
+            <div className="relative w-52 sm:w-72 shrink-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleKeyDownSearch}
+                placeholder="Search company, sales rep..."
+                maxLength={100}
+                className="w-full pl-9 pr-8 py-1.5 rounded-lg bg-white border border-slate-300 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 shadow-2xs"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5 rounded cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         </div>
