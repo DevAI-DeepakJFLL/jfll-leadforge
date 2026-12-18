@@ -1129,7 +1129,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
     use_dsql = _use_dsql_authoritative(db_path)
     latest_by_user: dict[tuple[str, str, str], dict[str, Any]] = {}
-    pre_separation_cutoff = "2026-12-17T06:15:00"
+    pre_separation_cutoff = "2026-12-18T08:45:00"
     akash_email = "akash.dhara@jfll.com"
 
     if db_path is None and is_dsql_enabled():
