@@ -902,6 +902,44 @@ def test_sync_to_lead_tracker_creates_per_user_rows_and_isolates_logs(tmp_path, 
     assert by_email["akash.dhara@jfll.com"] == "Quoted"
     assert by_email["snehal.birje@jfll.com"] == "Report Sent"
 
+
+def test_custom_external_company_creation_records_status_in_approach_log(clean_approach_store, tmp_path, monkeypatch):
+    """Creating a custom/external company in Lead Tracker also records its status in approach logs."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import init_db
+
+    db_file = tmp_path / "custom_external.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+    res = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "External Unlisted Cargo Pvt Ltd",
+            "branch": "Mumbai",
+            "status": "Report Sent",
+            "linked_entity_type": "custom",
+            "feedback_notes": "Sent rate sheet directly",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert res.status_code == 201
+    created = res.json()
+    assert created["status"] == "Report Sent"
+    assert created["assigned_to_email"] == "snehal.birje@jfll.com"
+
+    hist = client.get(
+        f"/api/v1/approach-logs/custom/{created['id']}",
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert hist.status_code == 200
+    body = hist.json()
+    assert body["current_status"] == "Report Sent"
+    assert len(body["logs"]) == 1
+    assert body["logs"][0]["note"] == "Sent rate sheet directly"
+    assert body["logs"][0]["salesperson_email"] == "snehal.birje@jfll.com"
+
     hist_admin = client.get("/api/v1/approach-logs/hot_leads/401", headers={"Authorization": f"Bearer {tok_deepak}"}).json()
     assert len(hist_admin["logs"]) == 2
     assert get_lead_by_id(all_rows[0]["id"], db_path=db_file) is not None
@@ -1233,6 +1271,44 @@ def test_backfill_migrates_akash_pre_separation_report_sent_to_report_generated(
     by_email = {r["assigned_to_email"]: r["status"] for r in rows}
     assert by_email["akash.dhara@jfll.com"] == "Quoted"
     assert by_email["snehal.birje@jfll.com"] == "Report Sent"
+
+
+def test_custom_external_company_creation_records_status_in_approach_log(clean_approach_store, tmp_path, monkeypatch):
+    """Creating a custom/external company in Lead Tracker also records its status in approach logs."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import init_db
+
+    db_file = tmp_path / "custom_external.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+    res = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "External Unlisted Cargo Pvt Ltd",
+            "branch": "Mumbai",
+            "status": "Report Sent",
+            "linked_entity_type": "custom",
+            "feedback_notes": "Sent rate sheet directly",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert res.status_code == 201
+    created = res.json()
+    assert created["status"] == "Report Sent"
+    assert created["assigned_to_email"] == "snehal.birje@jfll.com"
+
+    hist = client.get(
+        f"/api/v1/approach-logs/custom/{created['id']}",
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert hist.status_code == 200
+    body = hist.json()
+    assert body["current_status"] == "Report Sent"
+    assert len(body["logs"]) == 1
+    assert body["logs"][0]["note"] == "Sent rate sheet directly"
+    assert body["logs"][0]["salesperson_email"] == "snehal.birje@jfll.com"
 
 
 

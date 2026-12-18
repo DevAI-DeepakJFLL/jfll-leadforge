@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-ApproachEntityType = Literal["datamyne", "jfll_customer", "hot_leads"]
+ApproachEntityType = Literal["datamyne", "jfll_customer", "hot_leads", "custom"]
 
 
 class SalesAction(str, Enum):

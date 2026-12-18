@@ -445,6 +445,21 @@ def create_tracked_lead(
             detail="Unable to persist new lead to AWS database. Please retry.",
         ) from err
 
+    if (created.get("linked_entity_type") or "").strip().lower() == "custom":
+        try:
+            from src.api.approach_routes import record_initial_custom_approach_log
+
+            record_initial_custom_approach_log(
+                entity_id=str(created["id"]),
+                company_name=str(created.get("company_name") or ""),
+                tracker_status=str(created.get("status") or "Contacted"),
+                note=created.get("feedback_notes"),
+                user_name=str(created.get("assigned_to") or caller_name),
+                user_email=str(created.get("assigned_to_email") or caller_email),
+            )
+        except Exception as log_err:
+            logger.warning("Custom approach log write notice for %s: %s", created.get("id"), log_err)
+
     _maybe_backup_sqlite_to_s3(db_path)
     return LeadTrackerItem(**created)
 

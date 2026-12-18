@@ -1319,6 +1319,83 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
     return created_count
 
 
+def record_initial_custom_approach_log(
+    entity_id: str,
+    company_name: str,
+    tracker_status: str,
+    note: str | None,
+    user_name: str,
+    user_email: str,
+) -> None:
+    """Records an initial approach log entry for a manually added external ('custom') company."""
+    from src.api.dsql_client import is_dsql_enabled
+
+    tracker_to_sales: dict[str, SalesStatus] = {
+        "Assigned": SalesStatus.NOT_CONTACTED,
+        "Contacted": SalesStatus.CONTACTED,
+        "Quoted": SalesStatus.REPORT_GENERATED,
+        "Report Sent": SalesStatus.REPORT_SENT,
+        "Meeting Scheduled": SalesStatus.IN_PROGRESS,
+        "Feedback Received": SalesStatus.IN_PROGRESS,
+        "Trial Shipment": SalesStatus.IN_PROGRESS,
+        "On Hold": SalesStatus.ON_HOLD,
+        "Closed / Lost": SalesStatus.NOT_INTERESTED,
+        "Won": SalesStatus.CONVERTED_TO_ACTIVE,
+    }
+    sales_status = tracker_to_sales.get(tracker_status, SalesStatus.CONTACTED)
+    if sales_status == SalesStatus.REPORT_GENERATED:
+        action = SalesAction.INTERNAL_WORK
+    elif sales_status == SalesStatus.REPORT_SENT:
+        action = SalesAction.SENT_REPORT
+    elif sales_status == SalesStatus.IN_PROGRESS:
+        action = SalesAction.FOLLOW_UP_SCHEDULED
+    elif sales_status in (SalesStatus.ON_HOLD, SalesStatus.NOT_INTERESTED):
+        action = SalesAction.OTHER
+    else:
+        action = SalesAction.CALLED_CUSTOMER
+
+    now_iso = datetime.now(UTC).isoformat()
+    log_id = str(uuid.uuid4())
+    clean_email = (user_email or "sales@jfll.com").strip().lower()
+    clean_name = (user_name or clean_email.split("@")[0].replace(".", " ").title()).strip()
+
+    if is_dsql_enabled():
+        _write_approach_log_to_dsql(
+            log_id=log_id,
+            entity_type="custom",
+            entity_id=entity_id,
+            company_name=company_name,
+            action=action.value,
+            status=sales_status.value,
+            note=note,
+            user_name=clean_name,
+            user_email=clean_email,
+            created_at=now_iso,
+            strict=False,
+        )
+        return
+
+    with _FILE_LOCK:
+        data = load_approach_data()
+        entity = _get_or_create_entity(data, "custom", entity_id)
+        entity["current_status"] = sales_status.value
+        entity["company_name"] = company_name
+        entity.setdefault("logs", []).append(
+            {
+                "id": log_id,
+                "action": action.value,
+                "previous_status": SalesStatus.NOT_CONTACTED.value,
+                "status": sales_status.value,
+                "note": note,
+                "company_name": company_name,
+                "salesperson_name": clean_name,
+                "salesperson_email": clean_email,
+                "created_at": now_iso,
+            }
+        )
+        save_approach_data(data)
+
+
 def _write_approach_log_to_dsql(
     log_id: str,
     entity_type: str,

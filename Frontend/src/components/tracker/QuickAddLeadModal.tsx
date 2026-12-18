@@ -19,15 +19,16 @@ import {
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   STANDARD_SALES_REPS,
+  TrackerStatus,
   TransportMode,
 } from '@/types/leadTracker';
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import {
   checkDuplicateTrackerLead,
   createTrackedLead,
-  fetchAssignableReps,
 } from '@/services/leadTrackerService';
 import { useDebounce } from '@/hooks/useDebounce';
+import { useAssignableReps } from './useAssignableReps';
 
 export interface QuickAddLeadModalProps {
   isOpen: boolean;
@@ -65,13 +66,13 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   const [leadSource, setLeadSource] = useState<string>('Cold Call');
   const [transportMode, setTransportMode] = useState<TransportMode>('Air Freight');
   const [nextFollowupDate, setNextFollowupDate] = useState('');
-  const [alreadyContacted, setAlreadyContacted] = useState(false);
+  const [initialStatus, setInitialStatus] = useState<TrackerStatus>('Contacted');
 
   // Admin / Coordinator-only assignment selector
-  const [assignedTo, setAssignedTo] = useState(currentUser?.name || 'Edward');
-  const [assignableReps, setAssignableReps] = useState<
-    Array<{ name: string; email: string; role: string }>
-  >([]);
+  const assignableReps = useAssignableReps(isOpen && canAssignOthers);
+  const [assignedTo, setAssignedTo] = useState(
+    currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje'
+  );
 
   const [duplicateMatches, setDuplicateMatches] = useState<DuplicateLeadMatch[]>([]);
   const [isSaving, setIsSaving] = useState(false);
@@ -91,18 +92,10 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
     setLeadSource('Cold Call');
     setTransportMode('Air Freight');
     setNextFollowupDate('');
-    setAlreadyContacted(false);
-    setAssignedTo(currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Edward');
+    setInitialStatus('Contacted');
+    setAssignedTo(currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
     setDuplicateMatches([]);
     setErrorMessage(null);
-
-    if (canAssignOthers) {
-      fetchAssignableReps()
-        .then((reps) => {
-          if (reps.length > 0) setAssignableReps(reps);
-        })
-        .catch(() => {});
-    }
 
     const timer = setTimeout(() => {
       companyInputRef.current?.focus();
@@ -183,7 +176,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
       lead_source: leadSource,
       transport_mode: transportMode,
       next_followup_date: nextFollowupDate || null,
-      status: alreadyContacted ? 'Contacted' : 'Assigned',
+      status: initialStatus,
       routing_type: 'Not Specified',
       linked_entity_type: 'custom',
       ...(canAssignOthers
@@ -486,15 +479,28 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
             </div>
 
             <div className="flex flex-col justify-between gap-2">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none pt-5">
-                <input
-                  type="checkbox"
-                  checked={alreadyContacted}
-                  onChange={(e) => setAlreadyContacted(e.target.checked)}
-                  className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                />
-                <span>Already contacted this prospect</span>
-              </label>
+              <div>
+                <label
+                  htmlFor="quick-lead-status"
+                  className="block text-xs font-medium text-slate-600 mb-1"
+                >
+                  Stage / Status
+                </label>
+                <select
+                  id="quick-lead-status"
+                  value={initialStatus}
+                  onChange={(e) => setInitialStatus(e.target.value as TrackerStatus)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
+                >
+                  <option value="Contacted">Contacted</option>
+                  <option value="Quoted">Report Generated</option>
+                  <option value="Report Sent">Report Sent</option>
+                  <option value="Feedback Received">In Progress</option>
+                  <option value="On Hold">On Hold / No Response</option>
+                  <option value="Closed / Lost">Not Interested</option>
+                  <option value="Assigned">Not Contacted (Assigned)</option>
+                </select>
+              </div>
 
               {canAssignOthers && (
                 <div>
@@ -510,10 +516,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
                     onChange={(e) => setAssignedTo(e.target.value)}
                     className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
                   >
-                    {(assignableReps.length > 0
-                      ? assignableReps
-                      : STANDARD_SALES_REPS.map((r) => ({ name: r.name, email: r.email, role: '' }))
-                    ).map((rep) => (
+                    {assignableReps.map((rep) => (
                       <option key={rep.email || rep.name} value={rep.name}>
                         {rep.name}
                       </option>

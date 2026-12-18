@@ -526,7 +526,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(repHtml).toContain('Email');
       expect(repHtml).toContain('Notes (Lane, Cargo, Call Context)');
       expect(repHtml).toContain('Lead Source');
-      expect(repHtml).toContain('Already contacted this prospect');
+      expect(repHtml).toContain('Stage / Status');
+      expect(repHtml).toContain('Report Sent');
       expect(repHtml).toContain('Save Lead');
 
       // Operations/pricing fields removed from quick salesperson entry:
