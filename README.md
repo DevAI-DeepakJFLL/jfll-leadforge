@@ -35,12 +35,12 @@ By pairing a **vectorized columnar analytical engine** (DuckDB querying Zstandar
 
 ```mermaid
 flowchart TD
-    subgraph Client["Browser Client (React 18 SPA)"]
-        UI["JFLL Dashboard UI\n(Tailwind CSS + Lucide Icons)"]
-        Views["Core Views\n(Apollo | DataMyne | JFLL Master | Hot Leads | Lead Tracker | Commodity Radar | Reports)"]
-        AdminUI["Root Admin Portal Modal\n(Allowlist | Access Requests | Audit Log)"]
-        State["State & Cache Layer\n(TanStack Query + Table + sessionStorage)"]
-        Logger["Client Logger\n(__APP_LOGS__ Ring-Buffer)"]
+    subgraph Client["Browser Client - React 18 SPA"]
+        UI["JFLL Dashboard UI<br/>Tailwind CSS + Lucide Icons"]
+        Views["Core Views<br/>Apollo, DataMyne, JFLL Master, Hot Leads, Lead Tracker, Commodity Radar, Reports"]
+        AdminUI["Root Admin Portal Modal<br/>Allowlist, Access Requests, Audit Log"]
+        State["State & Cache Layer<br/>TanStack Query, Table, sessionStorage"]
+        Logger["Client Logger<br/>__APP_LOGS__ Ring-Buffer"]
         UI --> Views
         UI --> AdminUI
         Views --> State
@@ -49,19 +49,19 @@ flowchart TD
     end
 
     subgraph Edge["Global Edge Distribution"]
-        CF["AWS CloudFront Global CDN\n(https://d3c4bsffw7tf7s.cloudfront.net)"]
+        CF["AWS CloudFront Global CDN<br/>d3c4bsffw7tf7s.cloudfront.net"]
     end
 
     subgraph Compute["Serverless Backend Services"]
-        APIGW["Lambda Function URL\n(HTTPS Preflight & CORS Handlers)"]
-        Lambda["AWS Lambda (Python 3.12 / x86_64)\n(FastAPI + Mangum Adapter)"]
-        SecurityMW["Defense Perimeter\n(AntiBotMiddleware + SecurityHeaders)"]
-        AuthModule["HMAC-SHA256 Auth\n(Single-Device Session Displacement)"]
-        AccessCtrl["Access Control & CRM State\n(Aurora DSQL + Atomic JSON Fallback)"]
-        DuckDB["DuckDB Analytical Engine\n(Columnar Execution + In-Memory HTTPFS)"]
-        GenAI["Report Engine\n(Google GenAI + python-docx)"]
-        TmpCache["Ephemeral /tmp NVMe Cache\n(Warm Latency: 2–5ms | 0 S3 GETs)"]
-        
+        APIGW["Lambda Function URL<br/>HTTPS Preflight & CORS Handlers"]
+        Lambda["AWS Lambda - Python 3.12 / x86_64<br/>FastAPI + Mangum Adapter"]
+        SecurityMW["Defense Perimeter<br/>AntiBotMiddleware + SecurityHeaders"]
+        AuthModule["HMAC-SHA256 Auth<br/>Single-Device Session Displacement"]
+        AccessCtrl["Access Control & CRM State<br/>Aurora DSQL + Atomic JSON Fallback"]
+        DuckDB["DuckDB Analytical Engine<br/>Columnar Execution + In-Memory HTTPFS"]
+        GenAI["Report Engine<br/>Google GenAI + python-docx"]
+        TmpCache["Ephemeral /tmp NVMe Cache<br/>Warm Latency 2-5ms, 0 S3 GETs"]
+
         APIGW --> SecurityMW --> Lambda
         Lambda --> AuthModule
         Lambda --> AccessCtrl
@@ -71,19 +71,19 @@ flowchart TD
     end
 
     subgraph Storage["Cloud Storage, Database & Observability"]
-        S3Web["AWS S3: Static Web Bundle\n(jfll-leadforge-frontend)"]
-        S3Data["AWS S3: ZSTD Parquet Datasets\n(jfll-leadforge-data)"]
-        DSQL["AWS Aurora DSQL\n(Sessions, Approach Logs, Lead Tracker, Hot Leads)"]
-        CW["AWS CloudWatch\n(Structured JSON Telemetry)"]
+        S3Web["AWS S3: Static Web Bundle<br/>jfll-leadforge-frontend"]
+        S3Data["AWS S3: ZSTD Parquet Datasets<br/>jfll-leadforge-data"]
+        DSQL["AWS Aurora DSQL<br/>Sessions, Approach Logs, Lead Tracker, Hot Leads"]
+        CW["AWS CloudWatch<br/>Structured JSON Telemetry"]
     end
 
-    Client -->|Static Assets (HTML/JS/CSS)| CF
-    CF -->|Origin: Private OAC| S3Web
-    Client -->|REST API Requests (Bearer Token)| CF
-    CF -->|Path: /api/v1/*| APIGW
-    AccessCtrl -->|IAM Auth / Psycopg| DSQL
-    DuckDB -->|HTTPFS Parquet Stream (Cold Start)| S3Data
-    Lambda -->|CloudWatchJSONFormatter| CW
+    Client -->|"Static Assets HTML/JS/CSS"| CF
+    CF -->|"Origin: Private OAC"| S3Web
+    Client -->|"REST API Requests Bearer Token"| CF
+    CF -->|"Path: /api/v1/..."| APIGW
+    AccessCtrl -->|"IAM Auth / Psycopg"| DSQL
+    DuckDB -->|"HTTPFS Parquet Stream Cold Start"| S3Data
+    Lambda -->|"CloudWatchJSONFormatter"| CW
 ```
 
 ---
