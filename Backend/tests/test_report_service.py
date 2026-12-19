@@ -849,6 +849,142 @@ def test_apollo_nan_and_negative_revenue_sanitized_to_zero():
         assert math.isfinite(lane.total_value_usd)
 
 
+def test_turkey_importer_report_preserves_pin_role_directors_and_full_partners(tmp_path, monkeypatch):
+    """Verify Turkish Importer reports keep pin_code, role, full linked_partners, director role, and avoid duplicate Turkey."""
+    import duckdb
+    from src.services.report_service import generate_client_report_data
+
+    long_partners = (
+        "ANAMAS TARIM URETIM PAZ, ANTALYA TARIM, ARGETO SEBZE TOHUMLARI ISLAH URETIM, "
+        "HASEL TARIM URUNLERI SAN VE TIC, ISTANBUL TARIM SAN VE TIC, TURKOSEM TOHUM TARIM SAN TIC"
+    )
+    assert len(long_partners) > 120
+
+    turkey_parquet = tmp_path / "datamyne_turkey_leads_zstd.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-tur-00019' AS id,
+                'ODAK TARIM TICARET' AS company_name,
+                'Turkey' AS country,
+                'Importer' AS role,
+                'Air' AS transport_mode,
+                'Perishables' AS category,
+                'Agricultural Seeds & Botanicals' AS subcategory,
+                'Both Phone & Email' AS contact_type,
+                '+90 242 321 44 55' AS phone,
+                'info@odaktarim.com' AS email,
+                '' AS tax_id,
+                'Antalya, Turkey' AS city,
+                'Tahilpazari Mah. Adnan Menderes Blv. No: 12' AS address,
+                '07040' AS pin_code,
+                'Samet DEMİR (Import-Export Manager)' AS directors,
+                'India-Turkey' AS trade_lanes,
+                '' AS top_hs_codes,
+                CAST(0 AS BIGINT) AS total_shipments,
+                CAST(0.0 AS DOUBLE) AS total_value_usd,
+                'https://odaktarim.example' AS website,
+                CAST(1250.5 AS DOUBLE) AS total_weight_kg,
+                '{long_partners}' AS linked_partners
+        ) TO '{turkey_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr("src.services.report_service._get_datamyne_turkey_source", lambda: str(turkey_parquet))
+    report = generate_client_report_data(
+        company_query="ODAK TARIM TICARET",
+        lead_id="dm-tur-00019",
+        source="datamyne_turkey",
+    )
+
+    bg = report.section_1_background
+    assert bg is not None
+    assert "Turkish importer" in bg.what_they_do
+    assert "07040" in bg.address
+    assert "Turkey, Turkey" not in bg.hq_facilities
+    assert "TURKOSEM TOHUM TARIM SAN TIC" in bg.scale_credibility
+    assert "1,250.5 kg" in bg.scale_credibility
+
+    lane = report.section_2_trade_lane
+    assert lane is not None
+    assert lane.origin_destination == "Turkey (Antalya) ↔ India"
+
+    contacts = report.section_4_contacts or []
+    assert not any("Tax / Trade ID:  (" in c.notes for c in contacts)
+    director_contacts = [c for c in contacts if "Samet" in c.name]
+    assert len(director_contacts) == 1
+    assert director_contacts[0].designation == "Import-Export Manager"
+    assert "Ministry of Corporate Affairs" not in director_contacts[0].notes
+
+
+def test_turkey_indian_exporter_preserves_weight_and_partners_when_shipments_zero(tmp_path, monkeypatch):
+    """Verify Indian Exporters in datamyne_turkey keep weight_kg and linked_partners when shipments/value are zero."""
+    import duckdb
+    from src.services.report_service import generate_client_report_data
+
+    turkey_parquet = tmp_path / "datamyne_turkey_leads_zstd.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT
+                'dm-tur-exp-00001' AS id,
+                'TAIYO KAGAKU INDIA PRIVATE LIMITED' AS company_name,
+                'India' AS country,
+                'Exporter' AS role,
+                'Air' AS transport_mode,
+                'Perishables' AS category,
+                'Botanical Extracts & Resins' AS subcategory,
+                'Both Phone & Email' AS contact_type,
+                '0240-2415805' AS phone,
+                'exports@taiyo.example' AS email,
+                '' AS tax_id,
+                'AURANGABAD' AS city,
+                '401-A NAVBHARAT ESTATE, AURANGABAD' AS address,
+                '431136' AS pin_code,
+                '' AS directors,
+                'India-Turkey' AS trade_lanes,
+                '' AS top_hs_codes,
+                CAST(0 AS BIGINT) AS total_shipments,
+                CAST(0.0 AS DOUBLE) AS total_value_usd,
+                'https://taiyo.example' AS website,
+                CAST(39705.0 AS DOUBLE) AS total_weight_kg,
+                'NESTLE TURKIYE GIDA SANAYI' AS linked_partners
+        ) TO '{turkey_parquet}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr("src.services.report_service._get_datamyne_turkey_source", lambda: str(turkey_parquet))
+    report = generate_client_report_data(
+        company_query="TAIYO KAGAKU INDIA PRIVATE LIMITED",
+        lead_id="dm-tur-exp-00001",
+        source="datamyne_turkey",
+    )
+
+    bg = report.section_1_background
+    assert bg is not None
+    assert "Mumbai (BOM) air; Nhava Sheva (JNPT) sea" in bg.hq_facilities
+    assert "https://taiyo.example" in bg.hq_facilities
+    assert "39,705.0 kg" in bg.scale_credibility
+    assert "NESTLE TURKIYE GIDA SANAYI" in bg.scale_credibility
+    assert "IEC: )" not in bg.scale_credibility
+
+    lane = report.section_2_trade_lane
+    assert lane is not None
+    assert "39,705.0 kg" in lane.primary_mode
+
+    fit = report.section_3_jfll_fit
+    assert fit is not None
+    assert "39,705.0 kg" in fit.cargo_strength
+
+    contacts = report.section_4_contacts or []
+    assert not any("IEC:  (" in c.notes for c in contacts)
+
+
 
 
 

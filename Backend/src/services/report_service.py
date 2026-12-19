@@ -203,7 +203,7 @@ _BASE_DATAMYNE_COLS = (
     "city", "address", "pin_code", "email", "phone", "total_shipments",
     "total_value_usd", "trade_lanes", "top_hs_codes", "directors",
 )
-_OPTIONAL_DATAMYNE_COLS = ("country", "website", "total_weight_kg", "linked_partners")
+_OPTIONAL_DATAMYNE_COLS = ("country", "website", "total_weight_kg", "linked_partners", "role")
 
 
 def _can_read_parquet_source(conn: Any, src: str) -> bool:
@@ -992,6 +992,9 @@ def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any
     partners_val = row_map.get("linked_partners")
     if partners_val:
         d["linked_partners"] = str(partners_val).strip()
+    role_val = row_map.get("role")
+    if role_val:
+        d["role"] = str(role_val).strip()
     return d
 
 
@@ -1212,7 +1215,7 @@ def _build_turkey_scale_credibility(lead: dict[str, Any]) -> str:
         scale_parts.append("Verified India–Turkey Bilateral Corridor Manifest Record")
 
     if linked_partners:
-        scale_parts.append(f"Linked Partners: {linked_partners[:120]}")
+        scale_parts.append(f"Linked Partners: {linked_partners}")
     return "; ".join(scale_parts)
 
 
@@ -1223,10 +1226,15 @@ def _synthesize_corridor_background(lead: dict[str, Any], corridor: str) -> Comp
         subcat = lead["subcategory"]
     hs_snippet = f" (Top HS: {lead['top_hs_codes']})" if lead.get("top_hs_codes") else ""
     clean_addr = (lead.get("address") or "").replace("*", " ").strip(", ")
-    city = lead.get("city") or cfg["default_city"]
-    full_address = clean_addr or f"{city}, {cfg['country_label']}"
+    city = (lead.get("city") or cfg["default_city"]).strip()
+    pin_code = str(lead.get("pin_code") or "").strip()
+    country_label = cfg["country_label"]
+    city_with_country = city if country_label.lower() in city.lower() else f"{city}, {country_label}"
+    full_address = clean_addr or city_with_country
+    if pin_code and pin_code not in full_address:
+        full_address = f"{full_address}, {pin_code}"
     website_snippet = f" · Web: {lead['website']}" if lead.get("website") else ""
-    hq_facilities = f"HQ: {city}, {cfg['country_label']} · Gateways: {cfg['gateways']}{website_snippet}"
+    hq_facilities = f"HQ: {city_with_country} · Gateways: {cfg['gateways']}{website_snippet}"
 
     if corridor == "brazil":
         what_they_do = f"Manufacturer-exporter of {subcat}{hs_snippet} (Brazil Customs Record)"
@@ -1236,8 +1244,16 @@ def _synthesize_corridor_background(lead: dict[str, Any], corridor: str) -> Comp
             f"Customs Export Turnover: ${lead['total_value_usd']:,.2f} USD ({lead['total_shipments']} shipments)"
         )
     else:
+        role_raw = str(lead.get("role") or "").strip().lower()
+        role_phrase = (
+            "Turkish importer"
+            if role_raw == "importer"
+            else "Turkish exporter"
+            if role_raw == "exporter"
+            else "International exporter/importer"
+        )
         what_they_do = (
-            f"International exporter/importer of {subcat}{hs_snippet} operating on the India–Turkey trade corridor"
+            f"{role_phrase} of {subcat}{hs_snippet} operating on the India–Turkey trade corridor"
         )
         trade_lanes = lead.get("trade_lanes") or "India ↔ Turkey"
         export_markets = f"Active corridors: {trade_lanes} (India ↔ Turkey)"
@@ -1350,17 +1366,34 @@ def _synthesize_company_background(lead: dict[str, Any]) -> CompanyBackground:
     hq_facilities = f"HQ: {lead['city']} · Address: {clean_addr}"
     if lead["pin_code"]:
         hq_facilities += f" (PIN: {lead['pin_code']})"
+    if lead.get("website"):
+        hq_facilities += f" · Web: {lead['website']}"
     hq_facilities += " → Gateways: Mumbai (BOM) air; Nhava Sheva (JNPT) sea"
 
     export_markets = f"Active customs corridors: {lead['trade_lanes']} (Global distribution)"
 
-    scale_cred = (
-        f"Verified Exporter (IEC: {lead['tax_id']}); "
-        f"Declared Export Turnover: ${lead['total_value_usd']:,.2f} USD ({lead['total_shipments']} shipments)"
-    )
+    tax_id = str(lead.get("tax_id") or "").strip()
+    exporter_badge = f"Verified Exporter (IEC: {tax_id})" if tax_id else "Verified Exporter"
+    total_val = _safe_nonneg_float(lead.get("total_value_usd"))
+    total_ships = _safe_nonneg_int(lead.get("total_shipments"))
+    weight_kg = _safe_nonneg_float(lead.get("total_weight_kg"))
+    if total_val > 0 or total_ships > 0:
+        volume_summary = f"Declared Export Turnover: ${total_val:,.2f} USD ({total_ships} shipments)"
+        if weight_kg > 0:
+            volume_summary += f"; Gross Weight: {weight_kg:,.1f} kg"
+    elif weight_kg > 0:
+        volume_summary = f"Recorded Trade Volume: {weight_kg:,.1f} kg"
+    else:
+        volume_summary = f"Declared Export Turnover: ${total_val:,.2f} USD ({total_ships} shipments)"
+
+    scale_parts = [exporter_badge, volume_summary]
+    linked_partners = str(lead.get("linked_partners") or "").strip()
+    if linked_partners:
+        scale_parts.append(f"Linked Partners: {linked_partners}")
     if lead["directors"]:
         d_preview = lead["directors"].split("PHONE")[0].replace("1.  :  ", "").strip()[:60]
-        scale_cred += f"; Management: {d_preview}"
+        scale_parts.append(f"Management: {d_preview}")
+    scale_cred = "; ".join(scale_parts)
 
     return CompanyBackground(
         what_they_do=_clip(what_they_do, 2000),
@@ -1440,8 +1473,9 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
                 "Industrial & Commercial Multimodal Handling · Containerized FCL/LCL Ocean & "
                 "Express Air · India–Turkey Customs Brokerage"
             )
+        city_short = re.sub(r",\s*Turkey$", "", str(city), flags=re.IGNORECASE).strip() or "Istanbul"
         return TradeLaneCommodity(
-            origin_destination=_clip(f"Turkey ({city}) ↔ India", 500),
+            origin_destination=_clip(f"Turkey ({city_short}) ↔ India", 500),
             commodity=_clip(f"{cat} — {subcat}", 1000),
             primary_mode=_clip(
                 f"{mode} ({shipments} recorded shipments)"
@@ -1459,7 +1493,15 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
     subcat = lead["subcategory"]
     origin_dest = f"Mumbai (BOM / JNPT) → {lead['trade_lanes']}"
     commodity = f"{cat} — {subcat}"
-    primary_mode = f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)"
+    shipments = _safe_nonneg_int(lead.get("total_shipments"))
+    weight_kg = _safe_nonneg_float(lead.get("total_weight_kg"))
+    mode_upper = lead["transport_mode"].upper()
+    if shipments > 0:
+        primary_mode = f"{mode_upper} ({shipments} recorded customs shipments)"
+    elif weight_kg > 0:
+        primary_mode = f"{mode_upper} ({weight_kg:,.1f} kg recorded volume)"
+    else:
+        primary_mode = f"{mode_upper} ({shipments} recorded customs shipments)"
 
     is_pharma_chem = "Chemical" in cat or "Pharma" in cat
     if is_pharma_chem:
@@ -1554,12 +1596,19 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
     cat = lead["category"]
     subcat = lead["subcategory"]
     is_pharma_chem = "Chemical" in cat or "Pharma" in cat
-    shipments_str = f"{_safe_nonneg_int(lead.get('total_shipments'))} shipments"
-    val_str = f"${_safe_nonneg_float(lead.get('total_value_usd')):,.2f} USD"
+    shipments = _safe_nonneg_int(lead.get("total_shipments"))
+    val_usd = _safe_nonneg_float(lead.get("total_value_usd"))
+    weight_kg = _safe_nonneg_float(lead.get("total_weight_kg"))
+    if shipments > 0 or val_usd > 0:
+        vol_desc = f"{shipments} shipments, ${val_usd:,.2f} USD"
+    elif weight_kg > 0:
+        vol_desc = f"{weight_kg:,.1f} kg recorded volume"
+    else:
+        vol_desc = f"{shipments} shipments, ${val_usd:,.2f} USD"
 
     if is_pharma_chem:
         cargo_strength = (
-            f"High-value {subcat} export flows ({shipments_str}, {val_str}) suit JFLL multimodal + IATA DG capability; "
+            f"High-value {subcat} export flows ({vol_desc}) suit JFLL multimodal + IATA DG capability; "
             "licensed CHA for two-way chemical/pharma customs; temperature-controlled storage; 150+ country global network."
         )
         pitch_angle = (
@@ -1568,7 +1617,7 @@ def _synthesize_jfll_fit(lead: dict[str, Any]) -> JfllFit:
         )
     else:
         cargo_strength = (
-            f"Export cargo volume ({shipments_str}, {val_str}) matches JFLL scheduled air capacity and multimodal sea freight; "
+            f"Export cargo volume ({vol_desc}) matches JFLL scheduled air capacity and multimodal sea freight; "
             "end-to-end customs brokerage and tracking across 150+ global destinations."
         )
         pitch_angle = (
@@ -1998,9 +2047,14 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
     )
 
     # Customs Manifest Channels (Row 1 and optional Row 2 when multiple numbers exist)
-    record_id_note = (
-        f"Tax / Trade ID: {lead['tax_id']}" if is_turkey else f"IEC: {lead['tax_id']}"
-    )
+    tax_id = str(lead.get("tax_id") or "").strip()
+    if tax_id:
+        record_id_note = f"Tax / Trade ID: {tax_id}" if is_turkey else f"IEC: {tax_id}"
+        primary_note = f"{record_id_note} (Customs Record)"
+        secondary_note_prefix = f"{record_id_note} "
+    else:
+        primary_note = "India–Turkey Corridor Record" if lead.get("source") == "datamyne_turkey" else "Customs Record"
+        secondary_note_prefix = ""
     if not parsed_phones:
         dm_info = f"{dm_email} | {dm_phone}".strip(" |")
         contacts.append(
@@ -2010,7 +2064,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                 phone=dm_phone,
                 email=dm_email,
                 contact_info=dm_info or "Customs Manifest Record",
-                notes=f"{record_id_note} (Customs Record)",
+                notes=primary_note,
             )
         )
     elif len(parsed_phones) == 1:
@@ -2023,7 +2077,7 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                 phone=phone_val,
                 email=dm_email,
                 contact_info=dm_info or "Customs Manifest Record",
-                notes=f"{record_id_note} (Customs Record)",
+                notes=primary_note,
             )
         )
     else:
@@ -2038,47 +2092,75 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
                     phone=phone_val,
                     email=dm_email if idx == 0 else "",
                     contact_info=channel_info or "Customs Manifest Record",
-                    notes=f"{record_id_note} (Customs Record)" if idx == 0 else f"{record_id_note} (Manifest {label})",
+                    notes=primary_note if idx == 0 else f"{secondary_note_prefix}(Manifest {label})".strip(),
                 )
             )
 
-    # Statutory Directors if available (DataMyne MCA Registry)
+    # Statutory Directors if available (DataMyne MCA Registry / Turkey Corridor Contacts)
     if lead.get("directors"):
-        d_chunks = re.split(r"\d+\.\s*:\s*", lead["directors"])
-        for chunk in d_chunks:
-            if not chunk.strip():
-                continue
-            name_part = chunk.split("PHONE")[0].strip()
-            clean_name = re.sub(r"\s+", " ", name_part).strip()
-            name_tokens = clean_name.split()[:3]
-            director_name = " ".join(name_tokens).title()
-            if director_name and len(director_name) > 3:
-                norm_dname = director_name.lower()
-                if norm_dname not in seen_names:
-                    seen_names.add(norm_dname)
-                    # Extract director phone if present in PHONE/EMAIL: chunk, otherwise fallback to primary company phone
-                    d_phone = ""
-                    if "PHONE/EMAIL:" in chunk:
-                        pe_part = chunk.split("PHONE/EMAIL:")[1].strip()
-                        m_phone = re.search(r"(\+?\d[\d\s\-\/\(\)]{5,}\d)", pe_part)
-                        if m_phone:
-                            raw_dp = m_phone.group(1).strip()
-                            d_parsed = _parse_and_format_phones(raw_dp, city)
-                            d_phone = d_parsed[0][0] if d_parsed else raw_dp
-                    if not d_phone:
-                        d_phone = ""
-                    d_email = dm_email
-                    d_info = f"{d_email} | {d_phone}".strip(" |") if (d_email or d_phone) else "MCA Directory"
-                    contacts.append(
-                        _build_contact_item(
-                            name=director_name,
-                            designation="Director / Board Member",
-                            phone=d_phone,
-                            email=d_email,
-                            contact_info=d_info,
-                            notes="Corporate Director (Ministry of Corporate Affairs)",
+        if is_turkey:
+            for raw_dir in re.split(r"[;\n]+", str(lead["directors"])):
+                entry = raw_dir.strip()
+                if not entry:
+                    continue
+                role_match = re.match(r"^(.+?)\s*\(([^)]+)\)\s*$", entry)
+                if role_match:
+                    director_name = re.sub(r"\s+", " ", role_match.group(1)).strip().title()
+                    director_role = role_match.group(2).strip()
+                else:
+                    director_name = re.sub(r"\s+", " ", entry).strip().title()
+                    director_role = "Key Contact / Management"
+                if director_name and len(director_name) > 2:
+                    norm_dname = director_name.lower()
+                    if norm_dname not in seen_names:
+                        seen_names.add(norm_dname)
+                        d_info = dm_email or "India–Turkey Corridor Directory"
+                        contacts.append(
+                            _build_contact_item(
+                                name=director_name,
+                                designation=director_role,
+                                phone="",
+                                email=dm_email,
+                                contact_info=d_info,
+                                notes="India–Turkey Corridor Contact",
+                            )
                         )
-                    )
+        else:
+            d_chunks = re.split(r"\d+\.\s*:\s*", lead["directors"])
+            for chunk in d_chunks:
+                if not chunk.strip():
+                    continue
+                name_part = chunk.split("PHONE")[0].strip()
+                clean_name = re.sub(r"\s+", " ", name_part).strip()
+                name_tokens = clean_name.split()[:3]
+                director_name = " ".join(name_tokens).title()
+                if director_name and len(director_name) > 3:
+                    norm_dname = director_name.lower()
+                    if norm_dname not in seen_names:
+                        seen_names.add(norm_dname)
+                        # Extract director phone if present in PHONE/EMAIL: chunk, otherwise fallback to primary company phone
+                        d_phone = ""
+                        if "PHONE/EMAIL:" in chunk:
+                            pe_part = chunk.split("PHONE/EMAIL:")[1].strip()
+                            m_phone = re.search(r"(\+?\d[\d\s\-\/\(\)]{5,}\d)", pe_part)
+                            if m_phone:
+                                raw_dp = m_phone.group(1).strip()
+                                d_parsed = _parse_and_format_phones(raw_dp, city)
+                                d_phone = d_parsed[0][0] if d_parsed else raw_dp
+                        if not d_phone:
+                            d_phone = ""
+                        d_email = dm_email
+                        d_info = f"{d_email} | {d_phone}".strip(" |") if (d_email or d_phone) else "MCA Directory"
+                        contacts.append(
+                            _build_contact_item(
+                                name=director_name,
+                                designation="Director / Board Member",
+                                phone=d_phone,
+                                email=d_email,
+                                contact_info=d_info,
+                                notes="Corporate Director (Ministry of Corporate Affairs)",
+                            )
+                        )
 
     # Apollo Decision Makers (Logistics / Supply Chain Managers / CXOs)
     apollo_contacts = _find_apollo_contacts(lead["company_name"], limit=apollo_limit)
