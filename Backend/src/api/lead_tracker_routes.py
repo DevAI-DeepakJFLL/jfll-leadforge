@@ -15,6 +15,8 @@ import threading
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
 from src.api.access_control import (
