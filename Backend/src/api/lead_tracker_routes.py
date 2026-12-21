@@ -146,8 +146,14 @@ def _run_per_user_backfill_once(db_path: Path | None) -> None:
         return
     _PER_USER_BACKFILL_DONE = True
     try:
-        from src.api.approach_routes import backfill_missing_per_user_tracker_rows
+        from src.api.approach_routes import (
+            backfill_missing_per_user_tracker_rows,
+            seed_snehal_phase2_approach_logs_if_missing,
+        )
 
+        seeded = seed_snehal_phase2_approach_logs_if_missing()
+        if seeded:
+            logger.info("Seeded %d Snehal Phase 2 approach logs into Aurora DSQL", seeded)
         created = backfill_missing_per_user_tracker_rows(db_path=db_path)
         if created:
             logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)

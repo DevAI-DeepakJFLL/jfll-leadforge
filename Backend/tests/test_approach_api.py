@@ -1311,6 +1311,51 @@ def test_custom_external_company_creation_records_status_in_approach_log(clean_a
     assert body["logs"][0]["salesperson_email"] == "snehal.birje@jfll.com"
 
 
+def test_seed_snehal_phase2_approach_logs_is_idempotent_in_dsql(monkeypatch):
+    """Cold-start DSQL seed inserts all 24 Snehal Phase 2 logs once and skips on repeat runs."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import (
+        backfill_missing_per_user_tracker_rows,
+        seed_snehal_phase2_approach_logs_if_missing,
+    )
+    from src.api.dsql_schema import init_dsql_tables
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    try:
+        first_seeded = seed_snehal_phase2_approach_logs_if_missing()
+        assert first_seeded == 24
+
+        second_seeded = seed_snehal_phase2_approach_logs_if_missing()
+        assert second_seeded == 0
+
+        created_tracker = backfill_missing_per_user_tracker_rows(db_path=None)
+        assert created_tracker == 24
+
+        # Repeat backfill does not duplicate tracker rows
+        assert backfill_missing_per_user_tracker_rows(db_path=None) == 0
+
+        rows = conn.execute(
+            "SELECT company_name, status, assigned_to_email FROM lead_tracker_items"
+        ).fetchall()
+        assert len(rows) == 24
+        assert all(r["assigned_to_email"] == "snehal.birje@jfll.com" for r in rows)
+        by_name = {r["company_name"]: r["status"] for r in rows}
+        assert by_name["R.S. ENTERPRISES"] == "Won"
+        assert by_name["NESTLE INDIA LIMITED"] == "Closed / Lost"
+        assert by_name["MACLEODS PHARMACEUTICALS LTD"] == "Meeting Scheduled"
+        assert by_name["LA RENON HEALTHCARE PRIVATE LIMITED"] == "On Hold"
+        assert by_name["MARUDHAR IMPEX"] == "Contacted"
+    finally:
+        conn.close()
+
+
 
 
 

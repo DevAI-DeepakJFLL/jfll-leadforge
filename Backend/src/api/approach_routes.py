@@ -1111,6 +1111,55 @@ def _sync_to_lead_tracker(
         logger.warning("Lead Tracker Sync: Failed to sync activity for %s %s: %s", entity_type, entity_id, err)
 
 
+def seed_snehal_phase2_approach_logs_if_missing() -> int:
+    """Idempotently seed Snehal Birje's Phase 2 sheet remarks into Aurora DSQL approach logs."""
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
+    from src.api.snehal_phase2_seed import (
+        SNEHAL_PHASE2_ENTRIES,
+        SNEHAL_SEED_CREATED_AT,
+        SNEHAL_SEED_USER_EMAIL,
+        SNEHAL_SEED_USER_NAME,
+    )
+
+    if not is_dsql_enabled():
+        return 0
+
+    existing_rows = execute_dsql_query(
+        """
+        SELECT entity_id
+        FROM prospect_approach_logs
+        WHERE entity_type = 'datamyne'
+          AND LOWER(TRIM(logged_by_email)) = ?
+        """,
+        (SNEHAL_SEED_USER_EMAIL,),
+        fetch_all=True,
+    )
+    existing_ids = {str(r.get("entity_id") or "").strip() for r in (existing_rows or [])}
+
+    inserted = 0
+    for item in SNEHAL_PHASE2_ENTRIES:
+        eid = item["entity_id"]
+        if eid in existing_ids:
+            continue
+        log_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"snehal-phase2:{eid}"))
+        ok = _write_approach_log_to_dsql(
+            log_id=log_id,
+            entity_type="datamyne",
+            entity_id=eid,
+            company_name=item["company_name"],
+            action=item["action"],
+            status=item["status"],
+            note=item["note"],
+            user_name=SNEHAL_SEED_USER_NAME,
+            user_email=SNEHAL_SEED_USER_EMAIL,
+            created_at=SNEHAL_SEED_CREATED_AT,
+            strict=False,
+        )
+        if ok:
+            inserted += 1
+    return inserted
+
+
 def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
     """
     Idempotently creates missing per-user Lead Tracker rows from historical approach logs
