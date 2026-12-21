@@ -186,6 +186,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
       page: tierPage,
       pageSize: query.limit || 25,
       search: filters.q,
+      hsCode: filters.hsCode,
       countries: filters.countries,
       transportModes: filters.transportModes,
       categories: effectiveCategories,
@@ -218,8 +219,21 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
     filters.hasDirectors,
     filters.dataset,
     filters.q,
+    filters.hsCode,
     setTierPage,
   ]);
+
+  // All Turkey leads are currently Unscored; avoid showing empty Tier A when Turkey is exclusively selected
+  React.useEffect(() => {
+    if (
+      perspective === 'tiers' &&
+      tierTab === 'tier-a' &&
+      filters.countries?.length === 1 &&
+      filters.countries[0] === 'Turkey'
+    ) {
+      setTierTab('unscored');
+    }
+  }, [perspective, tierTab, filters.countries, setTierTab]);
 
   const { data: tierCounts } = useQuery({
     queryKey: [
@@ -263,6 +277,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
       filters.minTradedValueUsd,
       filters.hasDirectors,
       filters.dataset,
+      filters.hsCode,
     ],
     queryFn: () => fetchTierLeads(tierFilterParams),
     placeholderData: (prev) => prev ?? queryTierLeadsLocal(tierFilterParams),
@@ -580,6 +595,7 @@ export const DatamyneView: React.FC<DatamyneViewProps> = ({
   return (
     <div className="flex-1 flex w-full h-full min-h-0 overflow-hidden bg-white">
       <DatamyneFilterSidebar
+        perspective={perspective}
         filters={filters}
         setSearch={onSearchChange}
         setHsCode={setHsCode}

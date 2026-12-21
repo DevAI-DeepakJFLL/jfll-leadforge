@@ -203,7 +203,7 @@ _BASE_DATAMYNE_COLS = (
     "city", "address", "pin_code", "email", "phone", "total_shipments",
     "total_value_usd", "trade_lanes", "top_hs_codes", "directors",
 )
-_OPTIONAL_DATAMYNE_COLS = ("country", "website", "total_weight_kg", "linked_partners", "role")
+_OPTIONAL_DATAMYNE_COLS = ("country", "website", "total_weight_kg", "linked_partners", "role", "latest_activity_date")
 
 
 def _can_read_parquet_source(conn: Any, src: str) -> bool:
@@ -295,7 +295,10 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
             """
             turkey_params = [clean_q, pattern]
 
-        dm_exclude_turkey = " AND NOT id LIKE 'dm-tur-%'" if include_turkey else ""
+        dm_exclude_parts = ["NOT id LIKE 'dm-bra-%'"]
+        if include_turkey:
+            dm_exclude_parts.append("NOT id LIKE 'dm-tur-%'")
+        dm_exclude_sql = " AND " + " AND ".join(dm_exclude_parts)
         sql = f"""
             WITH candidates AS (
                 SELECT CAST(sr_no AS VARCHAR) as id, customer_name as company_name,
@@ -322,7 +325,7 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                 UNION ALL
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
                 FROM '{dm_src}'
-                WHERE (id = ? OR company_name ILIKE ?){dm_exclude_turkey}
+                WHERE (id = ? OR company_name ILIKE ?){dm_exclude_sql}
                 UNION ALL
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
                 FROM '{brazil_src}'
@@ -357,6 +360,45 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
             clean_q, clean_q, clean_q,
             limit,
         ]).fetchall()
+        if not rows and len(clean_q) >= 5 and " " not in clean_q:
+            fuzzy_turkey_sql = ""
+            fuzzy_turkey_params: list[Any] = []
+            if include_turkey:
+                fuzzy_turkey_sql = f"""
+                    UNION ALL
+                    SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_turkey' as source, CAST(NULL AS INTEGER) as employee_count
+                    FROM '{turkey_src}' t
+                    WHERE t.company_name IS NOT NULL
+                      AND jaro_winkler_similarity(lower(split_part(trim(t.company_name), ' ', 1)), lower(?)) >= 0.94
+                      AND NOT t.id LIKE 'dm-tur-exp-%'
+                """
+                fuzzy_turkey_params = [clean_q]
+            fuzzy_sql = f"""
+                WITH candidates AS (
+                    SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
+                    FROM '{dm_src}'
+                    WHERE company_name IS NOT NULL
+                      AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
+                      {dm_exclude_sql}
+                    UNION ALL
+                    SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
+                    FROM '{brazil_src}'
+                    WHERE company_name IS NOT NULL
+                      AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
+                    {fuzzy_turkey_sql}
+                )
+                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, source, employee_count
+                FROM candidates
+                ORDER BY
+                    jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) DESC,
+                    total_shipments DESC,
+                    total_value_usd DESC
+                LIMIT ?
+            """
+            rows = conn.execute(
+                fuzzy_sql,
+                [clean_q, clean_q, *fuzzy_turkey_params, clean_q, limit],
+            ).fetchall()
         results = []
         for r in rows:
             default_country = (
@@ -674,6 +716,22 @@ def _query_datamyne_parquet(conn: Any, src: str, clean_q: str) -> dict[str, Any]
             if clean_alnum in cand_alnum:
                 return _row_to_lead_dict(r, col_names)
 
+    # 6. Single-token typo fallback (e.g. 'Annovis' -> 'ANOVIS INDUSTRIAL FARMACEUTICA')
+    if len(clean_target) >= 5 and len(tokens) == 1:
+        sql_fuzzy = f"""
+            SELECT {select_cols}, jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) AS sim
+            FROM '{src}'
+            WHERE company_name IS NOT NULL
+              AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
+            ORDER BY sim DESC, total_shipments DESC, total_value_usd DESC
+            LIMIT 1
+        """
+        cursor = conn.execute(sql_fuzzy, [clean_target, clean_target])
+        row = cursor.fetchone()
+        if row:
+            col_names = _cursor_col_names(cursor)
+            return _row_to_lead_dict(row[:-1], col_names[:-1] if col_names else None)
+
     return None
 
 def _apollo_row_to_lead_dict(r: tuple) -> dict[str, Any]:
@@ -984,9 +1042,9 @@ def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any
     }
     if country_val:
         d["country"] = country_val
-    website_val = row_map.get("website")
-    if website_val:
-        d["website"] = str(website_val).strip()
+    website_raw = str(row_map.get("website") or "").strip()
+    if website_raw and website_raw.lower() not in {"n/a", "na", "nan", "none", "-", "null"}:
+        d["website"] = website_raw
     if weight is not None:
         d["total_weight_kg"] = _safe_nonneg_float(weight)
     partners_val = row_map.get("linked_partners")
@@ -995,6 +1053,9 @@ def _row_to_lead_dict(r: Any, columns: list[str] | None = None) -> dict[str, Any
     role_val = row_map.get("role")
     if role_val:
         d["role"] = str(role_val).strip()
+    activity_val = str(row_map.get("latest_activity_date") or "").strip()
+    if activity_val and activity_val.lower() not in {"n/a", "na", "nan", "none", "-", "null"}:
+        d["latest_activity_date"] = activity_val
     return d
 
 
@@ -1237,10 +1298,20 @@ def _synthesize_corridor_background(lead: dict[str, Any], corridor: str) -> Comp
     hq_facilities = f"HQ: {city_with_country} · Gateways: {cfg['gateways']}{website_snippet}"
 
     if corridor == "brazil":
-        what_they_do = f"Manufacturer-exporter of {subcat}{hs_snippet} (Brazil Customs Record)"
+        role_raw = str(lead.get("role") or "").strip().lower()
+        role_phrase = (
+            "Brazilian importer"
+            if role_raw == "importer"
+            else "Brazilian exporter"
+            if role_raw == "exporter"
+            else "Manufacturer-exporter"
+        )
+        what_they_do = f"{role_phrase} of {subcat}{hs_snippet} (Brazil Customs Record)"
         export_markets = f"Active corridors: {lead['trade_lanes']} (Brazil ↔ International)"
+        tax_id = str(lead.get("tax_id") or "").strip()
+        shipper_badge = f"Verified Latin America Shipper (Tax ID: {tax_id})" if tax_id else "Verified Latin America Shipper"
         scale_cred = (
-            f"Verified Latin America Shipper (Tax ID: {lead['tax_id']}); "
+            f"{shipper_badge}; "
             f"Customs Export Turnover: ${lead['total_value_usd']:,.2f} USD ({lead['total_shipments']} shipments)"
         )
     else:
@@ -1441,11 +1512,13 @@ def _synthesize_trade_lane(lead: dict[str, Any]) -> TradeLaneCommodity:
     corridor = _get_corridor_key(lead)
     if corridor:
         cfg = _CORRIDOR_SYNTHESIS_CONFIG[corridor]
+        latest_act = str(lead.get("latest_activity_date") or "").strip()
+        latest_suffix = f" · latest {latest_act}" if latest_act else ""
         if corridor == "brazil":
             return TradeLaneCommodity(
                 origin_destination=_clip(f"Brazil ({lead['city']}) → {lead['trade_lanes']}", 500),
                 commodity=_clip(f"{lead['category']} — {lead['subcategory']}", 1000),
-                primary_mode=_clip(f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments)", 100),
+                primary_mode=_clip(f"{lead['transport_mode'].upper()} ({lead['total_shipments']} recorded customs shipments{latest_suffix})", 100),
                 special_handling="International multimodal handling · Reefer/Containerized ocean · Air cargo clearance",
                 total_shipments=_safe_nonneg_int(lead.get("total_shipments")),
                 total_value_usd=_safe_nonneg_float(lead.get("total_value_usd")),
@@ -2097,7 +2170,9 @@ def _synthesize_contacts(lead: dict[str, Any], apollo_limit: int = 10) -> list[C
             )
 
     # Statutory Directors if available (DataMyne MCA Registry / Turkey Corridor Contacts)
-    if lead.get("directors"):
+    raw_directors = str(lead.get("directors") or "").strip()
+    _placeholder_directors = {"corporate (corporate)", "corporate", "nan (nan)", "nan", "n/a", "n?a", "none", "-"}
+    if raw_directors and raw_directors.lower() not in _placeholder_directors and not _is_brazil_lead(lead):
         if is_turkey:
             for raw_dir in re.split(r"[;\n]+", str(lead["directors"])):
                 entry = raw_dir.strip()

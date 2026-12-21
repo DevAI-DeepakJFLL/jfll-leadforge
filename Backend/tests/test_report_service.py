@@ -985,6 +985,41 @@ def test_turkey_indian_exporter_preserves_weight_and_partners_when_shipments_zer
     assert not any("IEC:  (" in c.notes for c in contacts)
 
 
+def test_brazil_anovis_report_deduplicates_autocomplete_and_preserves_fields():
+    """Verify ANOVIS/Annovis matches Brazil records cleanly without duplicates, empty Tax ID, or bogus directors."""
+    from src.services.report_service import (
+        clear_search_report_companies_cache,
+        generate_client_report_data,
+        search_report_companies,
+    )
+
+    clear_search_report_companies_cache()
+    exact_hits = search_report_companies("ANOVIS", limit=10)
+    bra_ids = [h["id"] for h in exact_hits if h["id"].startswith("dm-bra-")]
+    assert len(bra_ids) == len(set(bra_ids))
+    assert all(h["source"] == "datamyne_brazil" for h in exact_hits if h["id"].startswith("dm-bra-"))
+
+    typo_hits = search_report_companies("Annovis", limit=10)
+    assert any(h["id"] == "dm-bra-00465" and h["source"] == "datamyne_brazil" for h in typo_hits)
+
+    report = generate_client_report_data(company_query="Annovis")
+    assert report.lead_id == "dm-bra-00465"
+    assert report.header.company_name == "ANOVIS INDUSTRIAL FARMACEUTICA"
+    assert report.section_1_background is not None
+    assert "Brazilian importer" in report.section_1_background.what_they_do
+    assert "(Tax ID: )" not in report.section_1_background.scale_credibility
+    assert report.section_2_trade_lane is not None
+    assert "latest 2025-05-13" in report.section_2_trade_lane.primary_mode
+
+    contacts = report.section_4_contacts or []
+    assert any(c.phone == "+55 11 4788-9900" and c.email == "ca-fiscal@uniaoquimica.com.br" for c in contacts)
+    assert not any("Corporate (Corporate)" in c.name for c in contacts)
+
+    r2 = generate_client_report_data(company_query="ANOVIS INDUSTRIAL", lead_id="dm-bra-02207", source="datamyne_brazil")
+    assert r2.section_1_background is not None
+    assert "Web: N/A" not in r2.section_1_background.hq_facilities
+
+
 
 
 

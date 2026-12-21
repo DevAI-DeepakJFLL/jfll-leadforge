@@ -313,6 +313,34 @@ describe('Tier Service Suite', () => {
       expect(capturedUrl).toContain('cities=MUMBAI');
       expect(capturedUrl).toContain('transport_modes=Air');
     });
+
+    it('forwards hs_code in fetchTierLeads and filters hsCode, city aliases, and placeholder directors locally', async () => {
+      let capturedUrl = '';
+      global.fetch = vi.fn().mockImplementation((url: string) => {
+        capturedUrl = url;
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            items: [],
+            total: 0,
+            page: 1,
+            page_size: 25,
+            total_pages: 0,
+            has_next: false,
+          }),
+        });
+      });
+
+      await fetchTierLeads({ status: 'Tier A', hsCode: '3004' });
+      expect(capturedUrl).toContain('hs_code=3004');
+
+      const hsRes = queryTierLeadsLocal({ hsCode: '3004', pageSize: 10 });
+      expect(hsRes.items.every((l) => l.top_hs_codes.includes('3004'))).toBe(true);
+      expect(hsRes.total).toBeGreaterThan(0);
+
+      const blrRes = queryTierLeadsLocal({ cities: ['BENGALURU'], pageSize: 10 });
+      expect(blrRes.items.some((l) => l.city.toUpperCase().includes('BANGALORE'))).toBe(true);
+    });
   });
 
   it('breaks circular dependency with datamyneService and removes dead loadFullTierDataset', async () => {

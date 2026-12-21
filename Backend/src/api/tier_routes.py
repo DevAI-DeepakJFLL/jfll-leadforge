@@ -236,12 +236,21 @@ def _build_tier_filter_conditions(
         params.extend(flat_subs)
 
     # Cities (normalized matching for hub aliases and Turkish diacritics)
+    _city_aliases = {
+        "bengaluru": ("bengaluru", "bangalore"),
+        "bangalore": ("bangalore", "bengaluru"),
+        "new delhi": ("new delhi", "delhi"),
+        "delhi": ("delhi", "new delhi"),
+    }
     flat_cities = _flatten_csv_filters(cities, city)
     if flat_cities:
         city_clauses = []
         for c in flat_cities:
-            city_clauses.append(f"{_CITY_FOLD_SQL} LIKE ?")
-            params.append(f"%{_fold_turkish_text(c)}%")
+            folded = _fold_turkish_text(c)
+            aliases = _city_aliases.get(folded, (folded,))
+            for alias in aliases:
+                city_clauses.append(f"{_CITY_FOLD_SQL} LIKE ?")
+                params.append(f"%{alias}%")
         conditions.append(f"({' OR '.join(city_clauses)})")
 
     # Countries (case-insensitive)
@@ -318,9 +327,12 @@ def _build_tier_filter_conditions(
         conditions.append("d.total_value_usd >= ?")
         params.append(min_value)
 
-    # Has Directors
+    # Has Directors (exclude placeholder strings from Brazil/India ETL)
     if has_directors:
-        conditions.append("d.directors IS NOT NULL AND trim(d.directors) != ''")
+        conditions.append(
+            "d.directors IS NOT NULL AND trim(d.directors) != '' "
+            "AND lower(trim(d.directors)) NOT IN ('corporate (corporate)', 'corporate', 'nan (nan)', 'nan', 'n/a', 'n?a', 'none', '-')"
+        )
 
     # Dataset Type
     if dataset and dataset != "all":

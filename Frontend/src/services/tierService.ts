@@ -8,7 +8,7 @@ import { TIER_STARTER_DATA } from '@/data/tierStarterData';
 import { logger } from '@/utils/logger';
 import { API_BASE_URL } from '@/config/api';
 import { getAuthHeaders } from '@/services/authService';
-import { normalizeCityString } from '@/utils/cityUtils';
+import { expandCityAliases, isRealDirector, normalizeCityString } from '@/utils/cityUtils';
 
 const TIER_API_URL = `${API_BASE_URL}/api/v1/tiers`;
 
@@ -52,6 +52,7 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
   const {
     status,
     search,
+    hsCode,
     minScore,
     maxScore,
     page = 1,
@@ -100,12 +101,13 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
   const tradeLanesLower = tradeLanes.map((tl) => tl.trim().toLowerCase()).filter(Boolean);
 
   const normalizedFilterCities =
-    cities.length > 0 ? cities.map(normalizeCityString).filter(Boolean) : null;
+    cities.length > 0 ? expandCityAliases(cities) : null;
   const cityExactSet =
     normalizedFilterCities && normalizedFilterCities.length > 0
       ? new Set(normalizedFilterCities)
       : null;
   const searchTerm = search?.trim().toLowerCase() || null;
+  const cleanHs = hsCode ? hsCode.replace(/[^0-9a-zA-Z]/g, '').trim().toLowerCase() : null;
   const normalizedSearchCity = searchTerm ? normalizeCityString(searchTerm) : '';
   const statusNorm = status && status !== 'all' ? status.toLowerCase().replace(/[-_]/g, ' ').trim() : null;
 
@@ -141,6 +143,19 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
         (lead.linked_partners && lead.linked_partners.toLowerCase().includes(searchTerm)) ||
         (lead.website && lead.website.toLowerCase().includes(searchTerm));
       if (!matched) continue;
+    }
+
+    // 3b. HS Code Prefix Filter
+    if (cleanHs) {
+      if (!lead.top_hs_codes) continue;
+      const hsCodesList = lead.top_hs_codes
+        .split(',')
+        .map((code) => code.replace(/[^0-9a-zA-Z]/g, '').toLowerCase())
+        .filter(Boolean);
+      const matchesHs = hsCodesList.some(
+        (code) => code.startsWith(cleanHs) || cleanHs.startsWith(code)
+      );
+      if (!matchesHs) continue;
     }
 
     // 4. Country Filter (case-insensitive & trimmed)
@@ -209,7 +224,7 @@ export function queryTierLeadsLocal(params: TierFilterParams = {}): PaginatedTie
     if (minTradedValueUsd !== undefined && minTradedValueUsd > 0 && lead.total_value_usd < minTradedValueUsd) continue;
 
     // 13. Has Directors Filter
-    if (hasDirectors && (!lead.directors || lead.directors.trim().length === 0)) continue;
+    if (hasDirectors && !isRealDirector(lead.directors)) continue;
 
     // 14. Dataset Type Filter
     if (dataset && dataset !== 'all' && lead.dataset_type !== dataset) continue;
@@ -291,6 +306,9 @@ function appendTierFilterParams(query: URLSearchParams, params: TierFilterParams
   }
   if (params.search) {
     query.set('search', params.search);
+  }
+  if (params.hsCode) {
+    query.set('hs_code', params.hsCode);
   }
   if (params.minScore !== undefined) {
     query.set('min_score', String(params.minScore));

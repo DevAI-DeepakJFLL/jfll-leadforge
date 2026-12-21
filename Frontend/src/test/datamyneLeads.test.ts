@@ -578,6 +578,66 @@ describe('DataMyne Leads Service & Schemas', () => {
       expect(getCityNormCacheSize()).toBeLessThanOrEqual(MAX_CITY_NORM_CACHE);
       expect(normalizeCityString('São Paulo')).toBe('SAO PAULO');
     });
+
+    it('matches BENGALURU with BANGALORE, includes India-Turkey in INDIA_CORRIDORS, ignores placeholder directors, and honors cross-vertical subcategory with active tab', async () => {
+      const { INDIA_CORRIDORS } = await import('@/types/datamyneLead');
+      expect(INDIA_CORRIDORS.some((c) => c.id === 'India-Turkey')).toBe(true);
+
+      setLoadedDatamyneDataset([
+        {
+          id: 'dm-blr-1',
+          company_name: 'BANGALORE EXPORTS',
+          country: 'India',
+          role: 'Exporter',
+          transport_mode: 'Air',
+          category: 'Chemicals & Materials',
+          subcategory: 'Organic Chemicals & APIs',
+          contact_type: 'Both Phone & Email',
+          phone: '9820012345',
+          email: 'a@blr.in',
+          tax_id: '111',
+          city: 'BANGALORE',
+          address: 'BLR',
+          pin_code: '560001',
+          directors: 'Real Director',
+          trade_lanes: 'India-Turkey',
+          top_hs_codes: '2934',
+          total_shipments: 5,
+          total_value_usd: 10000,
+          latest_activity_date: '2026-01-01',
+          dataset_type: 'valid',
+        },
+        {
+          id: 'dm-bra-placeholder',
+          company_name: 'BRAZIL PLACEHOLDER',
+          country: 'Brazil',
+          role: 'Importer',
+          transport_mode: 'Air',
+          category: 'Chemicals & Materials',
+          subcategory: 'Organic Chemicals & APIs',
+          contact_type: 'Both Phone & Email',
+          phone: '+55 11 1111-1111',
+          email: 'b@bra.br',
+          tax_id: '',
+          city: 'São Paulo',
+          address: 'SP',
+          pin_code: '06785-300',
+          directors: 'Corporate (Corporate)',
+          trade_lanes: 'India-Brazil/Air',
+          top_hs_codes: '2934',
+          total_shipments: 4,
+          total_value_usd: 5000,
+          latest_activity_date: '2026-01-01',
+          dataset_type: 'valid',
+        },
+      ]);
+
+      expect(queryDatamyneLeads({ cities: ['BENGALURU'] }).items.map((i) => i.id)).toEqual(['dm-blr-1']);
+      expect(queryDatamyneLeads({ hasDirectors: true }).items.map((i) => i.id)).toEqual(['dm-blr-1']);
+      expect(
+        queryDatamyneLeads({ tab: 'perishables', subcategories: ['Organic Chemicals & APIs'] }).items.map((i) => i.id)
+      ).toEqual(['dm-blr-1', 'dm-bra-placeholder']);
+    });
   });
 });
 

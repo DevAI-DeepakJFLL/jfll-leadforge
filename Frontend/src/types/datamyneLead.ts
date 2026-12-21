@@ -150,6 +150,7 @@ export const INDIA_CORRIDORS = [
   { id: 'PER/AIR', label: 'PER/AIR (Perishables Air)' },
   { id: 'GCR/Air', label: 'GCR/Air (General Cargo Air)' },
   { id: 'EX-China_INDIA', label: 'EX-China_INDIA (China Imports)' },
+  { id: 'India-Turkey', label: 'India-Turkey (Trade Lane)' },
 ] as const;
 
 export const BRAZIL_CORRIDORS = [

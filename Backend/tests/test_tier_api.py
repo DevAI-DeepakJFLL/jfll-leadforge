@@ -399,3 +399,66 @@ def test_tier_multi_tab_same_device_fingerprint_allowed_and_wrong_fp_rejected(tm
     assert "SESSION_SUPERSEDED" in bad_res.json()["detail"]
 
 
+def test_tier_city_aliases_and_placeholder_directors_filter(tmp_path, monkeypatch):
+    """BENGALURU matches BANGALORE, NEW DELHI matches DELHI, and has_directors excludes placeholder strings."""
+    import duckdb
+
+    dm_path = tmp_path / "dm_alias.parquet"
+    tiers_path = tmp_path / "tiers_alias.parquet"
+    con = duckdb.connect(":memory:")
+    con.execute(
+        f"""
+        COPY (
+            SELECT 'dm-1' AS id, 'BLR CO' AS company_name, 'India' AS country, 'Exporter' AS role,
+                   'Air' AS transport_mode, 'Perishables' AS category, 'Produce' AS subcategory,
+                   'Both Phone & Email' AS contact_type, '123' AS phone, 'a@b.com' AS email,
+                   '1' AS tax_id, 'BANGALORE' AS city, '' AS address, '' AS pin_code,
+                   'Real Director' AS directors, 'PER/AIR' AS trade_lanes, '0806' AS top_hs_codes,
+                   10 AS total_shipments, 1000.0 AS total_value_usd, '2026-01-01' AS latest_activity_date, 'valid' AS dataset_type
+            UNION ALL
+            SELECT 'dm-2', 'DEL CO', 'India', 'Exporter', 'Air', 'Perishables', 'Produce',
+                   'Both Phone & Email', '123', 'a@b.com', '2', 'DELHI', '', '',
+                   'Corporate (Corporate)', 'PER/AIR', '0806', 10, 1000.0, '2026-01-01', 'valid'
+            UNION ALL
+            SELECT 'dm-3', 'BRA CO', 'Brazil', 'Importer', 'Air', 'Chemicals & Materials', 'APIs',
+                   'Both Phone & Email', '123', 'a@b.com', '', 'São Paulo', '', '',
+                   'nan (nan)', 'India-Brazil/Air', '2934', 4, 2000.0, '2026-01-01', 'valid'
+        ) TO '{dm_path}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.execute(
+        f"""
+        COPY (
+            SELECT 'dm-1' AS id, 'BLR CO' AS company_name, 'Tier A' AS segment_status, 'score' AS tier_reason,
+                   80 AS total_score, 70 AS base_score, 10 AS bonus_points, 20 AS frequency_score,
+                   15 AS freight_control_score, 10 AS lane_score, 10 AS commodity_score, 15 AS mode_score,
+                   0 AS volume_trend_score, 0 AS recency_score, 10 AS regulated_plant_bonus, 0 AS cluster_bonus,
+                   '' AS missing_fields, '2026-01-01' AS scored_at, 'v1' AS rules_version
+            UNION ALL
+            SELECT 'dm-2', 'DEL CO', 'Tier A', 'score', 80, 70, 10, 20, 15, 10, 10, 15, 0, 0, 10, 0, '', '2026-01-01', 'v1'
+            UNION ALL
+            SELECT 'dm-3', 'BRA CO', 'Tier B', 'score', 60, 60, 0, 10, 10, 10, 10, 20, 0, 0, 0, 0, '', '2026-01-01', 'v1'
+        ) TO '{tiers_path}' (FORMAT PARQUET, COMPRESSION ZSTD)
+        """
+    )
+    con.close()
+
+    monkeypatch.setattr(
+        "src.api.tier_routes.get_cached_parquet_path",
+        lambda ds="active": tiers_path if ds == "datamyne_tiers" else dm_path,
+    )
+    headers = _get_auth_headers()
+
+    blr = client.get("/api/v1/tiers/leads?cities=BENGALURU", headers=headers)
+    assert blr.status_code == 200
+    assert [i["id"] for i in blr.json()["items"]] == ["dm-1"]
+
+    del_res = client.get("/api/v1/tiers/leads?cities=NEW%20DELHI", headers=headers)
+    assert del_res.status_code == 200
+    assert [i["id"] for i in del_res.json()["items"]] == ["dm-2"]
+
+    dir_res = client.get("/api/v1/tiers/leads?has_directors=true", headers=headers)
+    assert dir_res.status_code == 200
+    assert [i["id"] for i in dir_res.json()["items"]] == ["dm-1"]
+
+

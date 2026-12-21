@@ -61,6 +61,7 @@ export type TierAudienceTab = 'all' | 'tier-a' | 'tier-b' | 'parked' | 'excluded
 export interface TierFilterParams {
   status?: TierAudienceTab | string;
   search?: string;
+  hsCode?: string;
   minScore?: number;
   maxScore?: number;
   page?: number;

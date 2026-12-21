@@ -11,7 +11,7 @@ import { createCsvBlob } from '@/utils/csv';
 import { setLoadedTierDataset } from '@/services/tierService';
 import { TieredLead } from '@/types/tierSegmentation';
 import { getCachedApproachStatus, getCachedApproachLatestNote } from '@/services/approachLogService';
-import { normalizeCityString } from '@/utils/cityUtils';
+import { expandCityAliases, isRealDirector, normalizeCityString } from '@/utils/cityUtils';
 
 export { normalizeCityString };
 
@@ -130,8 +130,8 @@ export function queryDatamyneLeads(params: DatamyneFilterParams = {}): DatamyneR
   const hasImp = filterRoles && roles.includes('Importer');
   const hasBoth = filterRoles && (roles.includes('Both') || roles.includes('Both (Exporter & Importer)'));
 
-  const normalizedFilterCities = cities && cities.length > 0 ? cities.map(normalizeCityString) : null;
-  const cityExactSet = normalizedFilterCities ? new Set(normalizedFilterCities) : null;
+  const normalizedFilterCities = cities && cities.length > 0 ? expandCityAliases(cities) : null;
+  const cityExactSet = normalizedFilterCities && normalizedFilterCities.length > 0 ? new Set(normalizedFilterCities) : null;
   const query = q && q.trim() ? q.trim().toLowerCase() : null;
   const cleanHs = hsCode ? hsCode.replace(/[^0-9a-zA-Z]/g, '').trim().toLowerCase() : null;
 
@@ -142,9 +142,11 @@ export function queryDatamyneLeads(params: DatamyneFilterParams = {}): DatamyneR
   const hasContactMissing = contactStatusSet?.has('missing') ?? false;
 
   const tabCategory = TAB_TO_CATEGORY_MAP[tab];
-  // If explicit categories multi-select is active and doesn't include tabCategory,
-  // honor the explicit categories filter to prevent empty impossible intersections.
-  const filterByTab = Boolean(tabCategory && (!categorySet || categorySet.has(tabCategory)));
+  // If explicit categories or subcategories are active and conflict with tabCategory,
+  // honor the explicit sidebar filters to prevent empty impossible intersections.
+  const filterByTab = Boolean(
+    tabCategory && !subcategorySet && (!categorySet || categorySet.has(tabCategory))
+  );
 
   let validTotal = 0;
   let missingTotal = 0;
@@ -259,7 +261,7 @@ export function queryDatamyneLeads(params: DatamyneFilterParams = {}): DatamyneR
     if (minTradedValueUsd && minTradedValueUsd > 0 && d.total_value_usd < minTradedValueUsd) continue;
 
     // 1k. Has Directors Filter
-    if (hasDirectors && (!d.directors || d.directors.trim().length === 0)) continue;
+    if (hasDirectors && !isRealDirector(d.directors)) continue;
 
     // 1l. Sales Approach Status Multi-select
     if (approachStatusSet) {

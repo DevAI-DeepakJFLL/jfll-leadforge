@@ -32,6 +32,7 @@ import {
 import { CompactSalesApproachFilter } from '@/components/approach';
 
 export interface DatamyneFilterSidebarProps {
+  perspective?: 'verticals' | 'tiers';
   filters: DatamyneFilterParams;
   setSearch: (q: string) => void;
   setHsCode?: (code: string) => void;
@@ -137,6 +138,7 @@ const POPULAR_HS_CODES = [
 ];
 
 export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
+  perspective = 'verticals',
   filters,
   setSearch,
   setHsCode,
@@ -345,8 +347,8 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
       <FilterAccordion
         icon={<PhoneCall className="w-4 h-4 text-apollo" />}
         label="Sales Approach Status"
-        defaultOpen={true}
-        activeCount={filters.approachStatuses?.length || 0}
+        defaultOpen={perspective !== 'tiers'}
+        activeCount={perspective === 'tiers' ? 0 : (filters.approachStatuses?.length || 0)}
         onClear={() => {
           if (setApproachStatuses) {
             setApproachStatuses([]);
@@ -355,18 +357,24 @@ export const DatamyneFilterSidebar: React.FC<DatamyneFilterSidebarProps> = ({
           }
         }}
       >
-        <CompactSalesApproachFilter
-          selectedStatuses={filters.approachStatuses || []}
-          onToggleStatus={(st) => toggleApproachStatus?.(st)}
-          onSelectStatuses={setApproachStatuses}
-          onClear={() => {
-            if (setApproachStatuses) {
-              setApproachStatuses([]);
-            } else if (filters.approachStatuses && toggleApproachStatus) {
-              filters.approachStatuses.forEach((st) => toggleApproachStatus(st));
-            }
-          }}
-        />
+        {perspective === 'tiers' ? (
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Switch to <strong>Logistics Verticals</strong> to filter by Sales Approach Status.
+          </p>
+        ) : (
+          <CompactSalesApproachFilter
+            selectedStatuses={filters.approachStatuses || []}
+            onToggleStatus={(st) => toggleApproachStatus?.(st)}
+            onSelectStatuses={setApproachStatuses}
+            onClear={() => {
+              if (setApproachStatuses) {
+                setApproachStatuses([]);
+              } else if (filters.approachStatuses && toggleApproachStatus) {
+                filters.approachStatuses.forEach((st) => toggleApproachStatus(st));
+              }
+            }}
+          />
+        )}
       </FilterAccordion>
 
       {/* Accordion: Geographic Region / Country */}
