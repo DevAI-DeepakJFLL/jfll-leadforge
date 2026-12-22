@@ -271,10 +271,21 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
         hot_src = _get_hot_leads_source()
         dm_src = _get_datamyne_source()
         brazil_src = _get_datamyne_brazil_source()
+        include_brazil = _can_read_parquet_source(conn, brazil_src)
         turkey_src = _get_datamyne_turkey_source()
         include_turkey = _can_read_parquet_source(conn, turkey_src)
         apollo_src = _get_apollo_leads_source()
         pattern = f"%{clean_q}%"
+        brazil_union_sql = ""
+        brazil_params: list[Any] = []
+        if include_brazil:
+            brazil_union_sql = f"""
+                UNION ALL
+                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
+                FROM '{brazil_src}'
+                WHERE id = ? OR company_name ILIKE ?
+            """
+            brazil_params = [clean_q, pattern]
         turkey_union_sql = ""
         turkey_params: list[Any] = []
         if include_turkey:
@@ -295,10 +306,12 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
             """
             turkey_params = [clean_q, pattern]
 
-        dm_exclude_parts = ["NOT id LIKE 'dm-bra-%'"]
+        dm_exclude_parts: list[str] = []
+        if include_brazil:
+            dm_exclude_parts.append("NOT id LIKE 'dm-bra-%'")
         if include_turkey:
             dm_exclude_parts.append("NOT id LIKE 'dm-tur-%'")
-        dm_exclude_sql = " AND " + " AND ".join(dm_exclude_parts)
+        dm_exclude_sql = (" AND " + " AND ".join(dm_exclude_parts)) if dm_exclude_parts else ""
         sql = f"""
             WITH candidates AS (
                 SELECT CAST(sr_no AS VARCHAR) as id, customer_name as company_name,
@@ -326,10 +339,7 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne' as source, CAST(NULL AS INTEGER) as employee_count
                 FROM '{dm_src}'
                 WHERE (id = ? OR company_name ILIKE ?){dm_exclude_sql}
-                UNION ALL
-                SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
-                FROM '{brazil_src}'
-                WHERE id = ? OR company_name ILIKE ?
+                {brazil_union_sql}
                 {turkey_union_sql}
                 UNION ALL
                 SELECT organization_id as id, organization_name as company_name, hq_city as city, hq_country as country,
@@ -354,13 +364,24 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
         rows = conn.execute(sql, [
             clean_q, pattern, pattern,
             clean_q, pattern,
-            clean_q, pattern,
+            *brazil_params,
             *turkey_params,
             clean_q, pattern,
             clean_q, clean_q, clean_q,
             limit,
         ]).fetchall()
         if not rows and len(clean_q) >= 5 and " " not in clean_q:
+            fuzzy_brazil_sql = ""
+            fuzzy_brazil_params: list[Any] = []
+            if include_brazil:
+                fuzzy_brazil_sql = f"""
+                    UNION ALL
+                    SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
+                    FROM '{brazil_src}'
+                    WHERE company_name IS NOT NULL
+                      AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
+                """
+                fuzzy_brazil_params = [clean_q]
             fuzzy_turkey_sql = ""
             fuzzy_turkey_params: list[Any] = []
             if include_turkey:
@@ -380,11 +401,7 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
                     WHERE company_name IS NOT NULL
                       AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
                       {dm_exclude_sql}
-                    UNION ALL
-                    SELECT id, company_name, city, country, total_shipments, total_value_usd, category, 'datamyne_brazil' as source, CAST(NULL AS INTEGER) as employee_count
-                    FROM '{brazil_src}'
-                    WHERE company_name IS NOT NULL
-                      AND jaro_winkler_similarity(lower(split_part(trim(company_name), ' ', 1)), lower(?)) >= 0.94
+                    {fuzzy_brazil_sql}
                     {fuzzy_turkey_sql}
                 )
                 SELECT id, company_name, city, country, total_shipments, total_value_usd, category, source, employee_count
@@ -397,7 +414,7 @@ def _cached_search_report_companies(clean_q: str, limit: int) -> tuple[dict[str,
             """
             rows = conn.execute(
                 fuzzy_sql,
-                [clean_q, clean_q, *fuzzy_turkey_params, clean_q, limit],
+                [clean_q, *fuzzy_brazil_params, *fuzzy_turkey_params, clean_q, limit],
             ).fetchall()
         results = []
         for r in rows:
@@ -914,13 +931,21 @@ def _find_lead(
             if norm_source == "apollo":
                 return None
 
-        # 3. Brazil DataMyne ID check
+        # 3. Brazil DataMyne ID check (with unified datamyne fallback if standalone Brazil parquet is absent)
         if clean_id and (norm_source == "datamyne_brazil" or (not norm_source and clean_id.startswith("dm-bra-"))):
-            d = _find_datamyne_by_id(
-                conn, _get_datamyne_brazil_source(), clean_id, "datamyne_brazil", "Brazil", force_country=True
-            )
-            if d:
-                return d
+            brazil_src = _get_datamyne_brazil_source()
+            if _can_read_parquet_source(conn, brazil_src):
+                d = _find_datamyne_by_id(
+                    conn, brazil_src, clean_id, "datamyne_brazil", "Brazil", force_country=True
+                )
+                if d:
+                    return d
+            if clean_id.startswith("dm-bra-"):
+                d = _find_datamyne_by_id(
+                    conn, _get_datamyne_source(), clean_id, "datamyne_brazil", "Brazil", force_country=True
+                )
+                if d:
+                    return d
             if norm_source == "datamyne_brazil":
                 return None
 

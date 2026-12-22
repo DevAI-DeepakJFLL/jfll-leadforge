@@ -1020,6 +1020,25 @@ def test_brazil_anovis_report_deduplicates_autocomplete_and_preserves_fields():
     assert "Web: N/A" not in r2.section_1_background.hq_facilities
 
 
+def test_althaia_dm_bra_00292_falls_back_to_unified_datamyne_when_brazil_parquet_missing(tmp_path, monkeypatch):
+    """If standalone datamyne_brazil parquet is missing on S3, dm-bra-00292 still pulls contacts from unified datamyne."""
+    from src.services.report_service import generate_client_report_data
+
+    missing_brazil = tmp_path / "missing_datamyne_brazil.parquet"
+    monkeypatch.setattr("src.services.report_service._get_datamyne_brazil_source", lambda: str(missing_brazil))
+
+    report = generate_client_report_data(
+        company_query="ALTHAIA INDUSTRIA FARMACEUTICA",
+        lead_id="dm-bra-00292",
+        source="datamyne_brazil",
+    )
+    assert report.lead_id == "dm-bra-00292"
+    contacts = report.section_4_contacts or []
+    assert any(c.phone == "+55 (11) 3732-2660" and "ola@althaia.com.br" in c.email for c in contacts)
+    assert any(c.phone == "+55 (11) 4417-7500" for c in contacts)
+    assert any(c.email == "maira@althaia.com.br" for c in contacts)
+
+
 
 
 
