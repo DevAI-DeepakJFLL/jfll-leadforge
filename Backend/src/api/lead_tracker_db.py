@@ -1447,6 +1447,14 @@ def clear_entity_country_cache() -> None:
         _APOLLO_COUNTRY_INDEX = None
 
 
+def has_datamyne_country_index() -> bool:
+    """Returns True when the DataMyne country index has been populated from Parquet."""
+    with _COUNTRY_INDEX_LOCK:
+        if _DATAMYNE_COUNTRY_INDEX is None:
+            return False
+        return bool(_DATAMYNE_COUNTRY_INDEX[0] or _DATAMYNE_COUNTRY_INDEX[1])
+
+
 def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
     global _DATAMYNE_COUNTRY_INDEX
     with _COUNTRY_INDEX_LOCK:
@@ -1454,38 +1462,50 @@ def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
             return _DATAMYNE_COUNTRY_INDEX
         id_map: dict[str, str] = {}
         name_map: dict[str, str] = {}
+        con = None
         try:
-            import duckdb
             from src.api.database import get_cached_parquet_path
+            from src.api.database import get_db_connection as get_duckdb_cursor
 
-            con = duckdb.connect(":memory:")
-            try:
-                for dataset in ("datamyne", "datamyne_brazil", "datamyne_turkey"):
-                    try:
-                        p = get_cached_parquet_path(dataset)
-                    except Exception:
+            con = get_duckdb_cursor()
+            for dataset in (
+                "datamyne",
+                "datamyne_valid",
+                "datamyne_missing",
+                "datamyne_brazil",
+                "datamyne_turkey",
+            ):
+                try:
+                    p = get_cached_parquet_path(dataset)
+                except Exception as path_err:
+                    logger.warning("DataMyne country path unavailable for %s: %s", dataset, path_err)
+                    continue
+                if not p.exists():
+                    continue
+                rows = con.execute(
+                    "SELECT id, company_name, country FROM read_parquet(?) "
+                    "WHERE country IS NOT NULL AND trim(country) != ''",
+                    [str(p)],
+                ).fetchall()
+                for eid, cname, country in rows:
+                    clean_c = str(country or "").strip()
+                    if not clean_c:
                         continue
-                    if not p.exists():
-                        continue
-                    rows = con.execute(
-                        f"SELECT id, company_name, country FROM read_parquet(?) "
-                        "WHERE country IS NOT NULL AND trim(country) != ''",
-                        [str(p)],
-                    ).fetchall()
-                    for eid, cname, country in rows:
-                        clean_c = str(country or "").strip()
-                        if not clean_c:
-                            continue
-                        if eid:
-                            id_map.setdefault(str(eid).strip().lower(), clean_c)
-                        if cname:
-                            name_map.setdefault(str(cname).strip().lower(), clean_c)
-            finally:
-                con.close()
+                    if eid:
+                        id_map.setdefault(str(eid).strip().lower(), clean_c)
+                    if cname:
+                        name_map.setdefault(str(cname).strip().lower(), clean_c)
         except Exception as err:
-            logger.debug("DataMyne country index load notice: %s", err)
-        _DATAMYNE_COUNTRY_INDEX = (id_map, name_map)
-        return _DATAMYNE_COUNTRY_INDEX
+            logger.warning("DataMyne country index load notice: %s", err)
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+        if id_map or name_map:
+            _DATAMYNE_COUNTRY_INDEX = (id_map, name_map)
+        return (id_map, name_map)
 
 
 def _load_apollo_country_index() -> tuple[dict[str, str], dict[str, str]]:
@@ -1495,33 +1515,38 @@ def _load_apollo_country_index() -> tuple[dict[str, str], dict[str, str]]:
             return _APOLLO_COUNTRY_INDEX
         id_map: dict[str, str] = {}
         name_map: dict[str, str] = {}
+        con = None
         try:
-            import duckdb
             from src.api.database import get_cached_parquet_path
+            from src.api.database import get_db_connection as get_duckdb_cursor
 
             p = get_cached_parquet_path("apollo")
             if p.exists():
-                con = duckdb.connect(":memory:")
-                try:
-                    rows = con.execute(
-                        "SELECT organization_id, organization_name, hq_country FROM read_parquet(?) "
-                        "WHERE hq_country IS NOT NULL AND trim(hq_country) != ''",
-                        [str(p)],
-                    ).fetchall()
-                    for eid, cname, country in rows:
-                        clean_c = str(country or "").strip()
-                        if not clean_c:
-                            continue
-                        if eid:
-                            id_map.setdefault(str(eid).strip().lower(), clean_c)
-                        if cname:
-                            name_map.setdefault(str(cname).strip().lower(), clean_c)
-                finally:
-                    con.close()
+                con = get_duckdb_cursor()
+                rows = con.execute(
+                    "SELECT organization_id, organization_name, hq_country FROM read_parquet(?) "
+                    "WHERE hq_country IS NOT NULL AND trim(hq_country) != ''",
+                    [str(p)],
+                ).fetchall()
+                for eid, cname, country in rows:
+                    clean_c = str(country or "").strip()
+                    if not clean_c:
+                        continue
+                    if eid:
+                        id_map.setdefault(str(eid).strip().lower(), clean_c)
+                    if cname:
+                        name_map.setdefault(str(cname).strip().lower(), clean_c)
         except Exception as err:
-            logger.debug("Apollo country index load notice: %s", err)
-        _APOLLO_COUNTRY_INDEX = (id_map, name_map)
-        return _APOLLO_COUNTRY_INDEX
+            logger.warning("Apollo country index load notice: %s", err)
+        finally:
+            if con is not None:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+        if id_map or name_map:
+            _APOLLO_COUNTRY_INDEX = (id_map, name_map)
+        return (id_map, name_map)
 
 
 def resolve_entity_country(
@@ -1543,6 +1568,8 @@ def resolve_entity_country(
             return id_map[eid]
         if cname and cname in name_map:
             return name_map[cname]
+        if eid.startswith(("dm-val-", "dm-mis-")):
+            return "India"
         return None
 
     if et == "apollo":
@@ -1589,15 +1616,21 @@ def backfill_missing_lead_countries(db_path: Path | str | None = None) -> int:
     if use_dsql:
         from src.api.dsql_client import run_dsql_transaction
 
-        def _tx_backfill(tx: Any) -> int:
-            for country_val, lid in updates:
-                tx.execute(
-                    "UPDATE lead_tracker_items SET country = ?, updated_at = ? WHERE id = ?",
-                    (country_val, now_iso, lid),
-                )
-            return len(updates)
+        total_updated = 0
+        chunk_size = 25
+        for start in range(0, len(updates), chunk_size):
+            batch = updates[start : start + chunk_size]
 
-        return int(run_dsql_transaction(_tx_backfill))
+            def _tx_backfill(tx: Any, rows_batch: list[tuple[str, str]] = batch) -> int:
+                for country_val, lid in rows_batch:
+                    tx.execute(
+                        "UPDATE lead_tracker_items SET country = ?, updated_at = ? WHERE id = ?",
+                        (country_val, now_iso, lid),
+                    )
+                return len(rows_batch)
+
+            total_updated += int(run_dsql_transaction(_tx_backfill))
+        return total_updated
 
     with _DB_LOCK:
         conn = get_db_connection(db_path)

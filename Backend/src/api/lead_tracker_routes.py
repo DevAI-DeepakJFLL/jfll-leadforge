@@ -38,6 +38,7 @@ from src.api.lead_tracker_db import (
     get_db_connection,
     get_kpis,
     get_lead_by_id,
+    has_datamyne_country_index,
     init_db,
     migrate_from_json_if_needed,
     resolve_entity_country,
@@ -140,30 +141,39 @@ def get_db_path() -> Path:
 
 
 _PER_USER_BACKFILL_DONE = False
+_COUNTRY_BACKFILL_DONE = False
 
 
 def _run_per_user_backfill_once(db_path: Path | None) -> None:
-    global _PER_USER_BACKFILL_DONE
-    if _PER_USER_BACKFILL_DONE or os.getenv("PYTEST_CURRENT_TEST"):
+    global _PER_USER_BACKFILL_DONE, _COUNTRY_BACKFILL_DONE
+    if os.getenv("PYTEST_CURRENT_TEST"):
         return
-    _PER_USER_BACKFILL_DONE = True
-    try:
-        from src.api.approach_routes import (
-            backfill_missing_per_user_tracker_rows,
-            seed_snehal_phase2_approach_logs_if_missing,
-        )
+    if not _PER_USER_BACKFILL_DONE:
+        try:
+            from src.api.approach_routes import (
+                backfill_missing_per_user_tracker_rows,
+                seed_snehal_phase2_approach_logs_if_missing,
+            )
 
-        seeded = seed_snehal_phase2_approach_logs_if_missing()
-        if seeded:
-            logger.info("Seeded %d Snehal Phase 2 approach logs into Aurora DSQL", seeded)
-        created = backfill_missing_per_user_tracker_rows(db_path=db_path)
-        if created:
-            logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)
-        country_updated = backfill_missing_lead_countries(db_path=db_path)
-        if country_updated:
-            logger.info("Backfilled country on %d Lead Tracker rows", country_updated)
-    except Exception as err:
-        logger.warning("Per-user Lead Tracker backfill notice: %s", err)
+            seeded = seed_snehal_phase2_approach_logs_if_missing()
+            if seeded:
+                logger.info("Seeded %d Snehal Phase 2 approach logs into Aurora DSQL", seeded)
+            created = backfill_missing_per_user_tracker_rows(db_path=db_path)
+            if created:
+                logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)
+            _PER_USER_BACKFILL_DONE = True
+        except Exception as err:
+            logger.warning("Per-user Lead Tracker backfill notice: %s", err)
+
+    if not _COUNTRY_BACKFILL_DONE:
+        try:
+            country_updated = backfill_missing_lead_countries(db_path=db_path)
+            if country_updated:
+                logger.info("Backfilled country on %d Lead Tracker rows", country_updated)
+            if has_datamyne_country_index():
+                _COUNTRY_BACKFILL_DONE = True
+        except Exception as err:
+            logger.warning("Lead Tracker country backfill notice: %s", err)
 
 
 def _ensure_db_initialized() -> Path | None:
@@ -215,9 +225,10 @@ def _maybe_backup_sqlite_to_s3(db_path: Path | None) -> None:
 
 def reset_tracker_cache() -> None:
     """Resets memory state for clean test isolation."""
-    global _DB_INITIALIZED, _PER_USER_BACKFILL_DONE
+    global _DB_INITIALIZED, _PER_USER_BACKFILL_DONE, _COUNTRY_BACKFILL_DONE
     _DB_INITIALIZED = False
     _PER_USER_BACKFILL_DONE = False
+    _COUNTRY_BACKFILL_DONE = False
 
 
 def require_lead_tracker_auth(

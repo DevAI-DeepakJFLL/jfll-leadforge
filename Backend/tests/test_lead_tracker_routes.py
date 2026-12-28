@@ -1072,4 +1072,34 @@ def test_lead_tracker_country_and_report_sent_fields_and_backfill(tmp_path, monk
     assert backfill_missing_lead_countries(db_path=db_file) == 0
 
 
+def test_datamyne_country_index_recovers_after_transient_failure_and_uses_split_parquets(monkeypatch):
+    """DataMyne country resolution must not cache empty maps on error, and must fall back across split Parquets."""
+    from pathlib import Path
+    from src.api.database import get_cached_parquet_path as real_get_cached_parquet_path
+    from src.api.lead_tracker_db import clear_entity_country_cache, resolve_entity_country
+
+    clear_entity_country_cache()
+    try:
+        # 1. Transient S3/cache failure during cold start: dm-val-* still resolves India safely,
+        #    and dm-bra-* does NOT poison the in-memory cache with empty maps.
+        monkeypatch.setattr(
+            "src.api.database.get_cached_parquet_path",
+            lambda _dataset="active": (_ for _ in ()).throw(RuntimeError("transient s3 outage")),
+        )
+        assert resolve_entity_country("datamyne", "dm-val-00228", None) == "India"
+        assert resolve_entity_country("datamyne", "dm-bra-00292", None) is None
+
+        # 2. Recovery when unified 'datamyne' is absent but split datasets exist
+        def _split_only(dataset: str = "active") -> Path:
+            if dataset == "datamyne":
+                raise FileNotFoundError("unified datamyne missing")
+            return real_get_cached_parquet_path(dataset)
+
+        monkeypatch.setattr("src.api.database.get_cached_parquet_path", _split_only)
+        assert resolve_entity_country("datamyne", "dm-bra-00292", None) == "Brazil"
+        assert resolve_entity_country("datamyne", "dm-val-00228", None) == "India"
+    finally:
+        clear_entity_country_cache()
+
+
 
