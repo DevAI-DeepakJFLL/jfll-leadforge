@@ -12,6 +12,7 @@ import {
   Columns3,
 } from 'lucide-react';
 import {
+  CLOSED_TRACKER_STATUSES,
   LeadTrackerFilterParams,
   LeadTrackerItem,
   TrackerKPIs,
@@ -112,7 +113,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
       const filters: LeadTrackerFilterParams = {
         branch: selectedBranch,
         assigned_to: selectedRep,
-        status: selectedStatus,
+        status: selectedStatus === 'Active' ? 'All' : selectedStatus,
         overdue_only: isOverdueOnly,
         search: searchQuery.trim() || undefined,
         sort_by: sortBy,
@@ -125,6 +126,9 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
       ]);
 
       let resultLeads = loadedLeads;
+      if (selectedStatus === 'Active') {
+        resultLeads = resultLeads.filter((l) => !CLOSED_TRACKER_STATUSES.includes(l.status));
+      }
       if (selectedTransportMode && selectedTransportMode !== 'All') {
         resultLeads = resultLeads.filter((l) => l.transport_mode === selectedTransportMode);
       }
@@ -324,7 +328,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   };
 
   const handleKpiActiveClick = () => {
-    setSelectedStatus('Assigned');
+    setSelectedStatus((prev) => (prev === 'Active' ? 'All' : 'Active'));
     setIsOverdueOnly(false);
   };
 
@@ -563,7 +567,11 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
             <button
               type="button"
               onClick={handleKpiActiveClick}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-blue-200 text-blue-700 hover:bg-blue-50/50 font-medium transition-colors cursor-pointer shrink-0"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer shrink-0 ${
+                selectedStatus === 'Active'
+                  ? 'bg-blue-100/70 border-blue-400 text-blue-900 ring-1 ring-blue-400'
+                  : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50/50'
+              }`}
             >
               <Users className="w-3 h-3 text-blue-600" />
               <span>Active Pipeline:</span>

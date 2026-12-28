@@ -375,14 +375,15 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('Overdue Follow-ups');
     });
 
-    it('renders Branch filter ribbon tabs with all standard offices', () => {
+    it('omits low-value Branch Office, Transport Mode, and Routing Control sidebar filters', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
-      expect(html).toContain('All Branches');
-      expect(html).toContain('Mumbai');
-      expect(html).toContain('Gujarat');
-      expect(html).toContain('South India');
-      expect(html).toContain('Delhi');
+      expect(html).not.toContain('Branch Office');
+      expect(html).not.toContain('Transport Mode');
+      expect(html).not.toContain('Routing Control');
+      expect(html).toContain('Pipeline Stage');
+      expect(html).toContain('Report Generated');
+      expect(html).not.toContain('Trial Shipment');
     });
 
     it('renders Sales Coordinator dropdown with all designated team members', () => {

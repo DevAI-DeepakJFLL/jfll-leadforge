@@ -3,36 +3,37 @@ import {
   Search,
   RotateCcw,
   SlidersHorizontal,
-  Building2,
   Users,
   Clock,
-  Plane,
-  Ship,
-  Package,
-  FileText,
-  Truck,
   CheckCircle2,
   X,
-  Compass,
   Layers,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
 import { FilterAccordion } from '@/components/filters/FilterAccordion';
 import {
-  ALL_TRACKER_STATUSES,
-  ALL_TRANSPORT_MODES,
-  ALL_ROUTING_TYPES,
   getTrackerStatusLabel,
   LeadTrackerItem,
   TrackerKPIs,
+  TrackerStatus,
 } from '@/types/leadTracker';
-import { STANDARD_BRANCHES } from './LeadTrackerDrawer';
 import { useAssignableReps } from './useAssignableReps';
 
+const TRACKER_SIDEBAR_STATUSES: readonly TrackerStatus[] = [
+  'Contacted',
+  'Quoted',
+  'Report Sent',
+  'Feedback Received',
+  'Meeting Scheduled',
+  'On Hold',
+  'Won',
+  'Closed / Lost',
+];
+
 export interface LeadTrackerFilterSidebarProps {
-  selectedBranch: string;
-  onSelectBranch: (branch: string) => void;
+  selectedBranch?: string;
+  onSelectBranch?: (branch: string) => void;
   selectedRep: string;
   onSelectRep: (rep: string) => void;
   selectedStatus: string;
@@ -40,9 +41,9 @@ export interface LeadTrackerFilterSidebarProps {
   isOverdueOnly: boolean;
   onToggleOverdueOnly: () => void;
   selectedTransportMode?: string;
-  onSelectTransportMode: (mode: string) => void;
+  onSelectTransportMode?: (mode: string) => void;
   selectedRoutingType?: string;
-  onSelectRoutingType: (routing: string) => void;
+  onSelectRoutingType?: (routing: string) => void;
   selectedSourceType?: string;
   onSelectSourceType?: (source: string) => void;
   searchQuery: string;
@@ -60,18 +61,12 @@ export interface LeadTrackerFilterSidebarProps {
 }
 
 export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> = ({
-  selectedBranch,
-  onSelectBranch,
   selectedRep,
   onSelectRep,
   selectedStatus,
   onSelectStatus,
   isOverdueOnly,
   onToggleOverdueOnly,
-  selectedTransportMode = 'All',
-  onSelectTransportMode,
-  selectedRoutingType = 'All',
-  onSelectRoutingType,
   selectedSourceType = 'All',
   onSelectSourceType,
   searchQuery,
@@ -97,15 +92,6 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   }, [isMobileOpen, onCloseMobile]);
   const [repSearch, setRepSearch] = useState('');
   const roleReps = useAssignableReps(canFilterByRep);
-
-  // Compute live counts per branch
-  const branchCounts = React.useMemo(() => {
-    const map: Record<string, number> = {};
-    leads.forEach((l) => {
-      map[l.branch] = (map[l.branch] || 0) + 1;
-    });
-    return map;
-  }, [leads]);
 
   // Compute live counts per rep
   const repCounts = React.useMemo(() => {
@@ -219,51 +205,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
           </button>
         </div>
 
-        {/* Section 1: Branch Office */}
-        <FilterAccordion
-          icon={<Building2 className="w-4 h-4 text-blue-600" />}
-          label="Branch Office"
-          defaultOpen={true}
-          activeCount={selectedBranch !== 'All' ? 1 : 0}
-        >
-          <div className="space-y-1 pt-1">
-            <button
-              type="button"
-              onClick={() => onSelectBranch('All')}
-              className={`w-full px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                selectedBranch === 'All'
-                  ? 'bg-blue-50 text-blue-700 font-semibold'
-                  : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-              }`}
-            >
-              <span>All Branches</span>
-              <span className="text-[10px] text-slate-400">{leads.length}</span>
-            </button>
-            {STANDARD_BRANCHES.map((b) => {
-              const active = selectedBranch.toLowerCase() === b.toLowerCase();
-              const count = branchCounts[b] || 0;
-              return (
-                <button
-                  key={b}
-                  type="button"
-                  onClick={() => onSelectBranch(active ? 'All' : b)}
-                  className={`w-full px-2.5 py-1.5 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-blue-50 text-blue-700 font-semibold'
-                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
-                >
-                  <span className="truncate">{b}</span>
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded ${active ? 'bg-blue-100 text-blue-800' : 'text-slate-400'}`}>
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </FilterAccordion>
-
-        {/* Section 2: Pipeline Stage */}
+        {/* Pipeline Stage */}
         <FilterAccordion
           icon={<Layers className="w-4 h-4 text-emerald-600" />}
           label="Pipeline Stage"
@@ -282,7 +224,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
             >
               <span>All Stages</span>
             </button>
-            {ALL_TRACKER_STATUSES.map((st) => {
+            {TRACKER_SIDEBAR_STATUSES.map((st) => {
               const active = selectedStatus === st;
               return (
                 <button
@@ -361,95 +303,7 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
         </FilterAccordion>
         )}
 
-        {/* Section 4: Transport Mode */}
-        <FilterAccordion
-          icon={<Plane className="w-4 h-4 text-sky-600" />}
-          label="Transport Mode"
-          defaultOpen={selectedTransportMode !== 'All'}
-          activeCount={selectedTransportMode !== 'All' ? 1 : 0}
-        >
-          <div className="space-y-1 pt-1">
-            <button
-              type="button"
-              onClick={() => onSelectTransportMode('All')}
-              className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                selectedTransportMode === 'All'
-                  ? 'bg-blue-50 text-blue-700 font-semibold'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <span>All Transport Modes</span>
-            </button>
-            {ALL_TRANSPORT_MODES.map((mode) => {
-              const active = selectedTransportMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => onSelectTransportMode(active ? 'All' : mode)}
-                  className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-blue-50 text-blue-700 font-semibold'
-                      : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    {mode.includes('Air') && <Plane className="w-3.5 h-3.5 text-sky-500" />}
-                    {mode.includes('FCL') && <Ship className="w-3.5 h-3.5 text-blue-600" />}
-                    {mode.includes('LCL') && <Ship className="w-3.5 h-3.5 text-teal-600" />}
-                    {mode.includes('Courier') && <Package className="w-3.5 h-3.5 text-purple-600" />}
-                    {mode.includes('CHA') && <FileText className="w-3.5 h-3.5 text-amber-600" />}
-                    {mode.includes('Multimodal') && <Truck className="w-3.5 h-3.5 text-emerald-600" />}
-                    <span>{mode}</span>
-                  </span>
-                  {active && <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
-        </FilterAccordion>
-
-        {/* Section 5: Routing Control */}
-        <FilterAccordion
-          icon={<Compass className="w-4 h-4 text-indigo-600" />}
-          label="Routing Control"
-          defaultOpen={selectedRoutingType !== 'All'}
-          activeCount={selectedRoutingType !== 'All' ? 1 : 0}
-        >
-          <div className="space-y-1 pt-1">
-            <button
-              type="button"
-              onClick={() => onSelectRoutingType('All')}
-              className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                selectedRoutingType === 'All'
-                  ? 'bg-blue-50 text-blue-700 font-semibold'
-                  : 'text-slate-600 hover:bg-slate-50'
-              }`}
-            >
-              <span>All Routing Types</span>
-            </button>
-            {ALL_ROUTING_TYPES.map((rt) => {
-              const active = selectedRoutingType === rt;
-              return (
-                <button
-                  key={rt}
-                  type="button"
-                  onClick={() => onSelectRoutingType(active ? 'All' : rt)}
-                  className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-blue-50 text-blue-700 font-semibold'
-                      : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <span>{rt}</span>
-                  {active && <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />}
-                </button>
-              );
-            })}
-          </div>
-        </FilterAccordion>
-
-        {/* Section 6: Source / Origin Type */}
+        {/* Source / Origin Type */}
         {onSelectSourceType && (
           <FilterAccordion
             icon={<Layers className="w-4 h-4 text-sky-600" />}

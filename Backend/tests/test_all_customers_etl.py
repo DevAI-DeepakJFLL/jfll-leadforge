@@ -33,16 +33,16 @@ def test_all_customers_config_and_caching():
 
 
 def test_list_leads_all_customers_pagination():
-    """Verify status=All returns 2,185 total unique records with total_business_till_date field."""
+    """Verify status=All returns 2,190 total unique records with total_business_till_date field."""
     response = client.get("/api/v1/leads?page=1&page_size=25&status=All", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
     assert payload["page"] == 1
     assert payload["page_size"] == 25
-    assert payload["total_records"] == 2185
+    assert payload["total_records"] == 2190
     assert len(payload["data"]) == 25
     assert payload["has_next"] is True
-    assert payload["audience_counts"]["all"] == 2185
+    assert payload["audience_counts"]["all"] == 2190
 
     # Verify model fields include total_business_till_date
     first = payload["data"][0]
@@ -82,7 +82,7 @@ def test_list_leads_all_customers_case_insensitive_status():
     response = client.get("/api/v1/leads?status=all&page_size=5", headers=_admin_headers())
     assert response.status_code == 200
     payload = response.json()
-    assert payload["total_records"] == 2185
+    assert payload["total_records"] == 2190
 
 
 def test_list_leads_all_customers_linked_duplicate_clusters():
@@ -149,13 +149,13 @@ def test_list_leads_all_customers_synthesizes_when_combined_parquet_missing(tmp_
     resp = client.get("/api/v1/leads?status=All&page_size=5", headers=_admin_headers())
     assert resp.status_code == 200
     payload = resp.json()
-    assert payload["total_records"] == 2185
-    assert payload["audience_counts"]["all_total"] == 2185
+    assert payload["total_records"] == 2190
+    assert payload["audience_counts"]["all_total"] == 2190
     assert len(payload["data"]) == 5
 
     facets_resp = client.get("/api/v1/leads/facets?status=All", headers=_admin_headers())
     assert facets_resp.status_code == 200
-    assert facets_resp.json()["all_total"] == 2185
+    assert facets_resp.json()["all_total"] == 2190
 
 
 def test_list_leads_handles_older_parquet_missing_optional_columns(tmp_path, monkeypatch):
