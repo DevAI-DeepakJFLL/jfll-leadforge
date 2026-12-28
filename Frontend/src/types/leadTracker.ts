@@ -95,6 +95,18 @@ export const ALL_TRACKER_BRANCHES: readonly string[] = [
   'Other',
 ];
 
+export const JET_FREIGHT_REPORT_BRANCHES: readonly string[] = [
+  'Mumbai',
+  'Delhi NCR',
+  'Ahmedabad',
+  'Bengaluru',
+  'Chennai',
+  'Hyderabad',
+  'Kolkata',
+  'Pune',
+  'Other',
+];
+
 export type TrackerFollowupStatus = 'overdue' | 'due_today' | 'upcoming' | 'none';
 
 export type RateValidityStatus = 'valid' | 'expiring_soon' | 'expired' | 'none';
@@ -155,6 +167,9 @@ export interface LeadTrackerItem {
   linked_entity_type: LinkedEntityType;
   linked_entity_id: string | null;
   lead_source?: string | null;
+  country?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
   created_by?: string;
   created_by_email?: string | null;
   history: LeadTrackerLogEntry[];
@@ -203,6 +218,9 @@ export interface LeadTrackerCreatePayload {
   linked_entity_type?: LinkedEntityType;
   linked_entity_id?: string | null;
   lead_source?: string | null;
+  country?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
 }
 
 export interface LeadTrackerUpdatePayload {
@@ -228,6 +246,9 @@ export interface LeadTrackerUpdatePayload {
   linked_entity_type?: LinkedEntityType;
   linked_entity_id?: string | null;
   lead_source?: string | null;
+  country?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
 }
 
 export interface DuplicateLeadMatch {
@@ -250,4 +271,6 @@ export interface TrackerActivityCreatePayload {
   author_email?: string | null;
   status?: TrackerStatus | null;
   next_followup_date?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
 }

@@ -280,6 +280,18 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                 </div>
               </th>
 
+              {/* 2. Country */}
+              <th
+                scope="col"
+                className="py-2.5 px-3.5 min-w-[115px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
+                onClick={() => handleSort('country')}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span>Country</span>
+                  {renderSortArrow('country')}
+                </div>
+              </th>
+
               {/* 2. Rep & Branch */}
               <th
                 scope="col"
@@ -376,7 +388,12 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                     </div>
                   </td>
 
-                  {/* 2. Sales Rep Badge */}
+                  {/* 2. Country */}
+                  <td className="py-3 px-3.5 align-middle whitespace-nowrap text-xs text-slate-700 font-medium">
+                    {lead.country || <span className="text-slate-400 font-normal">—</span>}
+                  </td>
+
+                  {/* 3. Sales Rep Badge */}
                   <td className="py-3 px-3.5 align-middle whitespace-nowrap">
                     <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-50 border border-slate-200/80 text-slate-800 shadow-2xs">
                       <div className="w-4 h-4 rounded-full bg-blue-600 text-white flex items-center justify-center text-[9px] font-bold shrink-0">
@@ -458,6 +475,18 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                         <ChevronDown className="w-3 h-3" />
                       </div>
                     </div>
+                    {lead.status === 'Report Sent' && (lead.report_sent_to || lead.report_sent_branch) && (
+                      <div
+                        className="mt-1 text-[10px] leading-tight text-slate-600 max-w-[180px] truncate"
+                        title={`To: ${lead.report_sent_to || '—'}${lead.report_sent_branch ? ` (${lead.report_sent_branch})` : ''}`}
+                      >
+                        <span className="font-medium text-slate-700">To:</span>{' '}
+                        {lead.report_sent_to || '—'}
+                        {lead.report_sent_branch && (
+                          <span className="text-slate-500"> · {lead.report_sent_branch}</span>
+                        )}
+                      </div>
+                    )}
                   </td>
 
                   {/* 6. Follow-up & Cadence */}

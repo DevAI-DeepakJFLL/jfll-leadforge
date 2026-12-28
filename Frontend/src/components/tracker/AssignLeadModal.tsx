@@ -39,6 +39,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
   const reps = useAssignableReps(isOpen && canAssignOthers);
   const [assignedTo, setAssignedTo] = useState<string>(selfName);
   const [branch, setBranch] = useState<string>('Mumbai');
+  const [country, setCountry] = useState<string>('');
   const [nextFollowupDate, setNextFollowupDate] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [isSaving, setIsSaving] = useState(false);
@@ -51,6 +52,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
     const initialRep = canAssignOthers ? defaultRep : selfName;
     setAssignedTo(initialRep);
     setBranch(initialData.branch || resolveBranchForRep(initialRep, [...STANDARD_SALES_REPS], 'Mumbai'));
+    setCountry(initialData.country || '');
     setNextFollowupDate(initialData.next_followup_date || '');
     setNotes(initialData.feedback_notes || '');
     setError(null);
@@ -107,6 +109,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
         assigned_to_email: assignedToEmail,
         assigned_by: selfName,
         branch: branch || 'Mumbai',
+        country: country.trim() || initialData.country || null,
         status: initialData.status || 'Assigned',
         next_followup_date: nextFollowupDate || null,
         feedback_notes: notes.trim() || null,
@@ -224,6 +227,21 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
                 ))}
               </select>
             </div>
+          </div>
+
+          <div>
+            <label htmlFor="assign-country-input" className="block text-xs font-semibold text-slate-700 mb-1">
+              Country (Optional)
+            </label>
+            <input
+              id="assign-country-input"
+              type="text"
+              maxLength={100}
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              placeholder="e.g. India, Brazil, Turkey"
+              className="w-full px-2.5 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-amber-500"
+            />
           </div>
 
           <div>

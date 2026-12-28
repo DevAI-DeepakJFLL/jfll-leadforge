@@ -94,6 +94,8 @@ export interface ApproachLogEntry {
   previous_status: SalesStatus;
   status: SalesStatus;
   note?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
   company_name?: string | null;
   salesperson_name: string;
   salesperson_email: string;
@@ -118,6 +120,8 @@ export interface ApproachLogCreatePayload {
   status: SalesStatus;
   note?: string | null;
   company_name?: string | null;
+  report_sent_to?: string | null;
+  report_sent_branch?: string | null;
 }
 
 export interface ConvertToActivePayload {

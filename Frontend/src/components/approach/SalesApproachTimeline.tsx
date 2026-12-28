@@ -259,6 +259,22 @@ export const SalesApproachTimeline: React.FC<SalesApproachTimelineProps> = ({
                       <span className="text-slate-400">{log.salesperson_email}</span>
                     </div>
 
+                    {(log.report_sent_to || log.report_sent_branch) && (
+                      <div className="mb-2 inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-50 border border-blue-200/80 text-[11px] text-blue-900">
+                        {log.report_sent_to && (
+                          <span>
+                            Report sent to: <strong className="font-semibold">{log.report_sent_to}</strong>
+                          </span>
+                        )}
+                        {log.report_sent_to && log.report_sent_branch && <span className="text-blue-400">•</span>}
+                        {log.report_sent_branch && (
+                          <span>
+                            Branch: <strong className="font-semibold">{log.report_sent_branch}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
                     {/* Note Content */}
                     {log.note && (
                       <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200/80 text-xs text-slate-700 leading-relaxed italic whitespace-pre-wrap">

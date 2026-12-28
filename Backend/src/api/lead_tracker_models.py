@@ -105,6 +105,9 @@ class LeadTrackerItem(BaseModel):
     linked_entity_type: str = Field(default="custom", description="Source entity type: datamyne, apollo, jfll_customer, hot_leads, custom")
     linked_entity_id: str | None = Field(default=None, description="Source entity ID in Datamyne or Apollo")
     lead_source: str | None = Field(default=None, max_length=100, description="Salesperson origination channel (e.g. Cold Call, Referral)")
+    country: str | None = Field(default=None, max_length=100, description="Country of the lead/company")
+    report_sent_to: str | None = Field(default=None, max_length=255, description="Recipient name or email when report was sent")
+    report_sent_branch: str | None = Field(default=None, max_length=100, description="Branch to which the report was sent")
     quote_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when rate was quoted")
     rate_validity_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when quoted rate expires")
     rate_validity_days: int | None = Field(default=14, description="Number of days quote remains valid")
@@ -190,6 +193,9 @@ class LeadTrackerCreate(BaseModel):
     linked_entity_type: str = "custom"
     linked_entity_id: str | None = None
     lead_source: str | None = Field(default=None, max_length=100)
+    country: str | None = Field(default=None, max_length=100)
+    report_sent_to: str | None = Field(default=None, max_length=255)
+    report_sent_branch: str | None = Field(default=None, max_length=100)
 
     @field_validator("company_name")
     @classmethod
@@ -259,6 +265,9 @@ class LeadTrackerUpdate(BaseModel):
     linked_entity_type: str | None = Field(default=None, max_length=100)
     linked_entity_id: str | None = Field(default=None, max_length=255)
     lead_source: str | None = Field(default=None, max_length=100)
+    country: str | None = Field(default=None, max_length=100)
+    report_sent_to: str | None = Field(default=None, max_length=255)
+    report_sent_branch: str | None = Field(default=None, max_length=100)
 
     @field_validator("assigned_date")
     @classmethod
@@ -301,6 +310,8 @@ class TrackerActivityCreate(BaseModel):
     author_email: str | None = None
     status: str | None = None
     next_followup_date: str | None = None
+    report_sent_to: str | None = Field(default=None, max_length=255)
+    report_sent_branch: str | None = Field(default=None, max_length=100)
 
     @field_validator("next_followup_date")
     @classmethod

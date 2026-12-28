@@ -983,5 +983,101 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(capturedUpdates.assigned_to).toBeUndefined();
       drawer.unmount();
     });
+
+    it('renders Country column and Report Sent recipient/branch in LeadTrackerTable and QuickAddLeadModal', () => {
+      const leadWithReportMeta = {
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        id: 'trk_country_meta_1',
+        country: 'Brazil',
+        status: 'Report Sent' as const,
+        report_sent_to: 'Maira Carrara',
+        report_sent_branch: 'Delhi NCR',
+      };
+      const tableHtml = renderToString(
+        <LeadTrackerTable leads={[leadWithReportMeta]} onSelectLead={() => {}} />
+      );
+      expect(tableHtml).toContain('Country');
+      expect(tableHtml).toContain('Brazil');
+      expect(tableHtml).toContain('Maira Carrara');
+      expect(tableHtml).toContain('Delhi NCR');
+
+      const quickAddHtml = renderToString(
+        <QuickAddLeadModal isOpen={true} onClose={() => {}} />
+      );
+      expect(quickAddHtml).toContain('Country');
+    });
+
+    it('requires Report sent to and branch in LeadTrackerDrawer before saving Report Sent and sends country', async () => {
+      const lead = {
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        id: 'trk_drawer_report_1',
+        country: 'Turkey',
+        status: 'Quoted' as const,
+      };
+      let patchPayload: any = null;
+      globalThis.fetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        if (init?.method === 'PATCH') {
+          patchPayload = JSON.parse(String(init.body || '{}'));
+          return Promise.resolve({
+            ok: true,
+            status: 200,
+            json: async () => ({ ...lead, ...patchPayload }),
+          } as Response);
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => [] } as Response);
+      });
+
+      const drawer = renderInteractive(LeadTrackerDrawer, {
+        isOpen: true,
+        lead,
+        mode: 'edit',
+        onClose: () => {},
+        currentUser: {
+          email: 'snehal.birje@jfll.com',
+          name: 'Snehal Birje',
+          role: 'Sales Representative',
+          token: 'rep-token',
+        },
+      });
+
+      const stageSelect = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-stage')[0];
+      expect(stageSelect).toBeDefined();
+      stageSelect.props.onChange({ target: { value: 'Report Sent' } });
+      await flush();
+
+      // Submitting without recipient/branch must NOT fire PATCH
+      const formEl = findElements(drawer.getTree(), (el) => el.type === 'form')[0];
+      await formEl.props.onSubmit({ preventDefault: () => {} });
+      await flush();
+      expect(patchPayload).toBeNull();
+
+      // Fill Report sent to & Other -> custom branch + submit
+      const sentToInput = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-to')[0];
+      const sentBranchSelect = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-branch')[0];
+      expect(sentToInput).toBeDefined();
+      expect(sentBranchSelect).toBeDefined();
+      sentToInput.props.onChange({ target: { value: 'Ahmet Yilmaz' } });
+      sentBranchSelect.props.onChange({ target: { value: 'Other' } });
+      await flush();
+
+      const customBranchInput = findElements(
+        drawer.getTree(),
+        (el) => el.props?.id === 'drawer-report-sent-branch-custom'
+      )[0];
+      expect(customBranchInput).toBeDefined();
+      customBranchInput.props.onChange({ target: { value: 'Vizag Desk' } });
+      await flush();
+
+      const updatedFormEl = findElements(drawer.getTree(), (el) => el.type === 'form')[0];
+      await updatedFormEl.props.onSubmit({ preventDefault: () => {} });
+      await flush();
+
+      expect(patchPayload).toBeTruthy();
+      expect(patchPayload.country).toBe('Turkey');
+      expect(patchPayload.status).toBe('Report Sent');
+      expect(patchPayload.report_sent_to).toBe('Ahmet Yilmaz');
+      expect(patchPayload.report_sent_branch).toBe('Vizag Desk');
+      drawer.unmount();
+    });
   });
 });

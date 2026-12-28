@@ -652,6 +652,8 @@ def _build_dsql_entity_history(
                 previous_status=user_prev_status,
                 status=st_enum,
                 note=note_val,
+                report_sent_to=(r.get("report_sent_to") or "").strip() or None,
+                report_sent_branch=(r.get("report_sent_branch") or "").strip() or None,
                 salesperson_name=r.get("logged_by") or "Sales Coordinator",
                 salesperson_email=r.get("logged_by_email") or "sales@jfll.com",
                 created_at=created_str,
@@ -689,6 +691,7 @@ def _load_entity_history_from_dsql(
     rows = execute_dsql_query(
         """
         SELECT id, entity_type, entity_id, company_name, action, status, note,
+               report_sent_to, report_sent_branch,
                logged_by, logged_by_email, created_at
         FROM prospect_approach_logs
         WHERE entity_type = ? AND entity_id = ?
@@ -714,6 +717,7 @@ def _load_entity_history_from_dsql(
             rows = execute_dsql_query(
                 """
                 SELECT id, entity_type, entity_id, company_name, action, status, note,
+                       report_sent_to, report_sent_branch,
                        logged_by, logged_by_email, created_at
                 FROM prospect_approach_logs
                 WHERE entity_type = ? AND entity_id = ?
@@ -990,6 +994,8 @@ def _sync_to_lead_tracker(
     note: str | None,
     user_name: str,
     user_email: str,
+    report_sent_to: str | None = None,
+    report_sent_branch: str | None = None,
 ) -> None:
     """
     Synchronizes logged sales coordinator outreach to the SQLite Lead Status Tracker.
@@ -1003,6 +1009,7 @@ def _sync_to_lead_tracker(
             backup_db_to_s3,
             create_lead,
             get_db_connection,
+            resolve_entity_country,
             update_lead,
         )
         from src.api.lead_tracker_routes import _ensure_db_initialized
@@ -1020,6 +1027,9 @@ def _sync_to_lead_tracker(
         clean_company = (company_name or "").strip()
         if not clean_company:
             clean_company = entity_id.replace("dm_", "").replace("cust_", "").replace("_", " ").title()
+        resolved_country = resolve_entity_country(entity_type, entity_id, clean_company)
+        clean_sent_to = (report_sent_to or "").strip() or None
+        clean_sent_branch = (report_sent_branch or "").strip() or None
 
         from src.api.relational_store import bool_literal
         from src.api.relational_store import fetch_all as store_fetch_all
@@ -1027,7 +1037,7 @@ def _sync_to_lead_tracker(
         caller_email_norm = user_email.strip().lower()
         matched_rows = store_fetch_all(
             f"""
-            SELECT id, assigned_to, assigned_to_email, status
+            SELECT id, assigned_to, assigned_to_email, status, country
             FROM lead_tracker_items
             WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
               AND LOWER(TRIM(COALESCE(assigned_to_email, ''))) = ?
@@ -1064,6 +1074,8 @@ def _sync_to_lead_tracker(
                     "notes": note,
                     "new_status": mapped_status if is_owner else (existing_row.get("status") or mapped_status),
                     "update_lead_notes": is_owner,
+                    "report_sent_to": clean_sent_to if is_owner else None,
+                    "report_sent_branch": clean_sent_branch if is_owner else None,
                 },
                 db_path=db_path,
             )
@@ -1075,6 +1087,12 @@ def _sync_to_lead_tracker(
                 }
                 if note:
                     update_payload["feedback_notes"] = note
+                if clean_sent_to:
+                    update_payload["report_sent_to"] = clean_sent_to
+                if clean_sent_branch:
+                    update_payload["report_sent_branch"] = clean_sent_branch
+                if not (existing_row.get("country") or "").strip() and resolved_country:
+                    update_payload["country"] = resolved_country
                 update_lead(
                     lead_id=existing_lead_id,
                     update_data=update_payload,
@@ -1091,6 +1109,9 @@ def _sync_to_lead_tracker(
                     "feedback_notes": note,
                     "linked_entity_type": entity_type,
                     "linked_entity_id": entity_id,
+                    "country": resolved_country,
+                    "report_sent_to": clean_sent_to,
+                    "report_sent_branch": clean_sent_branch,
                     "branch": "Mumbai",
                     "history": [
                         {
@@ -1171,6 +1192,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         backup_db_to_s3,
         create_lead,
         get_db_connection,
+        resolve_entity_country,
         update_lead,
     )
     from src.api.relational_store import bool_literal
@@ -1201,6 +1223,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         rows = execute_dsql_query(
             """
             SELECT entity_type, entity_id, company_name, action, status, note,
+                   report_sent_to, report_sent_branch,
                    logged_by, logged_by_email, created_at
             FROM prospect_approach_logs
             ORDER BY created_at ASC
@@ -1225,6 +1248,8 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 "action": r.get("action") or SalesAction.CALLED_CUSTOMER.value,
                 "status": st_val,
                 "note": (r.get("note") or "").strip() or None,
+                "report_sent_to": (r.get("report_sent_to") or "").strip() or None,
+                "report_sent_branch": (r.get("report_sent_branch") or "").strip() or None,
                 "user_name": (r.get("logged_by") or u_email.split("@")[0].replace(".", " ").title()).strip(),
                 "user_email": u_email,
             }
@@ -1276,6 +1301,8 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                     "action": l.get("action") or SalesAction.CALLED_CUSTOMER.value,
                     "status": st_val,
                     "note": (l.get("note") or "").strip() or None,
+                    "report_sent_to": (l.get("report_sent_to") or "").strip() or None,
+                    "report_sent_branch": (l.get("report_sent_branch") or "").strip() or None,
                     "user_name": (l.get("salesperson_name") or u_email.split("@")[0].replace(".", " ").title()).strip(),
                     "user_email": u_email,
                 }
@@ -1342,6 +1369,9 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 "feedback_notes": entry["note"],
                 "linked_entity_type": et,
                 "linked_entity_id": eid,
+                "country": resolve_entity_country(et, eid, clean_company),
+                "report_sent_to": entry.get("report_sent_to"),
+                "report_sent_branch": entry.get("report_sent_branch"),
                 "branch": "Mumbai",
                 "history": [
                     {
@@ -1375,6 +1405,8 @@ def record_initial_custom_approach_log(
     note: str | None,
     user_name: str,
     user_email: str,
+    report_sent_to: str | None = None,
+    report_sent_branch: str | None = None,
 ) -> None:
     """Records an initial approach log entry for a manually added external ('custom') company."""
     from src.api.dsql_client import is_dsql_enabled
@@ -1420,6 +1452,8 @@ def record_initial_custom_approach_log(
             user_name=clean_name,
             user_email=clean_email,
             created_at=now_iso,
+            report_sent_to=report_sent_to,
+            report_sent_branch=report_sent_branch,
             strict=False,
         )
         return
@@ -1436,6 +1470,8 @@ def record_initial_custom_approach_log(
                 "previous_status": SalesStatus.NOT_CONTACTED.value,
                 "status": sales_status.value,
                 "note": note,
+                "report_sent_to": report_sent_to,
+                "report_sent_branch": report_sent_branch,
                 "company_name": company_name,
                 "salesperson_name": clean_name,
                 "salesperson_email": clean_email,
@@ -1456,6 +1492,8 @@ def _write_approach_log_to_dsql(
     user_name: str,
     user_email: str,
     created_at: str | None = None,
+    report_sent_to: str | None = None,
+    report_sent_branch: str | None = None,
     *,
     strict: bool = False,
 ) -> bool:
@@ -1472,10 +1510,12 @@ def _write_approach_log_to_dsql(
         sql = """
         INSERT INTO prospect_approach_logs (
             id, entity_type, entity_id, company_name,
-            action, status, note, logged_by, logged_by_email, created_at
+            action, status, note, report_sent_to, report_sent_branch,
+            logged_by, logged_by_email, created_at
         ) VALUES (
             ?, ?, ?, ?,
-            ?, ?, ?, ?, ?, ?
+            ?, ?, ?, ?, ?,
+            ?, ?, ?
         ) ON CONFLICT (id) DO UPDATE SET
             entity_type = EXCLUDED.entity_type,
             entity_id = EXCLUDED.entity_id,
@@ -1483,6 +1523,8 @@ def _write_approach_log_to_dsql(
             action = EXCLUDED.action,
             status = EXCLUDED.status,
             note = EXCLUDED.note,
+            report_sent_to = EXCLUDED.report_sent_to,
+            report_sent_branch = EXCLUDED.report_sent_branch,
             logged_by = EXCLUDED.logged_by,
             logged_by_email = EXCLUDED.logged_by_email,
             created_at = EXCLUDED.created_at;
@@ -1495,6 +1537,8 @@ def _write_approach_log_to_dsql(
             action,
             status,
             note or "",
+            report_sent_to or "",
+            report_sent_branch or "",
             user_name,
             user_email,
             created_at or datetime.now(UTC).isoformat(),
@@ -1516,6 +1560,8 @@ class ApproachLogDirectRequest(BaseModel):
     action: SalesAction = SalesAction.CALLED_CUSTOMER
     status: SalesStatus = SalesStatus.CONTACTED
     note: str | None = None
+    report_sent_to: str | None = None
+    report_sent_branch: str | None = None
 
 
 @approach_router.post(
@@ -1535,6 +1581,8 @@ def post_direct_approach_log(
         status=payload.status,
         note=payload.note,
         company_name=payload.company_name,
+        report_sent_to=payload.report_sent_to,
+        report_sent_branch=payload.report_sent_branch,
     )
     return log_approach_activity(
         entity_type=payload.entity_type,
@@ -1632,6 +1680,8 @@ def log_approach_activity(
                 user_name=user_name,
                 user_email=user_email,
                 created_at=now_iso,
+                report_sent_to=payload.report_sent_to,
+                report_sent_branch=payload.report_sent_branch,
                 strict=True,
             )
             if not written:
@@ -1651,6 +1701,8 @@ def log_approach_activity(
             note=payload.note,
             user_name=user_name,
             user_email=user_email,
+            report_sent_to=payload.report_sent_to,
+            report_sent_branch=payload.report_sent_branch,
         )
 
         logger.info(
@@ -1675,6 +1727,8 @@ def log_approach_activity(
             previous_status=current_status,
             status=target_status,
             note=payload.note,
+            report_sent_to=payload.report_sent_to,
+            report_sent_branch=payload.report_sent_branch,
             salesperson_name=user_name,
             salesperson_email=user_email,
             created_at=now_iso,
@@ -1726,6 +1780,8 @@ def log_approach_activity(
             "previous_status": current_status.value,
             "status": target_status.value,
             "note": payload.note,
+            "report_sent_to": payload.report_sent_to,
+            "report_sent_branch": payload.report_sent_branch,
             "company_name": payload.company_name,
             "salesperson_name": user_name,
             "salesperson_email": user_email,
@@ -1751,6 +1807,8 @@ def log_approach_activity(
         note=payload.note,
         user_name=user_name,
         user_email=user_email,
+        report_sent_to=payload.report_sent_to,
+        report_sent_branch=payload.report_sent_branch,
     )
 
     logger.info(

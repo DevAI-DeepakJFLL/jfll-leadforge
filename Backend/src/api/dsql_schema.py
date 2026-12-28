@@ -53,6 +53,9 @@ CREATE TABLE IF NOT EXISTS lead_tracker_items (
     linked_entity_type VARCHAR(64) DEFAULT 'custom',
     linked_entity_id VARCHAR(128),
     lead_source VARCHAR(100),
+    country VARCHAR(100),
+    report_sent_to VARCHAR(255),
+    report_sent_branch VARCHAR(100),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(150) DEFAULT 'Tyra Theknath',
@@ -84,6 +87,8 @@ CREATE TABLE IF NOT EXISTS prospect_approach_logs (
     action VARCHAR(64) NOT NULL,
     status VARCHAR(64) NOT NULL,
     note TEXT,
+    report_sent_to VARCHAR(255),
+    report_sent_branch VARCHAR(100),
     logged_by VARCHAR(150) NOT NULL,
     logged_by_email VARCHAR(255) NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -198,6 +203,22 @@ def _ensure_sqlite_tracker_columns(conn: Any) -> None:
             target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN lead_source TEXT;")
         if "created_by_email" not in existing:
             target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN created_by_email TEXT;")
+        if "country" not in existing:
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN country TEXT;")
+        if "report_sent_to" not in existing:
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN report_sent_to TEXT;")
+        if "report_sent_branch" not in existing:
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN report_sent_branch TEXT;")
+
+        log_cols = {
+            str(row[1]).lower()
+            for row in target_conn.execute("PRAGMA table_info(prospect_approach_logs);").fetchall()
+        }
+        if log_cols:
+            if "report_sent_to" not in log_cols:
+                target_conn.execute("ALTER TABLE prospect_approach_logs ADD COLUMN report_sent_to TEXT;")
+            if "report_sent_branch" not in log_cols:
+                target_conn.execute("ALTER TABLE prospect_approach_logs ADD COLUMN report_sent_branch TEXT;")
     except Exception as err:
         logger.debug("Non-critical SQLite column upgrade skipped: %s", err)
 
@@ -211,6 +232,11 @@ def _ensure_pg_tracker_columns(
     alter_statements = (
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS lead_source VARCHAR(100);",
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS created_by_email VARCHAR(255);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS country VARCHAR(100);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS report_sent_to VARCHAR(255);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS report_sent_branch VARCHAR(100);",
+        "ALTER TABLE prospect_approach_logs ADD COLUMN IF NOT EXISTS report_sent_to VARCHAR(255);",
+        "ALTER TABLE prospect_approach_logs ADD COLUMN IF NOT EXISTS report_sent_branch VARCHAR(100);",
     )
     for stmt in alter_statements:
         try:

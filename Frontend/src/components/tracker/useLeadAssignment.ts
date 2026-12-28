@@ -54,6 +54,9 @@ export function buildTrackerAssignPayload(
     assigned_by: userName || userEmail || '',
     linked_entity_type: isApollo ? 'apollo' : 'datamyne',
     linked_entity_id: entityId,
+    country: isApollo
+      ? (lead as ApolloLead).hq_country || null
+      : (lead as DatamyneLead).country || null,
     feedback_notes: `Assigned from ${isApollo ? 'Apollo database' : 'DataMyne intelligence'}.`,
   };
 }
@@ -75,6 +78,7 @@ export function buildHotLeadAssignPayload(
     contact_email: lead.email !== '-' ? lead.email : undefined,
     linked_entity_type: 'hot_leads',
     linked_entity_id: String(lead.srNo),
+    country: 'India',
     lead_source: 'Hot Leads',
   };
 }

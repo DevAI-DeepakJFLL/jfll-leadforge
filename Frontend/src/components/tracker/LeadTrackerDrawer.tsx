@@ -22,6 +22,7 @@ import {
   ALL_TRACKER_STATUSES,
   ALL_TRANSPORT_MODES,
   getTrackerStatusLabel,
+  JET_FREIGHT_REPORT_BRANCHES,
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   LeadTrackerUpdatePayload,
@@ -97,6 +98,15 @@ function getTimelineActionIcon(action: string) {
 
 const formatHistoryDateTime = formatDateTime;
 
+function splitReportBranch(val?: string | null): { select: string; custom: string } {
+  const clean = (val || '').trim();
+  if (!clean) return { select: '', custom: '' };
+  if (JET_FREIGHT_REPORT_BRANCHES.includes(clean) && clean !== 'Other') {
+    return { select: clean, custom: '' };
+  }
+  return { select: 'Other', custom: clean };
+}
+
 export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   isOpen,
   lead,
@@ -112,6 +122,14 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const isEdit = mode === 'edit' && !!lead;
   const canChangeOwner = !currentUser?.email || canAssignTrackerLeadToOthers(currentUser);
   const [companyName, setCompanyName] = useState(isEdit ? lead.company_name || '' : '');
+  const [country, setCountry] = useState(isEdit ? lead.country || '' : '');
+  const [reportSentTo, setReportSentTo] = useState(isEdit ? lead.report_sent_to || '' : '');
+  const [reportSentBranchSelect, setReportSentBranchSelect] = useState(() =>
+    isEdit ? splitReportBranch(lead.report_sent_branch).select : ''
+  );
+  const [reportSentBranchCustom, setReportSentBranchCustom] = useState(() =>
+    isEdit ? splitReportBranch(lead.report_sent_branch).custom : ''
+  );
   const [assignedTo, setAssignedTo] = useState(
     isEdit ? lead.assigned_to || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje' : STANDARD_SALES_REPS[0]?.name || 'Snehal Birje'
   );
@@ -140,6 +158,9 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const [touchAction, setTouchAction] = useState('Called customer');
   const [touchNotes, setTouchNotes] = useState('');
   const [touchNewStatus, setTouchNewStatus] = useState<TrackerStatus | ''>('');
+  const [touchReportSentTo, setTouchReportSentTo] = useState('');
+  const [touchReportSentBranchSelect, setTouchReportSentBranchSelect] = useState('');
+  const [touchReportSentBranchCustom, setTouchReportSentBranchCustom] = useState('');
   const [touchNextDate, setTouchNextDate] = useState('');
   const [isLoggingTouchpoint, setIsLoggingTouchpoint] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -150,9 +171,19 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
 
   // Sync state when lead or mode changes
   useEffect(() => {
-    setActiveTab(mode === 'create' ? 'details' : 'touchpoints');
+    const needsReportSentMeta =
+      mode === 'edit' &&
+      !!lead &&
+      lead.status === 'Report Sent' &&
+      (!lead.report_sent_to?.trim() || !lead.report_sent_branch?.trim());
+    setActiveTab(mode === 'create' || needsReportSentMeta ? 'details' : 'touchpoints');
     if (lead && mode === 'edit') {
       setCompanyName(lead.company_name || '');
+      setCountry(lead.country || '');
+      setReportSentTo(lead.report_sent_to || '');
+      const parsedBranch = splitReportBranch(lead.report_sent_branch);
+      setReportSentBranchSelect(parsedBranch.select);
+      setReportSentBranchCustom(parsedBranch.custom);
       setAssignedTo(lead.assigned_to || 'Edward');
       setBranch(lead.branch || 'Mumbai');
       setStatus(lead.status || 'Assigned');
@@ -169,6 +200,10 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       setFeedbackNotes(lead.feedback_notes || '');
     } else if (mode === 'create') {
       setCompanyName('');
+      setCountry('');
+      setReportSentTo('');
+      setReportSentBranchSelect('');
+      setReportSentBranchCustom('');
       setAssignedTo(STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
       setBranch('Mumbai');
       setStatus('Assigned');
@@ -186,6 +221,9 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
     }
     setTouchNotes('');
     setTouchNewStatus('');
+    setTouchReportSentTo('');
+    setTouchReportSentBranchSelect('');
+    setTouchReportSentBranchCustom('');
     setTouchNextDate('');
     setIsDeleting(false);
     setIsSaving(false);
@@ -233,11 +271,29 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
     setNextFollowupDate(dateStr);
   };
 
+  const resolvedReportBranch =
+    reportSentBranchSelect === 'Other' ? reportSentBranchCustom.trim() : reportSentBranchSelect.trim();
+  const resolvedTouchReportBranch =
+    touchReportSentBranchSelect === 'Other'
+      ? touchReportSentBranchCustom.trim()
+      : touchReportSentBranchSelect.trim();
+
   const handleSaveLead = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!companyName.trim()) {
       setBannerMessage('Company name is required');
       return;
+    }
+
+    if (status === 'Report Sent') {
+      if (!reportSentTo.trim()) {
+        setBannerMessage("Please enter who the report was sent to ('Report sent to')");
+        return;
+      }
+      if (!resolvedReportBranch) {
+        setBannerMessage('Please select or enter which branch the report was sent to');
+        return;
+      }
     }
 
     setIsSaving(true);
@@ -247,9 +303,16 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       if (mode === 'create') {
         const payload: LeadTrackerCreatePayload = {
           company_name: companyName.trim(),
+          country: country.trim() || null,
           assigned_to: assignedTo,
           branch,
           status,
+          ...(status === 'Report Sent'
+            ? {
+                report_sent_to: reportSentTo.trim(),
+                report_sent_branch: resolvedReportBranch,
+              }
+            : {}),
           transport_mode: transportMode,
           routing_type: routingType,
           contact_person: contactPerson.trim() || null,
@@ -270,8 +333,11 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
         const ownerChanged = canChangeOwner && assignedTo.trim() !== (lead.assigned_to || '').trim();
         const updates: LeadTrackerUpdatePayload = {
           company_name: companyName.trim(),
+          country: country.trim() || null,
           branch,
           status,
+          report_sent_to: reportSentTo.trim() || null,
+          report_sent_branch: resolvedReportBranch || null,
           transport_mode: transportMode,
           routing_type: routingType,
           contact_person: contactPerson.trim() || null,
@@ -308,6 +374,17 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       return;
     }
 
+    if (touchNewStatus === 'Report Sent') {
+      if (!touchReportSentTo.trim()) {
+        setBannerMessage("Please enter who the report was sent to ('Report sent to')");
+        return;
+      }
+      if (!resolvedTouchReportBranch) {
+        setBannerMessage('Please select or enter which branch the report was sent to');
+        return;
+      }
+    }
+
     setIsLoggingTouchpoint(true);
     setBannerMessage(null);
 
@@ -319,13 +396,28 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
         author_email: currentUser?.email || '',
         status: touchNewStatus ? touchNewStatus : null,
         next_followup_date: touchNextDate ? touchNextDate : undefined,
+        ...(touchNewStatus === 'Report Sent'
+          ? {
+              report_sent_to: touchReportSentTo.trim(),
+              report_sent_branch: resolvedTouchReportBranch,
+            }
+          : {}),
       };
 
       const updated = await logTrackerActivity(lead.id, payload);
       if (touchNewStatus) setStatus(touchNewStatus);
+      if (touchNewStatus === 'Report Sent') {
+        setReportSentTo(touchReportSentTo.trim());
+        const parsed = splitReportBranch(resolvedTouchReportBranch);
+        setReportSentBranchSelect(parsed.select);
+        setReportSentBranchCustom(parsed.custom);
+      }
       if (touchNextDate) setNextFollowupDate(touchNextDate);
       setTouchNotes('');
       setTouchNewStatus('');
+      setTouchReportSentTo('');
+      setTouchReportSentBranchSelect('');
+      setTouchReportSentBranchCustom('');
       setTouchNextDate('');
       if (onLeadUpdated) onLeadUpdated(updated);
       setBannerMessage('Touchpoint activity logged to history');
@@ -477,20 +569,36 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
             {/* TAB 1 (Details Panel): Lead Details, Commercials, Rate Horizon */}
             <div className={activeTab === 'details' || mode === 'create' ? 'space-y-5' : 'hidden'}>
               <form onSubmit={handleSaveLead} id="lead-tracker-form" className="space-y-5">
-                {/* Company Name */}
-                <div>
-                  <label htmlFor="drawer-company-name" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                    Company Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    id="drawer-company-name"
-                    type="text"
-                    required
-                    value={companyName}
-                    onChange={(e) => setCompanyName(e.target.value)}
-                    placeholder="e.g. Acme Chemical & Pharmaceuticals Ltd"
-                    className="w-full text-sm px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden transition-colors"
-                  />
+                {/* Company Name & Country */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="sm:col-span-2">
+                    <label htmlFor="drawer-company-name" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Company Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      id="drawer-company-name"
+                      type="text"
+                      required
+                      value={companyName}
+                      onChange={(e) => setCompanyName(e.target.value)}
+                      placeholder="e.g. Acme Chemical & Pharmaceuticals Ltd"
+                      className="w-full text-sm px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden transition-colors"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="drawer-country" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Country
+                    </label>
+                    <input
+                      id="drawer-country"
+                      type="text"
+                      maxLength={100}
+                      value={country}
+                      onChange={(e) => setCountry(e.target.value)}
+                      placeholder="e.g. India, Brazil"
+                      className="w-full text-sm px-3 py-2 border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden transition-colors"
+                    />
+                  </div>
                 </div>
 
                 {/* Rep & Branch Grid */}
@@ -584,6 +692,57 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                     </select>
                   </div>
                 </div>
+
+                {status === 'Report Sent' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                    <div>
+                      <label htmlFor="drawer-report-sent-to" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                        Report sent to <span className="text-rose-500">*</span>
+                      </label>
+                      <input
+                        id="drawer-report-sent-to"
+                        type="text"
+                        maxLength={255}
+                        required
+                        value={reportSentTo}
+                        onChange={(e) => setReportSentTo(e.target.value)}
+                        placeholder="Recipient name or email"
+                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor="drawer-report-sent-branch" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                        Report sent to branch <span className="text-rose-500">*</span>
+                      </label>
+                      <select
+                        id="drawer-report-sent-branch"
+                        required
+                        value={reportSentBranchSelect}
+                        onChange={(e) => setReportSentBranchSelect(e.target.value)}
+                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                      >
+                        <option value="">Select branch...</option>
+                        {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
+                          <option key={b} value={b}>
+                            {b}
+                          </option>
+                        ))}
+                      </select>
+                      {reportSentBranchSelect === 'Other' && (
+                        <input
+                          id="drawer-report-sent-branch-custom"
+                          type="text"
+                          maxLength={100}
+                          required
+                          value={reportSentBranchCustom}
+                          onChange={(e) => setReportSentBranchCustom(e.target.value)}
+                          placeholder="Specify branch"
+                          className="mt-2 w-full text-xs px-3 py-1.5 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                        />
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Routing Control: Freehand vs Nominated */}
                 <div>
@@ -914,6 +1073,54 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                           </select>
                         </div>
                       </div>
+
+                      {touchNewStatus === 'Report Sent' && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded bg-white border border-slate-200">
+                          <div>
+                            <label htmlFor="touchpoint-report-sent-to" className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Report sent to <span className="text-rose-500">*</span>
+                            </label>
+                            <input
+                              id="touchpoint-report-sent-to"
+                              type="text"
+                              maxLength={255}
+                              value={touchReportSentTo}
+                              onChange={(e) => setTouchReportSentTo(e.target.value)}
+                              placeholder="Recipient name or email"
+                              className="w-full text-xs px-2.5 py-1.5 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
+                            />
+                          </div>
+                          <div>
+                            <label htmlFor="touchpoint-report-sent-branch" className="block text-[11px] font-semibold text-slate-700 mb-0.5">
+                              Report sent to branch <span className="text-rose-500">*</span>
+                            </label>
+                            <select
+                              id="touchpoint-report-sent-branch"
+                              value={touchReportSentBranchSelect}
+                              onChange={(e) => setTouchReportSentBranchSelect(e.target.value)}
+                              className="w-full text-xs px-2.5 py-1.5 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
+                            >
+                              <option value="">Select branch...</option>
+                              {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
+                                <option key={b} value={b}>
+                                  {b}
+                                </option>
+                              ))}
+                            </select>
+                            {touchReportSentBranchSelect === 'Other' && (
+                              <input
+                                id="touchpoint-report-sent-branch-custom"
+                                type="text"
+                                maxLength={100}
+                                value={touchReportSentBranchCustom}
+                                onChange={(e) => setTouchReportSentBranchCustom(e.target.value)}
+                                placeholder="Specify branch"
+                                className="mt-1.5 w-full text-xs px-2.5 py-1 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
 
                       <div>
                         <label htmlFor="touchpoint-notes-input" className="block text-[11px] text-slate-600 mb-0.5">

@@ -163,6 +163,25 @@ describe('Sales Approach & Active Conversion Suite', () => {
       // Verify Converted to Active is EXCLUDED from standard status options
       expect(html).not.toContain('<option value="Converted to Active">');
     });
+
+    it('renders Report sent to and Jet Freight branch fields when status is Report Sent', () => {
+      const html = renderToString(
+        <LogApproachModal
+          isOpen={true}
+          onClose={() => {}}
+          entityType="datamyne"
+          entityId="dm-bra-00292"
+          companyName="ALTHAIA INDUSTRIA FARMACEUTICA"
+          currentStatus="Report Sent"
+        />
+      );
+
+      expect(html).toContain('Report sent to');
+      expect(html).toContain('Report sent to branch');
+      for (const b of ['Mumbai', 'Delhi NCR', 'Ahmedabad', 'Bengaluru', 'Chennai', 'Hyderabad', 'Kolkata', 'Pune', 'Other']) {
+        expect(html).toContain(`value="${b}"`);
+      }
+    });
   });
 
   describe('ConvertToActiveModal Component', () => {

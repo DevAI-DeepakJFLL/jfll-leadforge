@@ -314,8 +314,16 @@ export const LeadTrackerKanbanCardBase: React.FC<LeadTrackerKanbanCardProps> = (
             {lead.assigned_to || 'Unassigned'}
           </strong>
           {lead.branch ? ` (${lead.branch})` : ''}
+          {lead.country ? ` · ${lead.country}` : ''}
         </span>
       </div>
+
+      {lead.status === 'Report Sent' && (lead.report_sent_to || lead.report_sent_branch) && (
+        <div className="px-2 py-1 rounded bg-blue-50 border border-blue-200/70 text-[10px] text-blue-900 truncate">
+          <span className="font-semibold">To:</span> {lead.report_sent_to || '—'}
+          {lead.report_sent_branch ? ` · ${lead.report_sent_branch}` : ''}
+        </div>
+      )}
 
       {/* 4. Urgency & Next Action */}
       <div className="flex flex-col gap-1 items-start">

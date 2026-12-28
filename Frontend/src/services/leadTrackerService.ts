@@ -421,6 +421,7 @@ export function filterTrackedLeadsInMemory(
         (item.contact_person && item.contact_person.toLowerCase().includes(searchFilter)) ||
         (item.feedback_notes && item.feedback_notes.toLowerCase().includes(searchFilter)) ||
         (item.next_action && item.next_action.toLowerCase().includes(searchFilter)) ||
+        (item.country && item.country.toLowerCase().includes(searchFilter)) ||
         item.branch.toLowerCase().includes(searchFilter) ||
         item.assigned_to.toLowerCase().includes(searchFilter);
 
@@ -446,6 +447,13 @@ export function filterTrackedLeadsInMemory(
       else comparison = a.next_followup_date.localeCompare(b.next_followup_date);
     } else if (sortBy === 'company_name') {
       comparison = a.company_name.localeCompare(b.company_name);
+    } else if (sortBy === 'country') {
+      const ca = (a.country || '').trim();
+      const cb = (b.country || '').trim();
+      if (!ca && !cb) comparison = 0;
+      else if (!ca) return 1;
+      else if (!cb) return -1;
+      else comparison = ca.localeCompare(cb);
     } else if (sortBy === 'assigned_date') {
       comparison = a.assigned_date.localeCompare(b.assigned_date);
     } else {
@@ -795,6 +803,9 @@ export async function createTrackedLead(
     linked_entity_type: payload.linked_entity_type || 'custom',
     linked_entity_id: payload.linked_entity_id ?? null,
     lead_source: payload.lead_source ?? null,
+    country: payload.country ?? null,
+    report_sent_to: payload.report_sent_to ?? null,
+    report_sent_branch: payload.report_sent_branch ?? null,
     created_by: session?.name || resolvedOwner,
     created_by_email: session?.email || repEmail,
     history: initialHistory,
@@ -996,6 +1007,8 @@ export async function logTrackerActivity(
     status: payload.status || existing.status,
     next_followup_date:
       payload.next_followup_date !== undefined ? payload.next_followup_date : existing.next_followup_date,
+    report_sent_to: payload.report_sent_to || existing.report_sent_to || null,
+    report_sent_branch: payload.report_sent_branch || existing.report_sent_branch || null,
     history: [...existing.history, entry],
     updated_at: nowIso,
   };

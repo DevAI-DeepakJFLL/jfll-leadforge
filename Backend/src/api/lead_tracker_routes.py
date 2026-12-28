@@ -29,6 +29,7 @@ from src.api.config import settings
 from src.api.helpers import validate_bearer_session
 from src.api.lead_tracker_db import (
     add_activity,
+    backfill_missing_lead_countries,
     backup_db_to_s3,
     create_lead,
     delete_lead,
@@ -39,6 +40,7 @@ from src.api.lead_tracker_db import (
     get_lead_by_id,
     init_db,
     migrate_from_json_if_needed,
+    resolve_entity_country,
     restore_db_from_s3,
     update_lead,
 )
@@ -157,6 +159,9 @@ def _run_per_user_backfill_once(db_path: Path | None) -> None:
         created = backfill_missing_per_user_tracker_rows(db_path=db_path)
         if created:
             logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)
+        country_updated = backfill_missing_lead_countries(db_path=db_path)
+        if country_updated:
+            logger.info("Backfilled country on %d Lead Tracker rows", country_updated)
     except Exception as err:
         logger.warning("Per-user Lead Tracker backfill notice: %s", err)
 
@@ -429,6 +434,14 @@ def create_tracked_lead(
     lead_dict = payload.model_dump() if hasattr(payload, "model_dump") else payload.dict()
     lead_dict["created_by"] = caller_name
     lead_dict["created_by_email"] = caller_email
+    if not (lead_dict.get("country") or "").strip():
+        resolved_country = resolve_entity_country(
+            lead_dict.get("linked_entity_type"),
+            lead_dict.get("linked_entity_id"),
+            lead_dict.get("company_name"),
+        )
+        if resolved_country:
+            lead_dict["country"] = resolved_country
 
     if is_tracker_admin(user):
         assigned_by = (payload.assigned_by or caller_name).strip()
@@ -464,6 +477,8 @@ def create_tracked_lead(
                 note=created.get("feedback_notes"),
                 user_name=str(created.get("assigned_to") or caller_name),
                 user_email=str(created.get("assigned_to_email") or caller_email),
+                report_sent_to=created.get("report_sent_to"),
+                report_sent_branch=created.get("report_sent_branch"),
             )
         except Exception as log_err:
             logger.warning("Custom approach log write notice for %s: %s", created.get("id"), log_err)
@@ -551,6 +566,19 @@ def update_tracked_lead(
             }
         )
 
+    if "country" not in update_data and (
+        not (existing.get("country") or "").strip()
+        or "linked_entity_type" in update_data
+        or "linked_entity_id" in update_data
+    ):
+        resolved_country = resolve_entity_country(
+            update_data.get("linked_entity_type") or existing.get("linked_entity_type"),
+            update_data.get("linked_entity_id") if "linked_entity_id" in update_data else existing.get("linked_entity_id"),
+            update_data.get("company_name") or existing.get("company_name"),
+        )
+        if resolved_country:
+            update_data["country"] = resolved_country
+
     updated = update_lead(
         id,
         update_data,
@@ -603,6 +631,8 @@ def append_tracker_activity(
         "status": payload.status,
         "next_followup_date": payload.next_followup_date,
         "notes": payload.notes,
+        "report_sent_to": payload.report_sent_to,
+        "report_sent_branch": payload.report_sent_branch,
     }
 
     add_activity(id, activity_data, db_path=db_path)

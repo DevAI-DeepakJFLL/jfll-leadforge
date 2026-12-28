@@ -1356,6 +1356,40 @@ def test_seed_snehal_phase2_approach_logs_is_idempotent_in_dsql(monkeypatch):
         conn.close()
 
 
+def test_report_sent_recipient_and_branch_persist_and_sync_to_tracker(clean_approach_store, tmp_path, monkeypatch):
+    """Logging Report Sent with report_sent_to and report_sent_branch persists in approach log and syncs to tracker."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import get_all_leads, init_db
+
+    db_file = tmp_path / "tracker_report_meta.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+    res = client.post(
+        "/api/v1/approach-logs/datamyne/dm-bra-00292",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "note": "Shared quotation + lane brief",
+            "company_name": "ALTHAIA INDUSTRIA FARMACEUTICA",
+            "report_sent_to": "Maira Carrara",
+            "report_sent_branch": "Delhi NCR",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert res.status_code == 200
+    hist = res.json()
+    assert hist["logs"][0]["report_sent_to"] == "Maira Carrara"
+    assert hist["logs"][0]["report_sent_branch"] == "Delhi NCR"
+
+    rows = get_all_leads(db_path=db_file)
+    assert len(rows) == 1
+    assert rows[0]["report_sent_to"] == "Maira Carrara"
+    assert rows[0]["report_sent_branch"] == "Delhi NCR"
+    assert rows[0]["country"] == "Brazil"
+
+
 
 
 

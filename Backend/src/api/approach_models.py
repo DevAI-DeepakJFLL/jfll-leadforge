@@ -61,6 +61,8 @@ class ApproachLogEntry(BaseModel):
     previous_status: SalesStatus = Field(..., description="Status before this log entry")
     status: SalesStatus = Field(..., description="Status resulting from this log entry")
     note: str | None = Field(default=None, max_length=2000, description="Explanatory notes or context")
+    report_sent_to: str | None = Field(default=None, max_length=255, description="Recipient name or email when report was sent")
+    report_sent_branch: str | None = Field(default=None, max_length=100, description="Branch to which the report was sent")
     salesperson_name: str = Field(..., description="Name of the sales coordinator")
     salesperson_email: str = Field(..., description="Email of the sales coordinator")
     created_at: str = Field(..., description="ISO 8601 UTC timestamp")
@@ -71,6 +73,8 @@ class ApproachLogCreate(BaseModel):
     status: SalesStatus = Field(..., description="Target status")
     note: str | None = Field(default=None, max_length=2000, description="Context note (mandatory for backward or hold/no-response/uninterested)")
     company_name: str | None = Field(default=None, description="Optional company name for cross-entity tracking")
+    report_sent_to: str | None = Field(default=None, max_length=255, description="Recipient name or email when report was sent")
+    report_sent_branch: str | None = Field(default=None, max_length=100, description="Branch to which the report was sent")
 
     @field_validator("note")
     @classmethod

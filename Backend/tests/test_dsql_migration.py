@@ -463,8 +463,8 @@ def test_init_dsql_tables_uses_async_index_and_commits_each_ddl_on_postgres():
     init_dsql_tables(pg_conn)
 
     exec_events = [sql for kind, sql in events if kind == "exec"]
-    # Expect all 9 ALL_DDL_STATEMENTS + 2 _ensure_pg_tracker_columns ALTER TABLE statements
-    assert len(exec_events) == len(ALL_DDL_STATEMENTS) + 2
+    # Expect all 9 ALL_DDL_STATEMENTS + 7 _ensure_pg_tracker_columns ALTER TABLE statements
+    assert len(exec_events) == len(ALL_DDL_STATEMENTS) + 7
 
     # Every CREATE INDEX statement on Postgres must use CREATE INDEX ASYNC IF NOT EXISTS
     idx_stmts = [sql for sql in exec_events if "CREATE INDEX" in sql]

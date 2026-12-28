@@ -281,8 +281,24 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 
   // Quick inline status change handler with optimistic update and rollback on error
   const handleInlineStatusChange = async (leadId: string, newStatus: TrackerStatus) => {
-    const previousStatus = rawLeads.find((l) => l.id === leadId)?.status;
+    const existingLead = rawLeads.find((l) => l.id === leadId);
+    const previousStatus = existingLead?.status;
     if (previousStatus === newStatus) return;
+
+    if (
+      newStatus === 'Report Sent' &&
+      existingLead &&
+      (!existingLead.report_sent_to?.trim() || !existingLead.report_sent_branch?.trim())
+    ) {
+      setSelectedLead({ ...existingLead, status: 'Report Sent' });
+      setDrawerMode('edit');
+      setIsDrawerOpen(true);
+      toastRef.current?.showToast(
+        'Please enter Report sent to and branch before saving Report Sent.',
+        'info'
+      );
+      return;
+    }
 
     setTrackerError(null);
     setRawLeads((prev) =>

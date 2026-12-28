@@ -16,6 +16,7 @@ import {
   ALL_TRACKER_BRANCHES,
   ALL_TRANSPORT_MODES,
   DuplicateLeadMatch,
+  JET_FREIGHT_REPORT_BRANCHES,
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   STANDARD_SALES_REPS,
@@ -58,6 +59,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   const canAssignOthers = canAssignTrackerLeadToOthers(currentUser);
 
   const [companyName, setCompanyName] = useState('');
+  const [country, setCountry] = useState('');
   const [contactPerson, setContactPerson] = useState('');
   const [contactPhone, setContactPhone] = useState('');
   const [contactEmail, setContactEmail] = useState('');
@@ -67,6 +69,9 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   const [transportMode, setTransportMode] = useState<TransportMode>('Air Freight');
   const [nextFollowupDate, setNextFollowupDate] = useState('');
   const [initialStatus, setInitialStatus] = useState<TrackerStatus>('Contacted');
+  const [reportSentTo, setReportSentTo] = useState('');
+  const [reportSentBranchSelect, setReportSentBranchSelect] = useState('');
+  const [reportSentBranchCustom, setReportSentBranchCustom] = useState('');
 
   // Admin / Coordinator-only assignment selector
   const assignableReps = useAssignableReps(isOpen && canAssignOthers);
@@ -84,6 +89,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   useEffect(() => {
     if (!isOpen) return;
     setCompanyName('');
+    setCountry('');
     setContactPerson('');
     setContactPhone('');
     setContactEmail('');
@@ -93,6 +99,9 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
     setTransportMode('Air Freight');
     setNextFollowupDate('');
     setInitialStatus('Contacted');
+    setReportSentTo('');
+    setReportSentBranchSelect('');
+    setReportSentBranchCustom('');
     setAssignedTo(currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
     setDuplicateMatches([]);
     setErrorMessage(null);
@@ -145,6 +154,10 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
     setNextFollowupDate(d.toISOString().slice(0, 10));
   };
 
+  const isReportSent = initialStatus === 'Report Sent';
+  const resolvedReportBranch =
+    reportSentBranchSelect === 'Other' ? reportSentBranchCustom.trim() : reportSentBranchSelect.trim();
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCompany = companyName.trim();
@@ -159,6 +172,17 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
       return;
     }
 
+    if (isReportSent) {
+      if (!reportSentTo.trim()) {
+        setErrorMessage("Please enter who the report was sent to ('Report sent to').");
+        return;
+      }
+      if (!resolvedReportBranch) {
+        setErrorMessage('Please select or enter which branch the report was sent to.');
+        return;
+      }
+    }
+
     setIsSaving(true);
     setErrorMessage(null);
 
@@ -168,6 +192,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
 
     const payload: LeadTrackerCreatePayload = {
       company_name: cleanCompany,
+      country: country.trim() || null,
       contact_person: contactPerson.trim() || null,
       contact_phone: contactPhone.trim() || null,
       contact_email: contactEmail.trim() || null,
@@ -177,6 +202,12 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
       transport_mode: transportMode,
       next_followup_date: nextFollowupDate || null,
       status: initialStatus,
+      ...(isReportSent
+        ? {
+            report_sent_to: reportSentTo.trim(),
+            report_sent_branch: resolvedReportBranch,
+          }
+        : {}),
       routing_type: 'Not Specified',
       linked_entity_type: 'custom',
       ...(canAssignOthers
@@ -258,17 +289,33 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
             >
               Company Name <span className="text-rose-500">*</span>
             </label>
-            <input
-              ref={companyInputRef}
-              id="quick-lead-company"
-              type="text"
-              required
-              maxLength={255}
-              value={companyName}
-              onChange={(e) => setCompanyName(e.target.value)}
-              placeholder="e.g. Acme Pharmaceuticals Pvt Ltd"
-              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
-            />
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <input
+                  ref={companyInputRef}
+                  id="quick-lead-company"
+                  type="text"
+                  required
+                  maxLength={255}
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  placeholder="e.g. Acme Pharmaceuticals Pvt Ltd"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+              <div>
+                <input
+                  id="quick-lead-country"
+                  type="text"
+                  maxLength={100}
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value)}
+                  aria-label="Country"
+                  placeholder="Country (e.g. India)"
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
+            </div>
 
             {duplicateMatches.length > 0 && (
               <div className="mt-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
@@ -501,6 +548,63 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
                   <option value="Assigned">Not Contacted (Assigned)</option>
                 </select>
               </div>
+
+              {isReportSent && (
+                <div className="grid grid-cols-1 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div>
+                    <label
+                      htmlFor="quick-lead-report-sent-to"
+                      className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                    >
+                      Report sent to <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      id="quick-lead-report-sent-to"
+                      type="text"
+                      maxLength={255}
+                      required={isReportSent}
+                      value={reportSentTo}
+                      onChange={(e) => setReportSentTo(e.target.value)}
+                      placeholder="Recipient name or email"
+                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="quick-lead-report-sent-branch"
+                      className="block text-[11px] font-semibold text-slate-700 mb-0.5"
+                    >
+                      Report sent to branch <span className="text-rose-500">*</span>
+                    </label>
+                    <select
+                      id="quick-lead-report-sent-branch"
+                      required={isReportSent}
+                      value={reportSentBranchSelect}
+                      onChange={(e) => setReportSentBranchSelect(e.target.value)}
+                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
+                    >
+                      <option value="">Select branch...</option>
+                      {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                    {reportSentBranchSelect === 'Other' && (
+                      <input
+                        id="quick-lead-report-sent-branch-custom"
+                        type="text"
+                        maxLength={100}
+                        required={isReportSent}
+                        value={reportSentBranchCustom}
+                        onChange={(e) => setReportSentBranchCustom(e.target.value)}
+                        placeholder="Specify branch"
+                        className="mt-1.5 w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
 
               {canAssignOthers && (
                 <div>

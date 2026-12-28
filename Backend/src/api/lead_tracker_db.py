@@ -145,16 +145,23 @@ def _build_lead_filter_query(
                 LOWER(COALESCE(assigned_to, '')) LIKE ? OR
                 LOWER(COALESCE(feedback_notes, '')) LIKE ? OR
                 LOWER(COALESCE(next_action, '')) LIKE ? OR
-                LOWER(COALESCE(lead_source, '')) LIKE ?
+                LOWER(COALESCE(lead_source, '')) LIKE ? OR
+                LOWER(COALESCE(country, '')) LIKE ?
             )"""
         )
-        params.extend([term, term, term, term, term, term])
+        params.extend([term, term, term, term, term, term, term])
 
     where_sql = " AND ".join(clauses)
     is_desc = order.strip().lower() == "desc"
 
     if sort_by == "company_name":
         order_sql = f"LOWER(company_name) {'DESC' if is_desc else 'ASC'}"
+    elif sort_by == "country":
+        order_sql = f"""
+            CASE WHEN COALESCE(TRIM(country), '') = '' THEN 1 ELSE 0 END,
+            LOWER(COALESCE(country, '')) {'DESC' if is_desc else 'ASC'},
+            LOWER(company_name) ASC
+        """
     elif sort_by == "updated_at":
         order_sql = f"updated_at {'DESC' if is_desc else 'ASC'}"
     else:
@@ -248,6 +255,9 @@ def init_db(db_path: Path | str | None = None) -> None:
                         linked_entity_type TEXT DEFAULT 'custom',
                         linked_entity_id TEXT,
                         lead_source TEXT,
+                        country TEXT,
+                        report_sent_to TEXT,
+                        report_sent_branch TEXT,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         created_by TEXT DEFAULT 'Tyra Theknath',
@@ -491,6 +501,7 @@ def _write_lead_to_dsql(
             status, transport_mode, routing_type, feedback_notes, next_followup_date,
             next_action, quote_date, rate_validity_date, rate_validity_days,
             target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
+            country, report_sent_to, report_sent_branch,
             created_at, updated_at, created_by, created_by_email, is_archived
         ) VALUES (
             ?, ?, ?, ?, ?,
@@ -498,6 +509,7 @@ def _write_lead_to_dsql(
             ?, ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, ?, ?, ?,
+            ?, ?, ?,
             ?, ?, ?, ?, ?
         ) ON CONFLICT (id) DO UPDATE SET
             company_name = EXCLUDED.company_name,
@@ -522,6 +534,9 @@ def _write_lead_to_dsql(
             linked_entity_type = EXCLUDED.linked_entity_type,
             linked_entity_id = EXCLUDED.linked_entity_id,
             lead_source = EXCLUDED.lead_source,
+            country = EXCLUDED.country,
+            report_sent_to = EXCLUDED.report_sent_to,
+            report_sent_branch = EXCLUDED.report_sent_branch,
             updated_at = EXCLUDED.updated_at,
             created_by = EXCLUDED.created_by,
             created_by_email = EXCLUDED.created_by_email,
@@ -552,6 +567,9 @@ def _write_lead_to_dsql(
             lead_data.get("linked_entity_type", "custom"),
             lead_data.get("linked_entity_id"),
             lead_data.get("lead_source"),
+            lead_data.get("country"),
+            lead_data.get("report_sent_to"),
+            lead_data.get("report_sent_branch"),
             lead_data.get("created_at") or datetime.now(UTC).isoformat(),
             lead_data.get("updated_at") or datetime.now(UTC).isoformat(),
             lead_data.get("created_by", "Tyra Theknath"),
@@ -693,6 +711,17 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
         "linked_entity_type": lead_data.get("linked_entity_type", "custom"),
         "linked_entity_id": lead_data.get("linked_entity_id"),
         "lead_source": lead_data.get("lead_source"),
+        "country": (
+            lead_data.get("country")
+            if "country" in lead_data
+            else resolve_entity_country(
+                lead_data.get("linked_entity_type", "custom"),
+                lead_data.get("linked_entity_id"),
+                lead_data.get("company_name"),
+            )
+        ),
+        "report_sent_to": lead_data.get("report_sent_to"),
+        "report_sent_branch": lead_data.get("report_sent_branch"),
         "created_at": created_at,
         "updated_at": updated_at,
         "created_by": created_by,
@@ -766,6 +795,7 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         status, transport_mode, routing_type, feedback_notes, next_followup_date,
                         next_action, quote_date, rate_validity_date, rate_validity_days,
                         target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
+                        country, report_sent_to, report_sent_branch,
                         created_at, updated_at, created_by, created_by_email, is_archived
                     ) VALUES (
                         ?, ?, ?, ?, ?,
@@ -773,6 +803,7 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         ?, ?, ?, ?, ?,
                         ?, ?, ?, ?,
                         ?, ?, ?, ?,
+                        ?, ?, ?,
                         ?, ?, ?, ?, ?
                     )
                     """,
@@ -800,6 +831,9 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         lead_record["linked_entity_type"],
                         lead_record["linked_entity_id"],
                         lead_record["lead_source"],
+                        lead_record["country"],
+                        lead_record["report_sent_to"],
+                        lead_record["report_sent_branch"],
                         lead_record["created_at"],
                         lead_record["updated_at"],
                         lead_record["created_by"],
@@ -882,6 +916,7 @@ def update_lead(
         "status", "transport_mode", "routing_type", "feedback_notes", "next_followup_date",
         "next_action", "quote_date", "rate_validity_date", "rate_validity_days",
         "target_shipment_date", "linked_entity_type", "linked_entity_id", "lead_source",
+        "country", "report_sent_to", "report_sent_branch",
         "is_archived",
     }
 
@@ -1101,6 +1136,12 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
             if clean_feedback_notes and update_lead_notes:
                 updates.append("feedback_notes = ?")
                 params_pg.append(clean_feedback_notes)
+            if activity_data.get("report_sent_to"):
+                updates.append("report_sent_to = ?")
+                params_pg.append(str(activity_data["report_sent_to"]).strip())
+            if activity_data.get("report_sent_branch"):
+                updates.append("report_sent_branch = ?")
+                params_pg.append(str(activity_data["report_sent_branch"]).strip())
             params_pg.append(lead_id)
             tx.execute(
                 f"UPDATE lead_tracker_items SET {', '.join(updates)} WHERE id = ?",
@@ -1164,6 +1205,14 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
                 if clean_feedback_notes and update_lead_notes:
                     updates.append("feedback_notes = ?")
                     params.append(clean_feedback_notes)
+
+                if activity_data.get("report_sent_to"):
+                    updates.append("report_sent_to = ?")
+                    params.append(str(activity_data["report_sent_to"]).strip())
+
+                if activity_data.get("report_sent_branch"):
+                    updates.append("report_sent_branch = ?")
+                    params.append(str(activity_data["report_sent_branch"]).strip())
 
                 params.append(lead_id)
                 conn.execute(
@@ -1383,3 +1432,195 @@ def restore_db_from_s3(db_path: Path | str | None = None) -> bool:
                 tmp_path.unlink()
             except OSError:
                 pass
+
+
+_COUNTRY_INDEX_LOCK = threading.Lock()
+_DATAMYNE_COUNTRY_INDEX: tuple[dict[str, str], dict[str, str]] | None = None
+_APOLLO_COUNTRY_INDEX: tuple[dict[str, str], dict[str, str]] | None = None
+
+
+def clear_entity_country_cache() -> None:
+    """Clears cached entity-to-country lookup maps."""
+    global _DATAMYNE_COUNTRY_INDEX, _APOLLO_COUNTRY_INDEX
+    with _COUNTRY_INDEX_LOCK:
+        _DATAMYNE_COUNTRY_INDEX = None
+        _APOLLO_COUNTRY_INDEX = None
+
+
+def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
+    global _DATAMYNE_COUNTRY_INDEX
+    with _COUNTRY_INDEX_LOCK:
+        if _DATAMYNE_COUNTRY_INDEX is not None:
+            return _DATAMYNE_COUNTRY_INDEX
+        id_map: dict[str, str] = {}
+        name_map: dict[str, str] = {}
+        try:
+            import duckdb
+            from src.api.database import get_cached_parquet_path
+
+            con = duckdb.connect(":memory:")
+            try:
+                for dataset in ("datamyne", "datamyne_brazil", "datamyne_turkey"):
+                    try:
+                        p = get_cached_parquet_path(dataset)
+                    except Exception:
+                        continue
+                    if not p.exists():
+                        continue
+                    rows = con.execute(
+                        f"SELECT id, company_name, country FROM read_parquet(?) "
+                        "WHERE country IS NOT NULL AND trim(country) != ''",
+                        [str(p)],
+                    ).fetchall()
+                    for eid, cname, country in rows:
+                        clean_c = str(country or "").strip()
+                        if not clean_c:
+                            continue
+                        if eid:
+                            id_map.setdefault(str(eid).strip().lower(), clean_c)
+                        if cname:
+                            name_map.setdefault(str(cname).strip().lower(), clean_c)
+            finally:
+                con.close()
+        except Exception as err:
+            logger.debug("DataMyne country index load notice: %s", err)
+        _DATAMYNE_COUNTRY_INDEX = (id_map, name_map)
+        return _DATAMYNE_COUNTRY_INDEX
+
+
+def _load_apollo_country_index() -> tuple[dict[str, str], dict[str, str]]:
+    global _APOLLO_COUNTRY_INDEX
+    with _COUNTRY_INDEX_LOCK:
+        if _APOLLO_COUNTRY_INDEX is not None:
+            return _APOLLO_COUNTRY_INDEX
+        id_map: dict[str, str] = {}
+        name_map: dict[str, str] = {}
+        try:
+            import duckdb
+            from src.api.database import get_cached_parquet_path
+
+            p = get_cached_parquet_path("apollo")
+            if p.exists():
+                con = duckdb.connect(":memory:")
+                try:
+                    rows = con.execute(
+                        "SELECT organization_id, organization_name, hq_country FROM read_parquet(?) "
+                        "WHERE hq_country IS NOT NULL AND trim(hq_country) != ''",
+                        [str(p)],
+                    ).fetchall()
+                    for eid, cname, country in rows:
+                        clean_c = str(country or "").strip()
+                        if not clean_c:
+                            continue
+                        if eid:
+                            id_map.setdefault(str(eid).strip().lower(), clean_c)
+                        if cname:
+                            name_map.setdefault(str(cname).strip().lower(), clean_c)
+                finally:
+                    con.close()
+        except Exception as err:
+            logger.debug("Apollo country index load notice: %s", err)
+        _APOLLO_COUNTRY_INDEX = (id_map, name_map)
+        return _APOLLO_COUNTRY_INDEX
+
+
+def resolve_entity_country(
+    entity_type: str | None,
+    entity_id: str | None,
+    company_name: str | None = None,
+) -> str | None:
+    """Resolves a lead's canonical country from its linked dataset/entity."""
+    et = (entity_type or "").strip().lower()
+    eid = (entity_id or "").strip().lower()
+    cname = (company_name or "").strip().lower()
+
+    if et in ("hot_leads", "jfll_customer"):
+        return "India"
+
+    if et == "datamyne" or eid.startswith("dm-"):
+        id_map, name_map = _load_datamyne_country_index()
+        if eid and eid in id_map:
+            return id_map[eid]
+        if cname and cname in name_map:
+            return name_map[cname]
+        return None
+
+    if et == "apollo":
+        id_map, name_map = _load_apollo_country_index()
+        if eid and eid in id_map:
+            return id_map[eid]
+        if cname and cname in name_map:
+            return name_map[cname]
+        return None
+
+    return None
+
+
+def backfill_missing_lead_countries(db_path: Path | str | None = None) -> int:
+    """Idempotently populates missing `country` values on existing tracked leads."""
+    use_dsql = _use_dsql_authoritative(db_path)
+    missing_rows = store_fetch_all(
+        """
+        SELECT id, company_name, linked_entity_type, linked_entity_id, country
+        FROM lead_tracker_items
+        WHERE (country IS NULL OR TRIM(COALESCE(country, '')) = '')
+        """,
+        [],
+        use_dsql=use_dsql,
+        sqlite_connect=lambda: get_db_connection(db_path),
+    )
+    if not missing_rows:
+        return 0
+
+    updates: list[tuple[str, str]] = []
+    for row in missing_rows:
+        resolved = resolve_entity_country(
+            row.get("linked_entity_type"),
+            row.get("linked_entity_id"),
+            row.get("company_name"),
+        )
+        if resolved:
+            updates.append((resolved, str(row["id"])))
+
+    if not updates:
+        return 0
+
+    now_iso = datetime.now(UTC).isoformat()
+    if use_dsql:
+        from src.api.dsql_client import run_dsql_transaction
+
+        def _tx_backfill(tx: Any) -> int:
+            for country_val, lid in updates:
+                tx.execute(
+                    "UPDATE lead_tracker_items SET country = ?, updated_at = ? WHERE id = ?",
+                    (country_val, now_iso, lid),
+                )
+            return len(updates)
+
+        return int(run_dsql_transaction(_tx_backfill))
+
+    with _DB_LOCK:
+        conn = get_db_connection(db_path)
+        try:
+            with conn:
+                for country_val, lid in updates:
+                    conn.execute(
+                        "UPDATE lead_tracker_items SET country = ?, updated_at = ? WHERE id = ?",
+                        (country_val, now_iso, lid),
+                    )
+        finally:
+            conn.close()
+
+    if db_path is None:
+        from src.api.dsql_client import is_dsql_enabled
+
+        if is_dsql_enabled():
+            for country_val, lid in updates:
+                try:
+                    lead_row = get_lead_by_id(lid, db_path=db_path)
+                    if lead_row:
+                        _write_lead_to_dsql(lead_row)
+                except Exception as err:
+                    logger.debug("DSQL country backfill sync notice for %s: %s", lid, err)
+
+    return len(updates)

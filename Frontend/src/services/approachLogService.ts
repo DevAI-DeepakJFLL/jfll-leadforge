@@ -856,6 +856,8 @@ export async function logApproachActivity(
       previous_status: currentStatus,
       status: targetStatus,
       note: payload.note?.trim() || null,
+      report_sent_to: payload.report_sent_to?.trim() || null,
+      report_sent_branch: payload.report_sent_branch?.trim() || null,
       company_name: payload.company_name,
       salesperson_name: salespersonName,
       salesperson_email: salespersonEmail,

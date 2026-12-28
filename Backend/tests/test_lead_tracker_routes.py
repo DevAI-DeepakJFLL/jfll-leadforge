@@ -1004,4 +1004,72 @@ def test_admin_assigns_leads_and_users_see_only_their_assigned_leads():
     assert len(res_limited.json()) == 1
 
 
+def test_lead_tracker_country_and_report_sent_fields_and_backfill(tmp_path, monkeypatch):
+    """Lead Tracker persists country, report_sent_to, report_sent_branch, resolves/backfills country, and sorts by country."""
+    from src.api.lead_tracker_db import backfill_missing_lead_countries, create_lead, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_country.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    h_snehal = _auth_header(email="snehal.birje@jfll.com", name="Snehal Birje", role="Commercial")
+    h_deepak = _auth_header(email="deepak@jfll.com", name="Deepak Naidu", role="Tech Lead")
+
+    # 1. Custom lead with explicit country + Report Sent recipient & branch
+    res_custom = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "Euro Pharma Logistics GmbH",
+            "country": "Germany",
+            "status": "Report Sent",
+            "report_sent_to": "Hans Muller",
+            "report_sent_branch": "Mumbai",
+            "linked_entity_type": "custom",
+        },
+        headers=h_snehal,
+    )
+    assert res_custom.status_code == 201
+    custom_body = res_custom.json()
+    assert custom_body["country"] == "Germany"
+    assert custom_body["report_sent_to"] == "Hans Muller"
+    assert custom_body["report_sent_branch"] == "Mumbai"
+
+    # 2. DataMyne Brazil lead resolves country='Brazil' server-side even when country is omitted
+    res_bra = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "ALTHAIA INDUSTRIA FARMACEUTICA",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm-bra-00292",
+            "status": "Contacted",
+        },
+        headers=h_snehal,
+    )
+    assert res_bra.status_code == 201
+    assert res_bra.json()["country"] == "Brazil"
+
+    # 3. Sort by country ascending
+    res_sorted = client.get("/api/v1/lead-tracker?sort_by=country&order=asc", headers=h_deepak)
+    assert res_sorted.status_code == 200
+    countries = [r["country"] for r in res_sorted.json() if r.get("country")]
+    assert countries == sorted(countries, key=lambda s: s.lower())
+
+    # 4. Idempotent country backfill populates existing blank rows
+    legacy_hot = create_lead(
+        {
+            "company_name": "Legacy Hot Lead",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "linked_entity_type": "hot_leads",
+            "linked_entity_id": "10",
+            "country": None,
+        },
+        db_path=db_file,
+    )
+    updated_count = backfill_missing_lead_countries(db_path=db_file)
+    assert updated_count >= 1
+    assert get_lead_by_id(legacy_hot["id"], db_path=db_file)["country"] == "India"
+    assert backfill_missing_lead_countries(db_path=db_file) == 0
+
+
 
