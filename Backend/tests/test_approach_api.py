@@ -1448,6 +1448,225 @@ def test_backfill_syncs_report_sent_meta_onto_existing_datamyne_tracker_row(clea
     assert refreshed["report_sent_branch"] == "Mumbai"
 
 
+def test_remove_deepak_emo_trans_test_log_in_dsql(monkeypatch):
+    """Idempotently removes Deepak Naidu's EMO Trans test logs/tracker rows in DSQL without touching Akash/Snehal or other companies."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import (
+        backfill_missing_per_user_tracker_rows,
+        remove_deepak_emo_trans_test_log,
+    )
+    from src.api.dsql_schema import init_dsql_tables
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    try:
+        # 1. Seed prospect_approach_logs: Deepak EMO (2 variants), Akash EMO, Snehal EMO, Deepak ACME
+        conn.executemany(
+            """
+            INSERT INTO prospect_approach_logs (
+                id, entity_type, entity_id, company_name, action, status, note,
+                report_sent_to, report_sent_branch, logged_by, logged_by_email, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("log-dpk-emo-1", "hot_lead", "hl-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Sent report", "Report Sent", "testing feature", "Test Recip", "Mumbai", "Deepak Naidu", "deepak@jfll.com", "2026-12-29T08:00:00+00:00"),
+                ("log-dpk-emo-2", "custom", "cust-emo-1", "EMO Trans", "Initial approach", "Contacted", "testing custom", "", "", "Deepak Naidu", "deepak.naidu@jfll.com", "2026-12-29T08:05:00+00:00"),
+                ("log-aka-emo-1", "hot_lead", "hl-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Report generated", "Report Generated", "Akash prepared report", "", "", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-16T09:00:00+00:00"),
+                ("log-snh-emo-1", "hot_lead", "hl-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Sent report", "Report Sent", "Snehal sent report", "Client A", "Delhi", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-18T10:00:00+00:00"),
+                ("log-dpk-acme-1", "datamyne", "dm-acme-1", "ACME PHARMA LTD", "Initial approach", "Contacted", "unrelated company", "", "", "Deepak Naidu", "deepak@jfll.com", "2026-12-28T10:00:00+00:00"),
+            ],
+        )
+
+        # 2. Seed lead_tracker_items + lead_tracker_activities
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, branch, assigned_to, assigned_to_email, status,
+                transport_mode, routing_type, linked_entity_type, linked_entity_id,
+                created_at, updated_at, is_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("trk-dpk-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Mumbai", "Deepak Naidu", "deepak@jfll.com", "Report Sent", "Air", "Import", "hot_lead", "hl-emo-1", "2026-12-29T08:00:00+00:00", "2026-12-29T08:00:00+00:00", False),
+                ("trk-dpk-emo-2", "EMO Trans", "Mumbai", "Deepak Naidu", "deepak.naidu@jfll.com", "Contacted", "Air", "Import", "custom", "cust-emo-1", "2026-12-29T08:05:00+00:00", "2026-12-29T08:05:00+00:00", False),
+                ("trk-aka-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Mumbai", "Akash Dhara", "akash.dhara@jfll.com", "Report Generated", "Air", "Import", "hot_lead", "hl-emo-1", "2026-12-16T09:00:00+00:00", "2026-12-16T09:00:00+00:00", False),
+                ("trk-snh-emo-1", "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air", "Import", "hot_lead", "hl-emo-1", "2026-12-18T10:00:00+00:00", "2026-12-18T10:00:00+00:00", False),
+                ("trk-dpk-acme-1", "ACME PHARMA LTD", "Mumbai", "Deepak Naidu", "deepak@jfll.com", "Contacted", "Air", "Import", "datamyne", "dm-acme-1", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_activities (
+                id, lead_id, timestamp, author_name, author_email, action, old_status, new_status, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("act-dpk-emo-1", "trk-dpk-emo-1", "2026-12-29T08:00:00+00:00", "Deepak Naidu", "deepak@jfll.com", "Approach Sync", None, "Report Sent", "testing feature"),
+                ("act-dpk-shared-1", "trk-snh-emo-1", "2026-12-29T08:02:00+00:00", "Deepak Naidu", "deepak@jfll.com", "Approach Sync", "Report Sent", "Report Sent", "stray test activity"),
+                ("act-snh-emo-1", "trk-snh-emo-1", "2026-12-18T10:00:00+00:00", "Snehal Birje", "snehal.birje@jfll.com", "Approach Sync", None, "Report Sent", "Snehal sent report"),
+                ("act-dpk-acme-1", "trk-dpk-acme-1", "2026-12-28T10:00:00+00:00", "Deepak Naidu", "deepak@jfll.com", "Approach Sync", None, "Contacted", "unrelated"),
+            ],
+        )
+        conn.commit()
+
+        removed = remove_deepak_emo_trans_test_log(db_path=None)
+        assert removed > 0
+
+        # Idempotent repeat run returns 0
+        assert remove_deepak_emo_trans_test_log(db_path=None) == 0
+
+        # Backfill afterwards must not recreate Deepak's EMO Trans row
+        backfill_missing_per_user_tracker_rows(db_path=None)
+
+        remaining_logs = {
+            r["id"]
+            for r in conn.execute("SELECT id FROM prospect_approach_logs").fetchall()
+        }
+        assert remaining_logs == {"log-aka-emo-1", "log-snh-emo-1", "log-dpk-acme-1"}
+
+        remaining_items = {
+            r["id"]
+            for r in conn.execute("SELECT id FROM lead_tracker_items").fetchall()
+        }
+        assert remaining_items == {"trk-aka-emo-1", "trk-snh-emo-1", "trk-dpk-acme-1"}
+
+        remaining_acts = {
+            r["id"]
+            for r in conn.execute("SELECT id FROM lead_tracker_activities").fetchall()
+        }
+        assert remaining_acts == {"act-snh-emo-1", "act-dpk-acme-1"}
+    finally:
+        conn.close()
+
+
+def test_remove_deepak_emo_trans_test_log_in_json_and_sqlite(clean_approach_store, tmp_path):
+    """Idempotently removes Deepak Naidu's EMO Trans logs from JSON store and SQLite tracker DB while keeping other reps intact."""
+    from src.api.approach_routes import (
+        load_approach_data,
+        remove_deepak_emo_trans_test_log,
+        save_approach_data,
+    )
+    from src.api.lead_tracker_db import (
+        create_lead,
+        get_activities_for_lead,
+        get_all_leads,
+        init_db,
+    )
+
+    db_file = tmp_path / "tracker_emo_cleanup.db"
+    init_db(db_file)
+
+    save_approach_data(
+        {
+            "version": 1,
+            "entities": {
+                "hot_lead:hl-emo-1": {
+                    "entity_type": "hot_lead",
+                    "entity_id": "hl-emo-1",
+                    "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+                    "current_status": "Rate Quoted",
+                    "is_active_converted": False,
+                    "logs": [
+                        {
+                            "id": "log-snh-1",
+                            "action": "Sent report",
+                            "status": "Report Sent",
+                            "note": "Snehal real log",
+                            "salesperson_name": "Snehal Birje",
+                            "salesperson_email": "snehal.birje@jfll.com",
+                            "created_at": "2026-12-18T10:00:00+00:00",
+                        },
+                        {
+                            "id": "log-dpk-1",
+                            "action": "Quoted rate",
+                            "status": "Rate Quoted",
+                            "note": "Deepak test log",
+                            "salesperson_name": "Deepak Naidu",
+                            "salesperson_email": "deepak@jfll.com",
+                            "created_at": "2026-12-29T09:00:00+00:00",
+                        },
+                    ],
+                },
+                "custom:cust-emo-only": {
+                    "entity_type": "custom",
+                    "entity_id": "cust-emo-only",
+                    "company_name": "EMO Trans",
+                    "current_status": "Contacted",
+                    "is_active_converted": False,
+                    "logs": [
+                        {
+                            "id": "log-dpk-only",
+                            "action": "Initial approach",
+                            "status": "Contacted",
+                            "note": "Deepak custom test",
+                            "salesperson_name": "Deepak Naidu",
+                            "salesperson_email": "deepak@jfll.com",
+                            "created_at": "2026-12-29T09:05:00+00:00",
+                        }
+                    ],
+                },
+            },
+        }
+    )
+
+    dpk_emo = create_lead(
+        {
+            "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+            "assigned_to": "Deepak Naidu",
+            "assigned_to_email": "deepak@jfll.com",
+            "status": "Rate Quoted",
+            "linked_entity_type": "hot_lead",
+            "linked_entity_id": "hl-emo-1",
+        },
+        db_path=db_file,
+    )
+    snh_emo = create_lead(
+        {
+            "company_name": "EMO TRANS LOGISTICS INDIA PRIVATE LIMITED",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "status": "Report Sent",
+            "linked_entity_type": "hot_lead",
+            "linked_entity_id": "hl-emo-1",
+        },
+        db_path=db_file,
+    )
+    dpk_other = create_lead(
+        {
+            "company_name": "ACME PHARMA LTD",
+            "assigned_to": "Deepak Naidu",
+            "assigned_to_email": "deepak@jfll.com",
+            "status": "Contacted",
+        },
+        db_path=db_file,
+    )
+
+    removed = remove_deepak_emo_trans_test_log(db_path=db_file)
+    assert removed > 0
+    assert remove_deepak_emo_trans_test_log(db_path=db_file) == 0
+
+    store = load_approach_data()
+    assert "custom:cust-emo-only" not in store["entities"]
+    shared = store["entities"]["hot_lead:hl-emo-1"]
+    assert len(shared["logs"]) == 1
+    assert shared["logs"][0]["id"] == "log-snh-1"
+    assert shared["current_status"] == "Report Sent"
+
+    leads = get_all_leads(db_path=db_file)
+    lead_ids = {l["id"] for l in leads}
+    assert dpk_emo["id"] not in lead_ids
+    assert snh_emo["id"] in lead_ids
+    assert dpk_other["id"] in lead_ids
+    assert get_activities_for_lead(dpk_emo["id"], db_path=db_file) == []
+
+
+
 
 
 

@@ -42,6 +42,12 @@ _S3_SYNC_STATE: str = "unknown"
 
 S3_APPROACH_LOGS_KEY = "data/approach_logs.json"
 
+_DEEPAK_TEST_EMAILS = ("deepak@jfll.com", "deepak.naidu@jfll.com")
+_DEEPAK_TEST_NAMES = ("deepak naidu",)
+_EMO_TRANS_SUBSTRING = "emo trans"
+_DEEPAK_EMO_CLEANUP_DONE = False
+_DEEPAK_EMO_CLEANUP_LOCK = threading.Lock()
+
 
 def _is_s3_not_found(err: Exception) -> bool:
     if isinstance(err, FileNotFoundError):
@@ -343,6 +349,7 @@ def get_bulk_statuses(
     including mapped company-level statuses and notes for seamless cross-dataset visibility.
     """
     user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    _run_deepak_emo_cleanup_once()
     is_admin = _is_admin_caller(user)
     caller_email = str(user.get("sub") or "").strip().lower()
     clean_entity_ids = [eid.strip() for eid in (entity_ids or []) if eid and eid.strip()][:200]
@@ -857,6 +864,7 @@ def get_entity_approach_history(
     Defaults to 'Not Contacted' if no outreach has been logged yet.
     """
     user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
+    _run_deepak_emo_cleanup_once()
     is_admin = _is_admin_caller(user)
     caller_email = str(user.get("sub") or "").strip().lower()
 
@@ -1130,6 +1138,246 @@ def _sync_to_lead_tracker(
             backup_db_to_s3(db_path)
     except Exception as err:
         logger.warning("Lead Tracker Sync: Failed to sync activity for %s %s: %s", entity_type, entity_id, err)
+
+
+def _is_deepak_owner(name: Any, email: Any) -> bool:
+    clean_email = str(email or "").strip().lower()
+    clean_name = str(name or "").strip().lower()
+    return clean_email in _DEEPAK_TEST_EMAILS or clean_name in _DEEPAK_TEST_NAMES
+
+
+def _is_emo_trans_company(company_name: Any) -> bool:
+    return _EMO_TRANS_SUBSTRING in str(company_name or "").strip().lower()
+
+
+def remove_deepak_emo_trans_test_log(db_path: Path | str | None = None) -> int:
+    """Idempotently removes Deepak Naidu's test EMO Trans approach logs and Lead Tracker rows while preserving other reps."""
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled, run_dsql_transaction
+
+    if db_path is None and is_dsql_enabled():
+        emo_entity_rows = execute_dsql_query(
+            """
+            SELECT entity_type, entity_id
+            FROM prospect_approach_logs
+            WHERE LOWER(COALESCE(company_name, '')) LIKE '%emo trans%'
+            """,
+            fetch_all=True,
+        ) or []
+        emo_tracker_rows = execute_dsql_query(
+            """
+            SELECT id, company_name, assigned_to, assigned_to_email, linked_entity_type, linked_entity_id
+            FROM lead_tracker_items
+            WHERE LOWER(COALESCE(company_name, '')) LIKE '%emo trans%'
+            """,
+            fetch_all=True,
+        ) or []
+
+        emo_entity_keys: set[tuple[str, str]] = set()
+        for r in emo_entity_rows:
+            et = str(r.get("entity_type") or "").strip().lower()
+            eid = str(r.get("entity_id") or "").strip()
+            if et and eid:
+                emo_entity_keys.add((et, eid))
+        for r in emo_tracker_rows:
+            et = str(r.get("linked_entity_type") or "").strip().lower()
+            eid = str(r.get("linked_entity_id") or "").strip()
+            if et and eid:
+                emo_entity_keys.add((et, eid))
+
+        deepak_log_rows = execute_dsql_query(
+            """
+            SELECT id, entity_type, entity_id, company_name, logged_by, logged_by_email
+            FROM prospect_approach_logs
+            WHERE LOWER(TRIM(COALESCE(logged_by_email, ''))) IN ('deepak@jfll.com', 'deepak.naidu@jfll.com')
+               OR LOWER(TRIM(COALESCE(logged_by, ''))) = 'deepak naidu'
+            """,
+            fetch_all=True,
+        ) or []
+
+        log_ids_to_delete: list[str] = []
+        for r in deepak_log_rows:
+            et = str(r.get("entity_type") or "").strip().lower()
+            eid = str(r.get("entity_id") or "").strip()
+            if _is_emo_trans_company(r.get("company_name")) or (et, eid) in emo_entity_keys:
+                rid = str(r.get("id") or "").strip()
+                if rid:
+                    log_ids_to_delete.append(rid)
+
+        deleted_lead_ids: list[str] = []
+        remaining_emo_lead_ids: list[str] = []
+        for r in emo_tracker_rows:
+            lid = str(r.get("id") or "").strip()
+            if not lid:
+                continue
+            if _is_deepak_owner(r.get("assigned_to"), r.get("assigned_to_email")):
+                deleted_lead_ids.append(lid)
+            else:
+                remaining_emo_lead_ids.append(lid)
+
+        activity_ids_to_delete: list[str] = []
+        for lid in deleted_lead_ids:
+            act_rows = execute_dsql_query(
+                "SELECT id FROM lead_tracker_activities WHERE lead_id = ?",
+                (lid,),
+                fetch_all=True,
+            ) or []
+            for ar in act_rows:
+                aid = str(ar.get("id") or "").strip()
+                if aid:
+                    activity_ids_to_delete.append(aid)
+
+        for lid in remaining_emo_lead_ids:
+            act_rows = execute_dsql_query(
+                """
+                SELECT id, author_name, author_email
+                FROM lead_tracker_activities
+                WHERE lead_id = ?
+                """,
+                (lid,),
+                fetch_all=True,
+            ) or []
+            for ar in act_rows:
+                if _is_deepak_owner(ar.get("author_name"), ar.get("author_email")):
+                    aid = str(ar.get("id") or "").strip()
+                    if aid:
+                        activity_ids_to_delete.append(aid)
+
+        if not log_ids_to_delete and not deleted_lead_ids and not activity_ids_to_delete:
+            return 0
+
+        def _tx_cleanup(tx: Any) -> int:
+            removed = 0
+            for aid in activity_ids_to_delete:
+                tx.execute("DELETE FROM lead_tracker_activities WHERE id = ?", (aid,))
+                removed += 1
+            for lid in deleted_lead_ids:
+                tx.execute("DELETE FROM lead_tracker_items WHERE id = ?", (lid,))
+                removed += 1
+            for log_id in log_ids_to_delete:
+                tx.execute("DELETE FROM prospect_approach_logs WHERE id = ?", (log_id,))
+                removed += 1
+            return removed
+
+        return int(run_dsql_transaction(_tx_cleanup))
+
+    removed_total = 0
+    with _FILE_LOCK:
+        data = load_approach_data()
+        entities = data.get("entities", {})
+        changed_json = False
+        for key in list(entities.keys()):
+            ent = entities[key]
+            logs = ent.get("logs") or []
+            is_emo = _is_emo_trans_company(ent.get("company_name")) or any(
+                _is_emo_trans_company(item.get("company_name")) for item in logs
+            )
+            if not is_emo:
+                continue
+            kept_logs = [
+                item
+                for item in logs
+                if not _is_deepak_owner(
+                    item.get("salesperson_name") or item.get("logged_by"),
+                    item.get("salesperson_email") or item.get("logged_by_email"),
+                )
+            ]
+            removed_here = len(logs) - len(kept_logs)
+            if removed_here <= 0:
+                continue
+            removed_total += removed_here
+            changed_json = True
+            if not kept_logs:
+                del entities[key]
+            else:
+                ent["logs"] = kept_logs
+                latest = max(kept_logs, key=lambda item: item.get("created_at", ""))
+                ent["current_status"] = latest.get("status", SalesStatus.NOT_CONTACTED.value)
+                ent["is_active_converted"] = any(
+                    item.get("status") == SalesStatus.CONVERTED_TO_ACTIVE.value for item in kept_logs
+                )
+        if changed_json:
+            save_approach_data(data, force_s3=True)
+
+    from src.api.lead_tracker_db import _DB_LOCK, backup_db_to_s3, get_db_connection
+
+    deleted_sqlite = 0
+    with _DB_LOCK:
+        conn = get_db_connection(db_path)
+        try:
+            has_items = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lead_tracker_items'"
+            ).fetchone()
+            if has_items:
+                emo_rows = conn.execute(
+                    """
+                    SELECT id, assigned_to, assigned_to_email
+                    FROM lead_tracker_items
+                    WHERE LOWER(COALESCE(company_name, '')) LIKE '%emo trans%'
+                    """
+                ).fetchall()
+                deleted_ids = [
+                    str(r["id"])
+                    for r in emo_rows
+                    if _is_deepak_owner(r["assigned_to"], r["assigned_to_email"])
+                ]
+                remaining_ids = [
+                    str(r["id"])
+                    for r in emo_rows
+                    if str(r["id"]) not in set(deleted_ids)
+                ]
+                with conn:
+                    for lid in deleted_ids:
+                        cur = conn.execute(
+                            "DELETE FROM lead_tracker_activities WHERE lead_id = ?",
+                            (lid,),
+                        )
+                        deleted_sqlite += max(int(cur.rowcount or 0), 0)
+                        cur_item = conn.execute(
+                            "DELETE FROM lead_tracker_items WHERE id = ?",
+                            (lid,),
+                        )
+                        deleted_sqlite += max(int(cur_item.rowcount or 0), 0)
+                    for lid in remaining_ids:
+                        cur_act = conn.execute(
+                            """
+                            DELETE FROM lead_tracker_activities
+                            WHERE lead_id = ?
+                              AND (
+                                LOWER(TRIM(COALESCE(author_email, ''))) IN ('deepak@jfll.com', 'deepak.naidu@jfll.com')
+                                OR LOWER(TRIM(COALESCE(author_name, ''))) = 'deepak naidu'
+                              )
+                            """,
+                            (lid,),
+                        )
+                        deleted_sqlite += max(int(cur_act.rowcount or 0), 0)
+        finally:
+            conn.close()
+
+    if deleted_sqlite > 0 and db_path is None:
+        try:
+            backup_db_to_s3()
+        except Exception as err:
+            logger.debug("SQLite S3 backup notice after EMO Trans cleanup: %s", err)
+
+    return removed_total + deleted_sqlite
+
+
+def _run_deepak_emo_cleanup_once(db_path: Path | None = None) -> None:
+    global _DEEPAK_EMO_CLEANUP_DONE
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    if _DEEPAK_EMO_CLEANUP_DONE:
+        return
+    with _DEEPAK_EMO_CLEANUP_LOCK:
+        if _DEEPAK_EMO_CLEANUP_DONE:
+            return
+        try:
+            removed = remove_deepak_emo_trans_test_log(db_path=db_path)
+            if removed:
+                logger.info("Removed %d Deepak Naidu EMO Trans test records", removed)
+            _DEEPAK_EMO_CLEANUP_DONE = True
+        except Exception as err:
+            logger.warning("Deepak EMO Trans cleanup notice: %s", err)
 
 
 def seed_snehal_phase2_approach_logs_if_missing() -> int:

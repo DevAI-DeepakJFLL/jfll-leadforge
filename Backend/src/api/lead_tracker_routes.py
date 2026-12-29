@@ -152,10 +152,12 @@ def _run_per_user_backfill_once(db_path: Path | None) -> None:
     if not _PER_USER_BACKFILL_DONE:
         try:
             from src.api.approach_routes import (
+                _run_deepak_emo_cleanup_once,
                 backfill_missing_per_user_tracker_rows,
                 seed_snehal_phase2_approach_logs_if_missing,
             )
 
+            _run_deepak_emo_cleanup_once(db_path=db_path)
             seeded = seed_snehal_phase2_approach_logs_if_missing()
             if seeded:
                 logger.info("Seeded %d Snehal Phase 2 approach logs into Aurora DSQL", seeded)
