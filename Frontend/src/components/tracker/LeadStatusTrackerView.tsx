@@ -399,17 +399,18 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 
       {/* 2. Main Workspace Frame */}
       <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-slate-50">
-        {/* Top Header Toolbar */}
-        <div className="bg-white border-b border-slate-200/90 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-bold text-slate-900 tracking-tight flex items-center gap-1.5">
-                <Building2 className="w-4 h-4 text-blue-600" />
+        {/* Top Header Toolbar: Structured 2-row hierarchy (Title & CTAs on row 1, Scope & View Switchers on row 2) */}
+        <header className="bg-white border-b border-slate-200/90 shrink-0">
+          {/* Row 1: Identity & Primary Actions */}
+          <div className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <h1 className="text-sm font-bold text-slate-900 tracking-tight flex items-center gap-1.5 whitespace-nowrap">
+                <Building2 className="w-4 h-4 text-blue-600 shrink-0" aria-hidden="true" />
                 <span>Lead Status Tracker</span>
-                {isRefreshing && <RefreshCw className="w-3.5 h-3.5 text-blue-500 animate-spin" />}
+                {isRefreshing && <RefreshCw className="w-3.5 h-3.5 text-blue-600 animate-spin shrink-0" aria-hidden="true" />}
               </h1>
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 uppercase tracking-wider">
-                <TrendingUp className="w-3 h-3 text-blue-600" />
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-blue-800 border border-blue-200 uppercase tracking-wider whitespace-nowrap">
+                <TrendingUp className="w-3 h-3 text-blue-700 shrink-0" aria-hidden="true" />
                 <span>
                   {!currentUser || canAssignTrackerLeadToOthers(currentUser)
                     ? 'Executive Sales Command'
@@ -418,11 +419,51 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               </span>
             </div>
 
+            {/* Action CTAs */}
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] text-slate-600 hidden md:inline mr-1 tabular-nums whitespace-nowrap">
+                Showing <strong className="text-slate-900 font-semibold">{leads.length}</strong> leads
+                {selectedBranch !== 'All' && ` in ${selectedBranch}`}
+                {selectedRep !== 'All' && ` (${selectedRep})`}
+              </span>
+
+              <ExportCsvButton
+                onClick={handleExportCsv}
+                isExporting={isExporting}
+                disabled={leads.length === 0}
+                currentUser={currentUser}
+                title={`Export ${leads.length} filtered Lead Tracker records to Excel-compatible CSV`}
+              />
+
+              <button
+                type="button"
+                onClick={() => loadTrackerData(true)}
+                disabled={isRefreshing}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+                title="Refresh lead tracker data"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-slate-600 ${isRefreshing ? 'animate-spin' : ''}`} aria-hidden="true" />
+                <span className="hidden sm:inline">Refresh</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleOpenAddLead}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-2xs transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Add Lead</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Scope Navigation Tabs & View Mode Switcher */}
+          <div className="px-4 py-2 bg-slate-50/70 flex flex-wrap items-center justify-between gap-2.5">
             {/* Dedicated Scope Sub-Tabs: All Leads | Direct Entries | Added by Me */}
             <div
               role="tablist"
               aria-label="Lead Record Scope"
-              className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium"
+              className="inline-flex flex-nowrap p-0.5 bg-slate-200/70 border border-slate-200 rounded-lg text-xs font-medium overflow-x-auto max-w-full"
             >
               <button
                 type="button"
@@ -430,14 +471,14 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 data-testid="scope-tab-all"
                 aria-selected={leadScope === 'all'}
                 onClick={() => setLeadScope('all')}
-                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   leadScope === 'all'
                     ? 'bg-white text-slate-900 font-semibold shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <span>All Leads</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200/80 text-slate-700 font-semibold">
+                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200/90 text-slate-800 font-semibold tabular-nums">
                   {rawLeads.length}
                 </span>
               </button>
@@ -447,16 +488,16 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 data-testid="scope-tab-direct"
                 aria-selected={leadScope === 'direct'}
                 onClick={() => setLeadScope('direct')}
-                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   leadScope === 'direct'
-                    ? 'bg-white text-blue-700 font-semibold shadow-2xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? 'bg-white text-blue-800 font-semibold shadow-2xs'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <span>Direct Entries</span>
                 <span
-                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
-                    leadScope === 'direct' ? 'bg-blue-100 text-blue-800' : 'bg-slate-200/80 text-slate-700'
+                  className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold tabular-nums ${
+                    leadScope === 'direct' ? 'bg-blue-100 text-blue-800' : 'bg-slate-200/90 text-slate-800'
                   }`}
                 >
                   {directEntriesCount}
@@ -469,16 +510,16 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                   data-testid="scope-tab-mine"
                   aria-selected={leadScope === 'mine'}
                   onClick={() => setLeadScope('mine')}
-                  className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                     leadScope === 'mine'
-                      ? 'bg-white text-emerald-700 font-semibold shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white text-emerald-800 font-semibold shadow-2xs'
+                      : 'text-slate-700 hover:text-slate-900'
                   }`}
                 >
                   <span>Added by Me</span>
                   <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
-                      leadScope === 'mine' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200/80 text-slate-700'
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold tabular-nums ${
+                      leadScope === 'mine' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200/90 text-slate-800'
                     }`}
                   >
                     {myAddedCount}
@@ -491,7 +532,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
             <div
               role="tablist"
               aria-label="Tracker View Mode"
-              className="inline-flex flex-nowrap p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium overflow-x-auto max-w-full"
+              className="inline-flex flex-nowrap p-0.5 bg-slate-200/70 border border-slate-200 rounded-lg text-xs font-medium overflow-x-auto max-w-full"
             >
               <button
                 type="button"
@@ -502,7 +543,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   viewMode === 'table'
                     ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <LayoutList className="w-3.5 h-3.5" aria-hidden="true" />
@@ -517,7 +558,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   viewMode === 'kanban'
                     ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <Columns3 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -532,7 +573,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   viewMode === 'pipeline'
                     ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
-                    : 'text-slate-600 hover:text-slate-900'
+                    : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <TableProperties className="w-3.5 h-3.5" aria-hidden="true" />
@@ -540,44 +581,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               </button>
             </div>
           </div>
-
-          {/* Action CTAs */}
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] text-slate-500 hidden md:inline mr-1">
-              Showing <strong className="text-slate-800">{leads.length}</strong> leads
-              {selectedBranch !== 'All' && ` in ${selectedBranch}`}
-              {selectedRep !== 'All' && ` (${selectedRep})`}
-            </span>
-
-            <ExportCsvButton
-              onClick={handleExportCsv}
-              isExporting={isExporting}
-              disabled={leads.length === 0}
-              currentUser={currentUser}
-              title={`Export ${leads.length} filtered Lead Tracker records to Excel-compatible CSV`}
-            />
-
-            <button
-              type="button"
-              onClick={() => loadTrackerData(true)}
-              disabled={isRefreshing}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg shadow-2xs transition-colors cursor-pointer"
-              title="Refresh lead tracker data"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${isRefreshing ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Refresh</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleOpenAddLead}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-lg shadow-2xs transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Lead</span>
-            </button>
-          </div>
-        </div>
+        </header>
 
         {/* Error Banner */}
         {trackerError && (
