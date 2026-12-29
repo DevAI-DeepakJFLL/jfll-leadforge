@@ -50,6 +50,40 @@ export function getTrackerStatusLabel(status: TrackerStatus | string): string {
   return status;
 }
 
+export type PipelineStatusBucket = 'PENDING' | 'FOLLOW-UP' | 'COLD' | 'LUKEWARM' | 'HOT';
+
+export const ALL_PIPELINE_STATUS_BUCKETS: readonly PipelineStatusBucket[] = [
+  'HOT',
+  'LUKEWARM',
+  'FOLLOW-UP',
+  'PENDING',
+  'COLD',
+];
+
+export const PIPELINE_STATUS_DEFAULT_REMARKS: Record<PipelineStatusBucket, string> = {
+  PENDING: 'Profile shared with customer',
+  'FOLLOW-UP': 'Follow-up on getting new enquiries & meetings',
+  COLD: 'Not interested (with reason)',
+  LUKEWARM: 'Enquiry stage',
+  HOT: 'Meeting done',
+};
+
+export const OTHER_PIPELINE_REMARKS: readonly string[] = [
+  'KYC done',
+  'No business opportunity',
+  'Not responding / Not answering',
+  'Re-started business',
+];
+
+export const ALL_STANDARD_PIPELINE_REMARKS: readonly string[] = [
+  PIPELINE_STATUS_DEFAULT_REMARKS.PENDING,
+  PIPELINE_STATUS_DEFAULT_REMARKS['FOLLOW-UP'],
+  PIPELINE_STATUS_DEFAULT_REMARKS.COLD,
+  PIPELINE_STATUS_DEFAULT_REMARKS.LUKEWARM,
+  PIPELINE_STATUS_DEFAULT_REMARKS.HOT,
+  ...OTHER_PIPELINE_REMARKS,
+];
+
 export type TransportMode =
   | 'Air Freight'
   | 'Ocean FCL'
@@ -170,6 +204,8 @@ export interface LeadTrackerItem {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  pipeline_status?: PipelineStatusBucket | string | null;
+  pipeline_remarks?: string | null;
   created_by?: string;
   created_by_email?: string | null;
   history: LeadTrackerLogEntry[];
@@ -222,6 +258,8 @@ export interface LeadTrackerCreatePayload {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  pipeline_status?: PipelineStatusBucket | string | null;
+  pipeline_remarks?: string | null;
 }
 
 export interface LeadTrackerUpdatePayload {
@@ -250,6 +288,8 @@ export interface LeadTrackerUpdatePayload {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  pipeline_status?: PipelineStatusBucket | string | null;
+  pipeline_remarks?: string | null;
 }
 
 export interface DuplicateLeadMatch {
@@ -274,4 +314,6 @@ export interface TrackerActivityCreatePayload {
   next_followup_date?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  pipeline_status?: PipelineStatusBucket | string | null;
+  pipeline_remarks?: string | null;
 }

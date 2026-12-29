@@ -652,6 +652,8 @@ def append_tracker_activity(
         "notes": payload.notes,
         "report_sent_to": payload.report_sent_to,
         "report_sent_branch": payload.report_sent_branch,
+        "pipeline_status": payload.pipeline_status,
+        "pipeline_remarks": payload.pipeline_remarks,
     }
 
     add_activity(id, activity_data, db_path=db_path)

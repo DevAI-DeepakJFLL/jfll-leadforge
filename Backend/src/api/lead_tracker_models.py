@@ -12,6 +12,38 @@ from enum import Enum
 from pydantic import BaseModel, Field, field_validator
 
 ALLOWED_LINKED_ENTITY_TYPES = frozenset({"datamyne", "apollo", "jfll_customer", "hot_leads", "custom"})
+ALLOWED_PIPELINE_STATUSES = frozenset({"PENDING", "FOLLOW-UP", "COLD", "LUKEWARM", "HOT"})
+
+
+def _normalize_pipeline_status(v: str | None) -> str | None:
+    if v is None:
+        return None
+    clean = v.strip().upper()
+    if not clean:
+        return None
+    if clean not in ALLOWED_PIPELINE_STATUSES:
+        raise ValueError(f"pipeline_status must be one of {sorted(ALLOWED_PIPELINE_STATUSES)}, got '{v}'")
+    return clean
+
+
+class _PipelineFieldsMixin(BaseModel):
+    """Shared summary pipeline status and standardized remark fields."""
+
+    pipeline_status: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Summary pipeline stage: PENDING, FOLLOW-UP, COLD, LUKEWARM, HOT",
+    )
+    pipeline_remarks: str | None = Field(
+        default=None,
+        max_length=255,
+        description="Standardized pipeline remark or status context",
+    )
+
+    @field_validator("pipeline_status")
+    @classmethod
+    def validate_pipeline_status(cls, v: str | None) -> str | None:
+        return _normalize_pipeline_status(v)
 
 
 def _validate_linked_entity_type(v: str) -> str:
@@ -81,7 +113,7 @@ class LeadTrackerLogEntry(BaseModel):
     notes: str | None = Field(default=None, max_length=4000, description="Detailed notes or feedback")
 
 
-class LeadTrackerItem(BaseModel):
+class LeadTrackerItem(_PipelineFieldsMixin):
     """Full tracked lead entity with freight forwarding commercials and status."""
     id: str = Field(
         default_factory=lambda: f"trk_{uuid.uuid4().hex[:12]}",
@@ -166,7 +198,7 @@ class LeadTrackerItem(BaseModel):
         return _validate_linked_entity_type(v)
 
 
-class LeadTrackerCreate(BaseModel):
+class LeadTrackerCreate(_PipelineFieldsMixin):
     """Payload to create a new tracked lead."""
     company_name: str = Field(..., min_length=1, max_length=255, description="Company name")
     assigned_to: str | None = Field(default=None, description="Sales rep name (auto-bound to caller for reps)")
@@ -241,7 +273,7 @@ class LeadTrackerCreate(BaseModel):
         return _validate_linked_entity_type(v)
 
 
-class LeadTrackerUpdate(BaseModel):
+class LeadTrackerUpdate(_PipelineFieldsMixin):
     """Payload to update an existing tracked lead."""
     company_name: str | None = Field(default=None, min_length=1, max_length=255)
     contact_person: str | None = Field(default=None, max_length=255)
@@ -302,7 +334,7 @@ class LeadTrackerUpdate(BaseModel):
         return _validate_linked_entity_type(v)
 
 
-class TrackerActivityCreate(BaseModel):
+class TrackerActivityCreate(_PipelineFieldsMixin):
     """Payload to record activity on a tracked lead."""
     action: str = Field(..., min_length=1, description="Activity action taken")
     notes: str | None = Field(default=None, max_length=4000)

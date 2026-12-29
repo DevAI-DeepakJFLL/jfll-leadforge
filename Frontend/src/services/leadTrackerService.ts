@@ -17,12 +17,15 @@ import {
 } from '@/services/apiClient';
 export { createHttpError, extractResponseErrorDetail, isOfflineNetworkError };
 import {
+  ALL_PIPELINE_STATUS_BUCKETS,
   CLOSED_TRACKER_STATUSES,
   DuplicateCheckResponse,
   DuplicateLeadMatch,
   getTrackerStatusLabel,
   LeadTrackerCreatePayload,
   LeadTrackerFilterParams,
+  PIPELINE_STATUS_DEFAULT_REMARKS,
+  PipelineStatusBucket,
   LeadTrackerItem,
   LeadTrackerLogEntry,
   LeadTrackerUpdatePayload,
@@ -435,6 +438,8 @@ export function filterTrackedLeadsInMemory(
         (item.country && item.country.toLowerCase().includes(searchFilter)) ||
         (item.report_sent_to && item.report_sent_to.toLowerCase().includes(searchFilter)) ||
         (item.report_sent_branch && item.report_sent_branch.toLowerCase().includes(searchFilter)) ||
+        (item.pipeline_status && item.pipeline_status.toLowerCase().includes(searchFilter)) ||
+        (item.pipeline_remarks && item.pipeline_remarks.toLowerCase().includes(searchFilter)) ||
         item.branch.toLowerCase().includes(searchFilter) ||
         item.assigned_to.toLowerCase().includes(searchFilter);
 
@@ -823,6 +828,8 @@ export async function createTrackedLead(
     country: payload.country ?? null,
     report_sent_to: payload.report_sent_to ?? null,
     report_sent_branch: payload.report_sent_branch ?? null,
+    pipeline_status: payload.pipeline_status ?? null,
+    pipeline_remarks: payload.pipeline_remarks ?? null,
     created_by: session?.name || resolvedOwner,
     created_by_email: session?.email || repEmail,
     history: initialHistory,
@@ -1026,6 +1033,8 @@ export async function logTrackerActivity(
       payload.next_followup_date !== undefined ? payload.next_followup_date : existing.next_followup_date,
     report_sent_to: payload.report_sent_to || existing.report_sent_to || null,
     report_sent_branch: payload.report_sent_branch || existing.report_sent_branch || null,
+    pipeline_status: payload.pipeline_status || existing.pipeline_status || null,
+    pipeline_remarks: payload.pipeline_remarks || existing.pipeline_remarks || null,
     history: [...existing.history, entry],
     updated_at: nowIso,
   };
@@ -1079,6 +1088,88 @@ export async function deleteTrackedLead(id: string): Promise<boolean> {
   return deleted;
 }
 
+export interface ResolvedPipelineSummary {
+  pipelineStatus: PipelineStatusBucket;
+  primaryRemark: string;
+  extraNotes: string | null;
+  isOverridden: boolean;
+}
+
+function normalizePipelineBucket(raw?: string | null): PipelineStatusBucket | null {
+  if (!raw) return null;
+  const upper = raw.trim().toUpperCase();
+  if ((ALL_PIPELINE_STATUS_BUCKETS as readonly string[]).includes(upper)) {
+    return upper as PipelineStatusBucket;
+  }
+  return null;
+}
+
+function inferPipelineBucketFromLead(lead: LeadTrackerItem): PipelineStatusBucket {
+  switch (lead.status) {
+    case 'Meeting Scheduled':
+    case 'Won':
+      return 'HOT';
+    case 'Feedback Received':
+    case 'Trial Shipment':
+      return 'LUKEWARM';
+    case 'Quoted':
+    case 'Report Sent':
+      return 'PENDING';
+    case 'Closed / Lost':
+      return 'COLD';
+    case 'Assigned':
+    case 'Contacted':
+    case 'On Hold':
+    default:
+      return 'FOLLOW-UP';
+  }
+}
+
+function inferRemarkFromNotes(notes: string | null | undefined): string | null {
+  const clean = (notes || '').trim().toLowerCase();
+  if (!clean) return null;
+  if (clean.includes('kyc')) return 'KYC done';
+  if (clean.includes('no business')) return 'No business opportunity';
+  if (
+    clean.includes('not responding') ||
+    clean.includes('not answering') ||
+    clean.includes('ringing') ||
+    clean.includes('not connected')
+  ) {
+    return 'Not responding / Not answering';
+  }
+  if (clean.includes('re-started') || clean.includes('restarted')) {
+    return 'Re-started business';
+  }
+  if (clean.includes('not interested')) return 'Not interested (with reason)';
+  if (clean.includes('meeting done')) return 'Meeting done';
+  if (clean.includes('enquiry')) return 'Enquiry stage';
+  if (clean.includes('profile shared')) return 'Profile shared with customer';
+  return null;
+}
+
+/**
+ * Resolves a lead into its standardized Pipeline Status (PENDING, FOLLOW-UP, COLD, LUKEWARM, HOT)
+ * and structured Remark, honoring explicit rep/admin overrides and preserving free-text notes.
+ */
+export function resolvePipelineSummary(lead: LeadTrackerItem): ResolvedPipelineSummary {
+  const explicitStatus = normalizePipelineBucket(lead.pipeline_status);
+  const pipelineStatus = explicitStatus ?? inferPipelineBucketFromLead(lead);
+  const explicitRemark = (lead.pipeline_remarks || '').trim();
+  const feedback = (lead.feedback_notes || '').trim();
+  const primaryRemark =
+    explicitRemark || inferRemarkFromNotes(feedback) || PIPELINE_STATUS_DEFAULT_REMARKS[pipelineStatus];
+  const extraNotes =
+    feedback && feedback.toLowerCase() !== primaryRemark.toLowerCase() ? feedback : null;
+
+  return {
+    pipelineStatus,
+    primaryRemark,
+    extraNotes,
+    isOverridden: Boolean(explicitStatus || explicitRemark),
+  };
+}
+
 /**
  * Generates an Excel-compatible UTF-8 BOM RFC-4180 CSV Blob from Lead Status Tracker records.
  */
@@ -1090,6 +1181,8 @@ export function exportTrackedLeadsCsv(leads: LeadTrackerItem[]): Blob {
     'Coordinator Branch',
     'Mode',
     'Status',
+    'Pipeline Status',
+    'Pipeline Remarks',
     'Report Sent To',
     'Report Sent Branch',
     'Next Follow-up Date',
@@ -1104,26 +1197,34 @@ export function exportTrackedLeadsCsv(leads: LeadTrackerItem[]): Blob {
     'Contact Email',
   ];
 
-  const rows = leads.map((lead) => [
-    lead.company_name,
-    lead.country || '',
-    lead.assigned_to || '',
-    lead.branch || '',
-    lead.transport_mode || '',
-    getTrackerStatusLabel(lead.status),
-    lead.report_sent_to || '',
-    lead.report_sent_branch || '',
-    lead.next_followup_date || '',
-    lead.next_action || '',
-    lead.feedback_notes || '',
-    lead.lead_source || '',
-    lead.linked_entity_type || '',
-    lead.assigned_date || '',
-    lead.updated_at || '',
-    lead.contact_person || '',
-    lead.contact_phone || '',
-    lead.contact_email || '',
-  ]);
+  const rows = leads.map((lead) => {
+    const pipeline = resolvePipelineSummary(lead);
+    const csvRemark = pipeline.extraNotes
+      ? `${pipeline.primaryRemark} — ${pipeline.extraNotes}`
+      : pipeline.primaryRemark;
+    return [
+      lead.company_name,
+      lead.country || '',
+      lead.assigned_to || '',
+      lead.branch || '',
+      lead.transport_mode || '',
+      getTrackerStatusLabel(lead.status),
+      pipeline.pipelineStatus,
+      csvRemark,
+      lead.report_sent_to || '',
+      lead.report_sent_branch || '',
+      lead.next_followup_date || '',
+      lead.next_action || '',
+      lead.feedback_notes || '',
+      lead.lead_source || '',
+      lead.linked_entity_type || '',
+      lead.assigned_date || '',
+      lead.updated_at || '',
+      lead.contact_person || '',
+      lead.contact_phone || '',
+      lead.contact_email || '',
+    ];
+  });
 
   return createCsvBlob(headers, rows);
 }

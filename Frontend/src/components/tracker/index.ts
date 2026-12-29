@@ -1,5 +1,6 @@
 export * from './LeadStatusTrackerView';
 export * from './LeadTrackerTable';
+export * from './LeadTrackerPipelineTable';
 export * from './LeadTrackerDrawer';
 export * from './LeadTrackerKanban';
 export * from './LeadTrackerFilterSidebar';

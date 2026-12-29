@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS lead_tracker_items (
     country VARCHAR(100),
     report_sent_to VARCHAR(255),
     report_sent_branch VARCHAR(100),
+    pipeline_status VARCHAR(64),
+    pipeline_remarks VARCHAR(255),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     created_by VARCHAR(150) DEFAULT 'Tyra Theknath',
@@ -209,6 +211,10 @@ def _ensure_sqlite_tracker_columns(conn: Any) -> None:
             target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN report_sent_to TEXT;")
         if "report_sent_branch" not in existing:
             target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN report_sent_branch TEXT;")
+        if "pipeline_status" not in existing:
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN pipeline_status TEXT;")
+        if "pipeline_remarks" not in existing:
+            target_conn.execute("ALTER TABLE lead_tracker_items ADD COLUMN pipeline_remarks TEXT;")
 
         log_cols = {
             str(row[1]).lower()
@@ -235,6 +241,8 @@ def _ensure_pg_tracker_columns(
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS country VARCHAR(100);",
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS report_sent_to VARCHAR(255);",
         "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS report_sent_branch VARCHAR(100);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS pipeline_status VARCHAR(64);",
+        "ALTER TABLE lead_tracker_items ADD COLUMN IF NOT EXISTS pipeline_remarks VARCHAR(255);",
         "ALTER TABLE prospect_approach_logs ADD COLUMN IF NOT EXISTS report_sent_to VARCHAR(255);",
         "ALTER TABLE prospect_approach_logs ADD COLUMN IF NOT EXISTS report_sent_branch VARCHAR(100);",
     )

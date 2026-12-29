@@ -7,6 +7,7 @@ import {
   TrendingUp,
   LayoutList,
   Columns3,
+  TableProperties,
 } from 'lucide-react';
 import {
   CLOSED_TRACKER_STATUSES,
@@ -24,6 +25,7 @@ import {
 } from '@/services/leadTrackerService';
 import { triggerCsvDownload } from '@/utils/csv';
 import { LeadTrackerTable } from './LeadTrackerTable';
+import { LeadTrackerPipelineTable } from './LeadTrackerPipelineTable';
 import { LeadTrackerKanban } from './LeadTrackerKanban';
 import { LeadTrackerDrawer } from './LeadTrackerDrawer';
 import { LeadTrackerFilterSidebar } from './LeadTrackerFilterSidebar';
@@ -85,8 +87,8 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // View mode switcher: Table View vs Pipeline Board (Kanban)
-  const [viewMode, setViewMode] = useState<'table' | 'kanban'>('table');
+  // View mode switcher: Table View vs Pipeline Board (Kanban) vs Pipeline Status Summary
+  const [viewMode, setViewMode] = useState<'table' | 'kanban' | 'pipeline'>('table');
 
   // Sorting state
   const [sortBy, setSortBy] = useState<string>('updated_at');
@@ -489,7 +491,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
             <div
               role="tablist"
               aria-label="Tracker View Mode"
-              className="inline-flex p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium"
+              className="inline-flex flex-nowrap p-0.5 bg-slate-100 border border-slate-200 rounded-lg text-xs font-medium overflow-x-auto max-w-full"
             >
               <button
                 type="button"
@@ -497,13 +499,13 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 data-testid="view-toggle-table"
                 aria-selected={viewMode === 'table'}
                 onClick={() => setViewMode('table')}
-                className={`px-3 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   viewMode === 'table'
-                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <LayoutList className="w-3.5 h-3.5" />
+                <LayoutList className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Table View</span>
               </button>
               <button
@@ -512,14 +514,29 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
                 data-testid="view-toggle-kanban"
                 aria-selected={viewMode === 'kanban'}
                 onClick={() => setViewMode('kanban')}
-                className={`px-3 py-1 rounded-md transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   viewMode === 'kanban'
-                    ? 'bg-white text-slate-900 font-semibold shadow-2xs'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
                     : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
-                <Columns3 className="w-3.5 h-3.5" />
+                <Columns3 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Pipeline Board</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="view-toggle-pipeline"
+                aria-selected={viewMode === 'pipeline'}
+                onClick={() => setViewMode('pipeline')}
+                className={`relative px-3 py-1 rounded-md transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  viewMode === 'pipeline'
+                    ? 'bg-white text-slate-900 font-semibold shadow-2xs border-b-2 border-b-slate-900'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <TableProperties className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Pipeline Status</span>
               </button>
             </div>
           </div>
@@ -595,6 +612,21 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               sortOrder={sortOrder}
               onSortChange={handleSortChange}
               todayStr={todayStr}
+              emptyStateAction={
+                <button
+                  type="button"
+                  onClick={handleResetFilters}
+                  className="text-xs px-3 py-1.5 bg-blue-50 text-blue-700 font-semibold rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              }
+            />
+          ) : viewMode === 'pipeline' ? (
+            <LeadTrackerPipelineTable
+              leads={leads}
+              isLoading={isLoading}
+              onSelectLead={handleSelectLead}
               emptyStateAction={
                 <button
                   type="button"

@@ -18,6 +18,7 @@ import {
   Activity,
 } from 'lucide-react';
 import {
+  ALL_PIPELINE_STATUS_BUCKETS,
   ALL_ROUTING_TYPES,
   ALL_TRACKER_STATUSES,
   ALL_TRANSPORT_MODES,
@@ -26,6 +27,9 @@ import {
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   LeadTrackerUpdatePayload,
+  OTHER_PIPELINE_REMARKS,
+  PIPELINE_STATUS_DEFAULT_REMARKS,
+  PipelineStatusBucket,
   RoutingType,
   STANDARD_SALES_REPS,
   TrackerActivityCreatePayload,
@@ -153,6 +157,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const [nextFollowupDate, setNextFollowupDate] = useState(isEdit ? lead.next_followup_date || '' : '');
   const [nextAction, setNextAction] = useState(isEdit ? lead.next_action || '' : '');
   const [feedbackNotes, setFeedbackNotes] = useState(isEdit ? lead.feedback_notes || '' : '');
+  const [pipelineStatus, setPipelineStatus] = useState<string>(isEdit ? lead.pipeline_status || '' : '');
+  const [pipelineRemarks, setPipelineRemarks] = useState<string>(isEdit ? lead.pipeline_remarks || '' : '');
 
   // Quick touchpoint logger state
   const [touchAction, setTouchAction] = useState('Called customer');
@@ -198,6 +204,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       setNextFollowupDate(lead.next_followup_date || '');
       setNextAction(lead.next_action || '');
       setFeedbackNotes(lead.feedback_notes || '');
+      setPipelineStatus(lead.pipeline_status || '');
+      setPipelineRemarks(lead.pipeline_remarks || '');
     } else if (mode === 'create') {
       setCompanyName('');
       setCountry('');
@@ -218,6 +226,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       setNextFollowupDate('');
       setNextAction('');
       setFeedbackNotes('');
+      setPipelineStatus('');
+      setPipelineRemarks('');
     }
     setTouchNotes('');
     setTouchNewStatus('');
@@ -324,6 +334,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
           next_followup_date: nextFollowupDate || null,
           next_action: nextAction.trim() || null,
           feedback_notes: feedbackNotes.trim() || null,
+          pipeline_status: (pipelineStatus as PipelineStatusBucket) || null,
+          pipeline_remarks: pipelineRemarks.trim() || null,
           assigned_by: currentUser?.name || '',
         };
         const created = await createTrackedLead(payload);
@@ -349,6 +361,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
           next_followup_date: nextFollowupDate || null,
           next_action: nextAction.trim() || null,
           feedback_notes: feedbackNotes.trim() || null,
+          pipeline_status: (pipelineStatus as PipelineStatusBucket) || null,
+          pipeline_remarks: pipelineRemarks.trim() || null,
           ...(ownerChanged
             ? {
                 assigned_to: assignedTo,
@@ -689,6 +703,58 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                           {mode}
                         </option>
                       ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Pipeline Status & Standard Remarks */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div>
+                    <label htmlFor="drawer-pipeline-status" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Pipeline Status{' '}
+                      <span className="text-[10px] font-normal normal-case text-slate-500">(Optional)</span>
+                    </label>
+                    <select
+                      id="drawer-pipeline-status"
+                      value={pipelineStatus}
+                      onChange={(e) => setPipelineStatus(e.target.value)}
+                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                    >
+                      <option value="">Auto (Derived from stage &amp; notes)</option>
+                      {ALL_PIPELINE_STATUS_BUCKETS.map((bucket) => (
+                        <option key={bucket} value={bucket}>
+                          {bucket}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label htmlFor="drawer-pipeline-remarks" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Pipeline Remarks{' '}
+                      <span className="text-[10px] font-normal normal-case text-slate-500">(Optional)</span>
+                    </label>
+                    <select
+                      id="drawer-pipeline-remarks"
+                      value={pipelineRemarks}
+                      onChange={(e) => setPipelineRemarks(e.target.value)}
+                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                    >
+                      <option value="">Auto (Matching standard remark)</option>
+                      <optgroup label="Pipeline Status Remarks">
+                        {ALL_PIPELINE_STATUS_BUCKETS.map((bucket) => (
+                          <option key={bucket} value={PIPELINE_STATUS_DEFAULT_REMARKS[bucket]}>
+                            {PIPELINE_STATUS_DEFAULT_REMARKS[bucket]} ({bucket})
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Other Remarks">
+                        {OTHER_PIPELINE_REMARKS.map((remark) => (
+                          <option key={remark} value={remark}>
+                            {remark}
+                          </option>
+                        ))}
+                      </optgroup>
                     </select>
                   </div>
                 </div>

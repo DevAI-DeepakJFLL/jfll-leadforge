@@ -153,10 +153,12 @@ def _build_lead_filter_query(
                 LOWER(COALESCE(lead_source, '')) LIKE ? OR
                 LOWER(COALESCE(country, '')) LIKE ? OR
                 LOWER(COALESCE(report_sent_to, '')) LIKE ? OR
-                LOWER(COALESCE(report_sent_branch, '')) LIKE ?
+                LOWER(COALESCE(report_sent_branch, '')) LIKE ? OR
+                LOWER(COALESCE(pipeline_status, '')) LIKE ? OR
+                LOWER(COALESCE(pipeline_remarks, '')) LIKE ?
             )"""
         )
-        params.extend([term, term, term, term, term, term, term, term, term])
+        params.extend([term] * 11)
 
     where_sql = " AND ".join(clauses)
     is_desc = order.strip().lower() == "desc"
@@ -265,6 +267,8 @@ def init_db(db_path: Path | str | None = None) -> None:
                         country TEXT,
                         report_sent_to TEXT,
                         report_sent_branch TEXT,
+                        pipeline_status TEXT,
+                        pipeline_remarks TEXT,
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL,
                         created_by TEXT DEFAULT 'Tyra Theknath',
@@ -511,6 +515,7 @@ def _write_lead_to_dsql(
             next_action, quote_date, rate_validity_date, rate_validity_days,
             target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
             country, report_sent_to, report_sent_branch,
+            pipeline_status, pipeline_remarks,
             created_at, updated_at, created_by, created_by_email, is_archived
         ) VALUES (
             ?, ?, ?, ?, ?,
@@ -519,6 +524,7 @@ def _write_lead_to_dsql(
             ?, ?, ?, ?,
             ?, ?, ?, ?,
             ?, ?, ?,
+            ?, ?,
             ?, ?, ?, ?, ?
         ) ON CONFLICT (id) DO UPDATE SET
             company_name = EXCLUDED.company_name,
@@ -546,6 +552,8 @@ def _write_lead_to_dsql(
             country = EXCLUDED.country,
             report_sent_to = EXCLUDED.report_sent_to,
             report_sent_branch = EXCLUDED.report_sent_branch,
+            pipeline_status = EXCLUDED.pipeline_status,
+            pipeline_remarks = EXCLUDED.pipeline_remarks,
             updated_at = EXCLUDED.updated_at,
             created_by = EXCLUDED.created_by,
             created_by_email = EXCLUDED.created_by_email,
@@ -579,6 +587,8 @@ def _write_lead_to_dsql(
             lead_data.get("country"),
             lead_data.get("report_sent_to"),
             lead_data.get("report_sent_branch"),
+            lead_data.get("pipeline_status"),
+            lead_data.get("pipeline_remarks"),
             lead_data.get("created_at") or datetime.now(UTC).isoformat(),
             lead_data.get("updated_at") or datetime.now(UTC).isoformat(),
             lead_data.get("created_by", "Tyra Theknath"),
@@ -731,6 +741,8 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
         ),
         "report_sent_to": lead_data.get("report_sent_to"),
         "report_sent_branch": lead_data.get("report_sent_branch"),
+        "pipeline_status": lead_data.get("pipeline_status"),
+        "pipeline_remarks": lead_data.get("pipeline_remarks"),
         "created_at": created_at,
         "updated_at": updated_at,
         "created_by": created_by,
@@ -805,6 +817,7 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         next_action, quote_date, rate_validity_date, rate_validity_days,
                         target_shipment_date, linked_entity_type, linked_entity_id, lead_source,
                         country, report_sent_to, report_sent_branch,
+                        pipeline_status, pipeline_remarks,
                         created_at, updated_at, created_by, created_by_email, is_archived
                     ) VALUES (
                         ?, ?, ?, ?, ?,
@@ -813,6 +826,7 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         ?, ?, ?, ?,
                         ?, ?, ?, ?,
                         ?, ?, ?,
+                        ?, ?,
                         ?, ?, ?, ?, ?
                     )
                     """,
@@ -843,6 +857,8 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
                         lead_record["country"],
                         lead_record["report_sent_to"],
                         lead_record["report_sent_branch"],
+                        lead_record["pipeline_status"],
+                        lead_record["pipeline_remarks"],
                         lead_record["created_at"],
                         lead_record["updated_at"],
                         lead_record["created_by"],
@@ -926,6 +942,7 @@ def update_lead(
         "next_action", "quote_date", "rate_validity_date", "rate_validity_days",
         "target_shipment_date", "linked_entity_type", "linked_entity_id", "lead_source",
         "country", "report_sent_to", "report_sent_branch",
+        "pipeline_status", "pipeline_remarks",
         "is_archived",
     }
 
@@ -1145,12 +1162,10 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
             if clean_feedback_notes and update_lead_notes:
                 updates.append("feedback_notes = ?")
                 params_pg.append(clean_feedback_notes)
-            if activity_data.get("report_sent_to"):
-                updates.append("report_sent_to = ?")
-                params_pg.append(str(activity_data["report_sent_to"]).strip())
-            if activity_data.get("report_sent_branch"):
-                updates.append("report_sent_branch = ?")
-                params_pg.append(str(activity_data["report_sent_branch"]).strip())
+            for col in ("report_sent_to", "report_sent_branch", "pipeline_status", "pipeline_remarks"):
+                if activity_data.get(col):
+                    updates.append(f"{col} = ?")
+                    params_pg.append(str(activity_data[col]).strip())
             params_pg.append(lead_id)
             tx.execute(
                 f"UPDATE lead_tracker_items SET {', '.join(updates)} WHERE id = ?",
@@ -1215,13 +1230,10 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
                     updates.append("feedback_notes = ?")
                     params.append(clean_feedback_notes)
 
-                if activity_data.get("report_sent_to"):
-                    updates.append("report_sent_to = ?")
-                    params.append(str(activity_data["report_sent_to"]).strip())
-
-                if activity_data.get("report_sent_branch"):
-                    updates.append("report_sent_branch = ?")
-                    params.append(str(activity_data["report_sent_branch"]).strip())
+                for col in ("report_sent_to", "report_sent_branch", "pipeline_status", "pipeline_remarks"):
+                    if activity_data.get(col):
+                        updates.append(f"{col} = ?")
+                        params.append(str(activity_data[col]).strip())
 
                 params.append(lead_id)
                 conn.execute(

@@ -1178,4 +1178,70 @@ def test_deduplicate_per_user_tracker_rows_and_preserve_other_reps(tmp_path):
     assert snehal_rows[0]["report_sent_branch"] == "Mumbai"
 
 
+def test_pipeline_status_and_remarks_persist_via_create_and_patch(tmp_path, monkeypatch):
+    """Creating and updating a tracked lead persists explicit pipeline_status and pipeline_remarks across SQLite & DSQL schemas."""
+    import sqlite3
+
+    from fastapi.testclient import TestClient
+
+    from src.api.auth import create_token
+    from src.api.dsql_schema import init_dsql_tables
+    from src.api.lead_tracker_db import init_db
+    from src.api.main import app
+
+    db_file = tmp_path / "tracker_pipeline_fields.db"
+    init_db(db_file)
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(db_file))
+
+    tok, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+    client = TestClient(app)
+
+    create_res = client.post(
+        "/api/v1/lead-tracker",
+        json={
+            "company_name": "ALEMBIC PHARMACEUTICALS LTD",
+            "branch": "Gujarat",
+            "status": "Report Sent",
+            "pipeline_status": "PENDING",
+            "pipeline_remarks": "Profile shared with customer",
+        },
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert create_res.status_code == 201
+    created = create_res.json()
+    assert created["pipeline_status"] == "PENDING"
+    assert created["pipeline_remarks"] == "Profile shared with customer"
+
+    patch_res = client.patch(
+        f"/api/v1/lead-tracker/{created['id']}",
+        json={
+            "status": "Meeting Scheduled",
+            "pipeline_status": "HOT",
+            "pipeline_remarks": "Meeting done",
+        },
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert patch_res.status_code == 200
+    updated = patch_res.json()
+    assert updated["pipeline_status"] == "HOT"
+    assert updated["pipeline_remarks"] == "Meeting done"
+
+    list_res = client.get(
+        "/api/v1/lead-tracker",
+        params={"search": "Meeting done"},
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert list_res.status_code == 200
+    assert [row["id"] for row in list_res.json()] == [created["id"]]
+
+    # Verify DSQL DDL also creates pipeline_status & pipeline_remarks columns cleanly
+    mem_conn = sqlite3.connect(":memory:")
+    init_dsql_tables(mem_conn)
+    cols = {r[1] for r in mem_conn.execute("PRAGMA table_info(lead_tracker_items)").fetchall()}
+    assert "pipeline_status" in cols
+    assert "pipeline_remarks" in cols
+    mem_conn.close()
+
+
+
 

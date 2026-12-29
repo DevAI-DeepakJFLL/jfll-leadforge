@@ -5,6 +5,7 @@ import {
   LeadStatusTrackerView,
   LeadTrackerFilterSidebar,
   LeadTrackerTable,
+  LeadTrackerPipelineTable,
   LeadTrackerDrawer,
   QuickAddLeadModal,
   getStatusStyle,
@@ -13,6 +14,7 @@ import {
   exportTrackedLeadsCsv,
   filterTrackedLeadsInMemory,
   computeTrackerKPIsInMemory,
+  resolvePipelineSummary,
   resetTrackerLocalCache,
   seedTrackerLocalCacheForTesting,
 } from '@/services/leadTrackerService';
@@ -1184,6 +1186,228 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(csvText).toContain('Report Generated');
       expect(csvText).toContain('Maira Carrara');
       expect(csvText).toContain('Delhi NCR');
+    });
+
+    it('derives Pipeline Status & Remarks automatically and respects explicit overrides', () => {
+      const pendingLead = resolvePipelineSummary({
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        status: 'Report Sent',
+        feedback_notes: 'Shared Mumbai team rate deck',
+        pipeline_status: null,
+        pipeline_remarks: null,
+      });
+      expect(pendingLead.pipelineStatus).toBe('PENDING');
+      expect(pendingLead.primaryRemark).toBe('Profile shared with customer');
+      expect(pendingLead.extraNotes).toBe('Shared Mumbai team rate deck');
+
+      const followupLead = resolvePipelineSummary({
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        status: 'On Hold',
+        feedback_notes: 'Client ringing, not answering call',
+        pipeline_status: null,
+        pipeline_remarks: null,
+      });
+      expect(followupLead.pipelineStatus).toBe('FOLLOW-UP');
+      expect(followupLead.primaryRemark).toBe('Not responding / Not answering');
+
+      const hotLead = resolvePipelineSummary({
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        status: 'Meeting Scheduled',
+        feedback_notes: null,
+        pipeline_status: null,
+        pipeline_remarks: null,
+      });
+      expect(hotLead.pipelineStatus).toBe('HOT');
+      expect(hotLead.primaryRemark).toBe('Meeting done');
+
+      const overrideLead = resolvePipelineSummary({
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        status: 'Contacted',
+        feedback_notes: 'Initial intro',
+        pipeline_status: 'LUKEWARM',
+        pipeline_remarks: 'Enquiry stage',
+      });
+      expect(overrideLead.pipelineStatus).toBe('LUKEWARM');
+      expect(overrideLead.primaryRemark).toBe('Enquiry stage');
+      expect(overrideLead.isOverridden).toBe(true);
+    });
+
+    it('switches to narrow 5-column Pipeline Status view, filters by bucket, and exports pipeline columns to CSV', async () => {
+      const pipeLeads: LeadTrackerItem[] = [
+        {
+          ...MOCK_TRACKER_STARTER_LEADS[0],
+          id: 'trk_pipe_1',
+          company_name: 'APEX EXPORTS INDIA',
+          country: 'Turkey',
+          assigned_to: 'Snehal Birje',
+          branch: 'Mumbai',
+          status: 'Meeting Scheduled',
+          feedback_notes: 'Decision maker met on Tuesday',
+          pipeline_status: 'HOT',
+          pipeline_remarks: 'Meeting done',
+        },
+        {
+          ...MOCK_TRACKER_STARTER_LEADS[0],
+          id: 'trk_pipe_2',
+          company_name: 'BETA PHARMA LTD',
+          country: 'Brazil',
+          assigned_to: 'Akash Dhara',
+          branch: 'Mumbai',
+          status: 'Report Sent',
+          feedback_notes: 'Shared JFLL deck',
+          pipeline_status: null,
+          pipeline_remarks: null,
+        },
+      ];
+      seedTrackerLocalCacheForTesting(pipeLeads);
+      globalThis.fetch = vi.fn(async () =>
+        new Response(JSON.stringify(pipeLeads), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      ) as typeof fetch;
+
+      const view = renderInteractive(LeadStatusTrackerView, {
+        currentUser: {
+          email: 'deepak@jfll.com',
+          name: 'Deepak Naidu',
+          role: 'Tech Lead',
+          token: 'admin-token',
+        },
+      });
+      await flush();
+
+      const pipelineTab = findElements(
+        view.getTree(),
+        (el) => el.props?.['data-testid'] === 'view-toggle-pipeline'
+      )[0];
+      expect(pipelineTab).toBeDefined();
+
+      pipelineTab.props.onClick();
+      await flush();
+
+      const pipelineCompEl = findElements(
+        view.getTree(),
+        (el) => el.type === LeadTrackerPipelineTable
+      )[0];
+      expect(pipelineCompEl).toBeDefined();
+
+      const pipeTable = renderInteractive(LeadTrackerPipelineTable, {
+        leads: pipelineCompEl.props.leads,
+        isLoading: pipelineCompEl.props.isLoading,
+        onSelectLead: pipelineCompEl.props.onSelectLead,
+      });
+
+      const viewText = extractText(pipeTable.getTree());
+      expect(viewText).toContain('Company Name');
+      expect(viewText).toContain('Country');
+      expect(viewText).toContain('Rep');
+      expect(viewText).toContain('Pipeline Status');
+      expect(viewText).toContain('Remarks');
+      expect(viewText).toContain('APEX EXPORTS INDIA');
+      expect(viewText).toContain('BETA PHARMA LTD');
+      expect(viewText).toContain('Meeting done');
+      expect(viewText).toContain('Profile shared with customer');
+
+      // Filter down to HOT leads using the bucket pill strip
+      const hotFilterPill = findElements(
+        pipeTable.getTree(),
+        (el) => el.props?.['data-testid'] === 'pipeline-bucket-HOT'
+      )[0];
+      expect(hotFilterPill).toBeDefined();
+      hotFilterPill.props.onClick();
+      await flush();
+
+      const filteredText = extractText(pipeTable.getTree());
+      expect(filteredText).toContain('APEX EXPORTS INDIA');
+      expect(filteredText).not.toContain('BETA PHARMA LTD');
+      pipeTable.unmount();
+
+      const csvBlob = exportTrackedLeadsCsv([
+        {
+          ...MOCK_TRACKER_STARTER_LEADS[0],
+          company_name: 'APEX EXPORTS INDIA',
+          status: 'Meeting Scheduled',
+          pipeline_status: 'HOT',
+          pipeline_remarks: 'Meeting done',
+        },
+      ]);
+      const csvText = await csvBlob.text();
+      expect(csvText).toContain('Pipeline Status');
+      expect(csvText).toContain('Pipeline Remarks');
+      expect(csvText).toContain('HOT');
+      expect(csvText).toContain('Meeting done');
+
+      view.unmount();
+    });
+
+    it('renders and persists Pipeline Status and Pipeline Remarks controls in LeadTrackerDrawer', async () => {
+      let patchPayload: any = null;
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === 'PATCH' && url.includes('/api/v1/lead-tracker/trk_pipe_edit')) {
+          patchPayload = JSON.parse(String(init.body));
+          return new Response(
+            JSON.stringify({
+              ...MOCK_TRACKER_STARTER_LEADS[0],
+              id: 'trk_pipe_edit',
+              ...patchPayload,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      const drawer = renderInteractive(LeadTrackerDrawer, {
+        isOpen: true,
+        mode: 'edit',
+        lead: {
+          ...MOCK_TRACKER_STARTER_LEADS[0],
+          id: 'trk_pipe_edit',
+          company_name: 'DELTA FREIGHT CO',
+          status: 'Contacted',
+          pipeline_status: null,
+          pipeline_remarks: null,
+        },
+        onClose: vi.fn(),
+        currentUser: { email: 'snehal.birje@jfll.com', name: 'Snehal Birje', role: 'Commercial' },
+      });
+
+      const detailsTab = findElements(
+        drawer.getTree(),
+        (el) => el.type === 'button' && extractText(el).includes('Lead Details')
+      )[0];
+      expect(detailsTab).toBeDefined();
+      detailsTab.props.onClick();
+      await flush();
+
+      const pipeStatusSelect = findElements(
+        drawer.getTree(),
+        (el) => el.props?.id === 'drawer-pipeline-status'
+      )[0];
+      const pipeRemarkSelect = findElements(
+        drawer.getTree(),
+        (el) => el.props?.id === 'drawer-pipeline-remarks'
+      )[0];
+      expect(pipeStatusSelect).toBeDefined();
+      expect(pipeRemarkSelect).toBeDefined();
+
+      pipeStatusSelect.props.onChange({ target: { value: 'LUKEWARM' } });
+      pipeRemarkSelect.props.onChange({ target: { value: 'Enquiry stage' } });
+      await flush();
+
+      const formEl = findElements(drawer.getTree(), (el) => el.type === 'form')[0];
+      await formEl.props.onSubmit({ preventDefault: () => {} });
+      await flush();
+
+      expect(patchPayload).toBeTruthy();
+      expect(patchPayload.pipeline_status).toBe('LUKEWARM');
+      expect(patchPayload.pipeline_remarks).toBe('Enquiry stage');
+      drawer.unmount();
     });
   });
 });
