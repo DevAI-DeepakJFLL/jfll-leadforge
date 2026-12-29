@@ -1048,11 +1048,18 @@ def test_lead_tracker_country_and_report_sent_fields_and_backfill(tmp_path, monk
     assert res_bra.status_code == 201
     assert res_bra.json()["country"] == "Brazil"
 
-    # 3. Sort by country ascending
+    # 3. Sort by country ascending & filter by report_sent_branch
     res_sorted = client.get("/api/v1/lead-tracker?sort_by=country&order=asc", headers=h_deepak)
     assert res_sorted.status_code == 200
     countries = [r["country"] for r in res_sorted.json() if r.get("country")]
     assert countries == sorted(countries, key=lambda s: s.lower())
+
+    res_branch = client.get("/api/v1/lead-tracker?report_sent_branch=Mumbai", headers=h_deepak)
+    assert res_branch.status_code == 200
+    branch_rows = res_branch.json()
+    assert len(branch_rows) == 1
+    assert branch_rows[0]["company_name"] == "Euro Pharma Logistics GmbH"
+    assert branch_rows[0]["report_sent_branch"] == "Mumbai"
 
     # 4. Idempotent country backfill populates existing blank rows
     legacy_hot = create_lead(
@@ -1100,6 +1107,75 @@ def test_datamyne_country_index_recovers_after_transient_failure_and_uses_split_
         assert resolve_entity_country("datamyne", "dm-val-00228", None) == "India"
     finally:
         clear_entity_country_cache()
+
+
+def test_deduplicate_per_user_tracker_rows_and_preserve_other_reps(tmp_path):
+    """Deduplication removes same-user duplicate company rows while keeping peer reps' rows intact."""
+    from src.api.lead_tracker_db import (
+        create_lead,
+        deduplicate_per_user_tracker_rows,
+        get_all_leads,
+        init_db,
+    )
+
+    db_file = tmp_path / "tracker_dedup.db"
+    init_db(db_file)
+
+    # Duplicate Won rows for Snehal Birje (one older with country, one newer without country)
+    create_lead(
+        {
+            "company_name": "R.S. ENTERPRISES",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "status": "Won",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm-val-00326",
+            "country": "India",
+            "report_sent_to": "Rajesh Shah",
+            "report_sent_branch": "Mumbai",
+            "updated_at": "2026-12-21T05:40:00+00:00",
+        },
+        db_path=db_file,
+    )
+    create_lead(
+        {
+            "company_name": "R.S. ENTERPRISES",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "",
+            "status": "Won",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm-val-00326",
+            "country": None,
+            "updated_at": "2026-12-28T10:00:00+00:00",
+        },
+        db_path=db_file,
+    )
+    # Peer rep's row for the same company must NOT be removed
+    create_lead(
+        {
+            "company_name": "R.S. ENTERPRISES",
+            "assigned_to": "Akash Dhara",
+            "assigned_to_email": "akash.dhara@jfll.com",
+            "status": "Quoted",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm-val-00326",
+            "country": "India",
+        },
+        db_path=db_file,
+    )
+
+    archived_count = deduplicate_per_user_tracker_rows(db_path=db_file)
+    assert archived_count == 1
+    assert deduplicate_per_user_tracker_rows(db_path=db_file) == 0
+
+    all_rows = get_all_leads(db_path=db_file)
+    snehal_rows = [r for r in all_rows if r["assigned_to_email"] == "snehal.birje@jfll.com"]
+    akash_rows = [r for r in all_rows if r["assigned_to_email"] == "akash.dhara@jfll.com"]
+    assert len(snehal_rows) == 1
+    assert len(akash_rows) == 1
+    assert snehal_rows[0]["country"] == "India"
+    assert snehal_rows[0]["report_sent_to"] == "Rajesh Shah"
+    assert snehal_rows[0]["report_sent_branch"] == "Mumbai"
 
 
 

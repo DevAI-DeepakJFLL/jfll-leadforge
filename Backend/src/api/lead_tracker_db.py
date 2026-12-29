@@ -101,6 +101,7 @@ def _append_owner_scope_clauses(
 def _build_lead_filter_query(
     *,
     branch: str | None = None,
+    report_sent_branch: str | None = None,
     assigned_to: str | None = None,
     status_filter: str | None = None,
     search: str | None = None,
@@ -119,6 +120,10 @@ def _build_lead_filter_query(
     if branch and branch != "All":
         clauses.append("LOWER(branch) = LOWER(?)")
         params.append(branch.strip())
+
+    if report_sent_branch and report_sent_branch.strip().lower() != "all":
+        clauses.append("LOWER(TRIM(COALESCE(report_sent_branch, ''))) = LOWER(TRIM(?))")
+        params.append(report_sent_branch.strip())
 
     if assigned_to and assigned_to != "All":
         term = f"%{assigned_to.strip().lower()}%"
@@ -361,6 +366,7 @@ def get_activities_for_lead(
 
 def get_all_leads(
     branch: str | None = None,
+    report_sent_branch: str | None = None,
     assigned_to: str | None = None,
     status_filter: str | None = None,
     search: str | None = None,
@@ -378,6 +384,7 @@ def get_all_leads(
     use_dsql = _use_dsql_authoritative(db_path)
     sql, params = _build_lead_filter_query(
         branch=branch,
+        report_sent_branch=report_sent_branch,
         assigned_to=assigned_to,
         status_filter=status_filter,
         search=search,
@@ -1659,3 +1666,145 @@ def backfill_missing_lead_countries(db_path: Path | str | None = None) -> int:
                     logger.debug("DSQL country backfill sync notice for %s: %s", lid, err)
 
     return len(updates)
+
+
+def deduplicate_per_user_tracker_rows(db_path: Path | str | None = None) -> int:
+    """Idempotently archives duplicate active rows for the same owner and company, merging metadata."""
+    use_dsql = _use_dsql_authoritative(db_path)
+    archived_false = bool_literal(False, use_dsql=use_dsql)
+    rows = store_fetch_all(
+        f"""
+        SELECT * FROM lead_tracker_items
+        WHERE is_archived = {archived_false}
+        ORDER BY updated_at DESC, created_at DESC
+        """,
+        [],
+        use_dsql=use_dsql,
+        sqlite_connect=lambda: get_db_connection(db_path),
+    )
+    if not rows:
+        return 0
+
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        raw_email = (row.get("assigned_to_email") or "").strip().lower()
+        raw_name = (row.get("assigned_to") or "").strip().lower()
+        owner_key = raw_email or SALES_REP_EMAILS.get(raw_name, "") or raw_name
+        comp_key = " ".join((row.get("company_name") or "").strip().lower().split())
+        if not owner_key or not comp_key:
+            continue
+        groups.setdefault((owner_key, comp_key), []).append(dict(row))
+
+    merge_fields = (
+        "country",
+        "report_sent_to",
+        "report_sent_branch",
+        "feedback_notes",
+        "next_followup_date",
+        "next_action",
+        "contact_person",
+        "contact_phone",
+        "contact_email",
+        "linked_entity_id",
+        "lead_source",
+    )
+    actions: list[tuple[str, dict[str, Any], list[str]]] = []
+
+    for (owner_key, _comp_key), group in groups.items():
+        if len(group) < 2:
+            continue
+        ranked = sorted(
+            group,
+            key=lambda r: (
+                bool((r.get("report_sent_to") or "").strip() or (r.get("report_sent_branch") or "").strip()),
+                bool((r.get("country") or "").strip()),
+                str(r.get("status") or "") == "Won",
+                bool((r.get("assigned_to_email") or "").strip()),
+                str(r.get("updated_at") or ""),
+                str(r.get("created_at") or ""),
+                str(r.get("id") or ""),
+            ),
+            reverse=True,
+        )
+        keeper = ranked[0]
+        dups = ranked[1:]
+        keeper_patch: dict[str, Any] = {}
+        if not (keeper.get("assigned_to_email") or "").strip() and "@" in owner_key:
+            keeper_patch["assigned_to_email"] = owner_key
+        for field in merge_fields:
+            if not str(keeper.get(field) or "").strip():
+                for dup in dups:
+                    val = dup.get(field)
+                    if str(val or "").strip():
+                        keeper_patch[field] = val
+                        break
+        dup_ids = [str(d["id"]) for d in dups if d.get("id")]
+        if dup_ids:
+            actions.append((str(keeper["id"]), keeper_patch, dup_ids))
+
+    if not actions:
+        return 0
+
+    now_iso = datetime.now(UTC).isoformat()
+    archived_true = bool_literal(True, use_dsql=use_dsql)
+
+    if use_dsql:
+        from src.api.dsql_client import run_dsql_transaction
+
+        archived_count = 0
+        chunk_size = 15
+        for start in range(0, len(actions), chunk_size):
+            batch = actions[start : start + chunk_size]
+
+            def _tx_dedup(tx: Any, ops: list[tuple[str, dict[str, Any], list[str]]] = batch) -> int:
+                cnt = 0
+                for keeper_id, patch, dup_ids in ops:
+                    if patch:
+                        sets = [f"{col} = ?" for col in patch] + ["updated_at = ?"]
+                        params = [*patch.values(), now_iso, keeper_id]
+                        tx.execute(
+                            f"UPDATE lead_tracker_items SET {', '.join(sets)} WHERE id = ?",
+                            tuple(params),
+                        )
+                    for did in dup_ids:
+                        tx.execute(
+                            "UPDATE lead_tracker_activities SET lead_id = ? WHERE lead_id = ?",
+                            (keeper_id, did),
+                        )
+                        tx.execute(
+                            f"UPDATE lead_tracker_items SET is_archived = {archived_true}, updated_at = ? WHERE id = ?",
+                            (now_iso, did),
+                        )
+                        cnt += 1
+                return cnt
+
+            archived_count += int(run_dsql_transaction(_tx_dedup))
+        return archived_count
+
+    archived_count = 0
+    with _DB_LOCK:
+        conn = get_db_connection(db_path)
+        try:
+            with conn:
+                for keeper_id, patch, dup_ids in actions:
+                    if patch:
+                        sets = [f"{col} = ?" for col in patch] + ["updated_at = ?"]
+                        params = [*patch.values(), now_iso, keeper_id]
+                        conn.execute(
+                            f"UPDATE lead_tracker_items SET {', '.join(sets)} WHERE id = ?",
+                            tuple(params),
+                        )
+                    for did in dup_ids:
+                        conn.execute(
+                            "UPDATE lead_tracker_activities SET lead_id = ? WHERE lead_id = ?",
+                            (keeper_id, did),
+                        )
+                        conn.execute(
+                            f"UPDATE lead_tracker_items SET is_archived = {archived_true}, updated_at = ? WHERE id = ?",
+                            (now_iso, did),
+                        )
+                        archived_count += 1
+        finally:
+            conn.close()
+
+    return archived_count

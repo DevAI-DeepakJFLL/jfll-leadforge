@@ -1195,6 +1195,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         resolve_entity_country,
         update_lead,
     )
+    from src.api.lead_tracker_seeder import SALES_REP_EMAILS
     from src.api.relational_store import bool_literal
     from src.api.relational_store import fetch_all as store_fetch_all
 
@@ -1312,8 +1313,8 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
     existing_rows = store_fetch_all(
         f"""
-        SELECT id, status, linked_entity_type, linked_entity_id, company_name, assigned_to_email,
-               report_sent_to, report_sent_branch
+        SELECT id, status, linked_entity_type, linked_entity_id, company_name,
+               assigned_to, assigned_to_email, report_sent_to, report_sent_branch
         FROM lead_tracker_items
         WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
         """,
@@ -1325,6 +1326,8 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
     existing_by_company: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     for er in existing_rows or []:
         oe = str(er.get("assigned_to_email") or "").strip().lower()
+        if not oe:
+            oe = SALES_REP_EMAILS.get(str(er.get("assigned_to") or "").strip().lower(), "")
         if not oe:
             continue
         row_info = (
@@ -1372,8 +1375,10 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 update_lead(lead_id=existing_id, update_data=patch, db_path=db_path)
                 created_count += 1
             continue
+        deterministic_id = f"trk_{uuid.uuid5(uuid.NAMESPACE_DNS, f'tracker-backfill:{et}:{eid}:{u_email}').hex[:12]}"
         created_lead = create_lead(
             lead_data={
+                "id": deterministic_id,
                 "company_name": clean_company,
                 "assigned_to": entry["user_name"],
                 "assigned_to_email": u_email,

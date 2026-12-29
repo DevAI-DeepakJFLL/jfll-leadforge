@@ -3,12 +3,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import {
   LeadStatusTrackerView,
+  LeadTrackerFilterSidebar,
   LeadTrackerTable,
   LeadTrackerDrawer,
   QuickAddLeadModal,
   getStatusStyle,
 } from '@/components/tracker';
 import {
+  exportTrackedLeadsCsv,
   filterTrackedLeadsInMemory,
   computeTrackerKPIsInMemory,
   resetTrackerLocalCache,
@@ -83,15 +85,19 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       );
 
       expect(html).toContain('Company Name');
+      expect(html).toContain('Country');
       expect(html).toContain('Rep &amp; Branch');
-      expect(html).toContain('Mode &amp; Routing');
-      expect(html).toContain('Contact Person');
+      expect(html).toContain('<span>Mode</span>');
+      expect(html).not.toContain('Mode &amp; Routing');
+      expect(html).not.toContain('Contact Person');
       expect(html).toContain('Status');
+      expect(html).toContain('Report Sent To');
+      expect(html).toContain('Report Sent Branch');
       expect(html).toContain('Follow-up &amp; Cadence');
       expect(html).toContain('Actions');
     });
 
-    it('renders company rows with entity badges, mode, and routing pill', () => {
+    it('renders company rows with entity badges and transport mode without routing or contact column', () => {
       const html = renderToString(
         <LeadTrackerTable
           leads={mockLeads}
@@ -105,9 +111,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('Edward');
       expect(html).toContain('Mumbai');
       expect(html).toContain('Ocean FCL');
-      expect(html).toContain('Freehand');
-      expect(html).toContain('Trith Amrania');
-      expect(html).toContain('+91 98200 11223');
+      expect(html).not.toContain('Freehand');
+      expect(html).not.toContain('Trith Amrania');
       expect(html).toContain('Send revised quotation with volume discount');
 
       // Company 2
@@ -115,8 +120,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('Datamyne');
       expect(html).toContain('Tasneem');
       expect(html).toContain('Air Freight');
-      expect(html).toContain('Nominated');
-      expect(html).toContain('Sanjay Gupta');
+      expect(html).not.toContain('Nominated');
+      expect(html).not.toContain('Sanjay Gupta');
     });
 
     it('renders overdue badge in red when followup date is prior to today', () => {
@@ -1008,7 +1013,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(quickAddHtml).toContain('Country');
     });
 
-    it('shows Report Sent To and Report Branch columns and Drawer fields for DataMyne records in any stage', () => {
+    it('shows Report Sent To and Report Sent Branch columns and Drawer fields for DataMyne records in any stage', () => {
       const datamyneLead = {
         ...MOCK_TRACKER_STARTER_LEADS[0],
         id: 'trk_dm_cols_1',
@@ -1024,7 +1029,42 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
         <LeadTrackerTable leads={[datamyneLead]} onSelectLead={() => {}} />
       );
       expect(tableHtml).toContain('Report Sent To');
-      expect(tableHtml).toContain('Report Branch');
+      expect(tableHtml).toContain('Report Sent Branch');
+      expect(tableHtml).not.toContain('<span>Report Branch</span>');
+
+      const sidebarViewHtml = renderToString(<LeadStatusTrackerView />);
+      expect(sidebarViewHtml).toContain('Report Sent Branch');
+
+      const expandedSidebarHtml = renderToString(
+        <LeadTrackerFilterSidebar
+          selectedRep="All"
+          onSelectRep={() => {}}
+          selectedStatus="All"
+          onSelectStatus={() => {}}
+          isOverdueOnly={false}
+          onToggleOverdueOnly={() => {}}
+          selectedReportSentBranch="Mumbai"
+          onSelectReportSentBranch={() => {}}
+          searchQuery=""
+          onSearchChange={() => {}}
+          onResetFilters={() => {}}
+          activeFilterCount={1}
+          kpis={{ total_leads: 0, active_leads: 0, quoted_leads: 0, won_leads: 0, overdue_leads: 0 }}
+          leads={[{ ...datamyneLead, report_sent_branch: 'Mumbai' }]}
+        />
+      );
+      expect(expandedSidebarHtml).toContain('All Report Branches');
+      expect(expandedSidebarHtml).toContain('Delhi NCR');
+
+      const filtered = filterTrackedLeadsInMemory(
+        [
+          { ...datamyneLead, id: '1', report_sent_branch: 'Mumbai' },
+          { ...datamyneLead, id: '2', report_sent_branch: 'Delhi NCR' },
+          { ...datamyneLead, id: '3', report_sent_branch: null },
+        ],
+        { report_sent_branch: 'Delhi NCR' }
+      );
+      expect(filtered.map((l) => l.id)).toEqual(['2']);
 
       const drawerHtml = renderToString(
         <LeadTrackerDrawer
@@ -1109,6 +1149,41 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(patchPayload.report_sent_to).toBe('Ahmet Yilmaz');
       expect(patchPayload.report_sent_branch).toBe('Vizag Desk');
       drawer.unmount();
+    });
+
+    it('renders Export CSV button in LeadStatusTrackerView and exports Excel-ready CSV via exportTrackedLeadsCsv', async () => {
+      const html = renderToString(
+        <LeadStatusTrackerView
+          currentUser={{
+            email: 'snehal.birje@jfll.com',
+            name: 'Snehal Birje',
+            role: 'Commercial',
+            token: 'rep-token',
+          }}
+        />
+      );
+      expect(html).toContain('Export CSV');
+
+      const blob = exportTrackedLeadsCsv([
+        {
+          ...MOCK_TRACKER_STARTER_LEADS[0],
+          company_name: 'ALTHAIA INDUSTRIA FARMACEUTICA',
+          country: 'Brazil',
+          status: 'Quoted',
+          report_sent_to: 'Maira Carrara',
+          report_sent_branch: 'Delhi NCR',
+        },
+      ]);
+      const csvText = await blob.text();
+      expect(csvText).toContain('Company Name');
+      expect(csvText).toContain('Country');
+      expect(csvText).toContain('Report Sent To');
+      expect(csvText).toContain('Report Sent Branch');
+      expect(csvText).toContain('ALTHAIA INDUSTRIA FARMACEUTICA');
+      expect(csvText).toContain('Brazil');
+      expect(csvText).toContain('Report Generated');
+      expect(csvText).toContain('Maira Carrara');
+      expect(csvText).toContain('Delhi NCR');
     });
   });
 });

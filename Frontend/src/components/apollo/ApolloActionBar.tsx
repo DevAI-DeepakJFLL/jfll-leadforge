@@ -1,7 +1,8 @@
 import React from 'react';
-import { Download, CheckSquare, Square, MinusSquare, Search, X, Loader2 } from 'lucide-react';
-import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
+import { CheckSquare, Square, MinusSquare, Search, X } from 'lucide-react';
+import { UserSession } from '@/types/auth';
 import { useActionBarSearch } from '@/hooks/useActionBarSearch';
+import { ExportCsvButton } from '@/components/ui';
 
 export interface ApolloActionBarProps {
   selectedCount: number;
@@ -40,8 +41,6 @@ export const ApolloActionBar: React.FC<ApolloActionBarProps> = ({
   canExportCsv,
   className = '',
 }) => {
-  const isViewerRole = Boolean(isViewer || isViewerUser(currentUser));
-  const canExport = resolveCanExportCsv(currentUser, canExportCsv, isViewer);
   const { searchInputRef, localQuery, setLocalQuery, handleClear } = useActionBarSearch(
     searchQuery,
     onSearchChange
@@ -119,30 +118,14 @@ export const ApolloActionBar: React.FC<ApolloActionBarProps> = ({
 
       {/* Right: CSV Export & Action Buttons */}
       <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0">
-        <button
-          onClick={!canExport ? undefined : onExport}
-          disabled={isExporting || !canExport}
-          className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-colors text-xs shadow-2xs ${
-            !canExport
-              ? 'border-slate-200 bg-slate-50 text-slate-400 cursor-not-allowed opacity-70'
-              : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed'
-          }`}
-          title={
-            isViewerRole
-              ? 'Viewing Mode · Contact Admin for Export Privileges'
-              : !canExport
-              ? 'CSV export permission required · Contact Admin'
-              : 'Export displayed or selected leads to CSV'
-          }
-        >
-          {isExporting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-apollo" />
-          ) : (
-            <Download className="w-3.5 h-3.5 text-slate-600" />
-          )}
-          <span className="hidden sm:inline">Export CSV</span>
-          <span className="sm:hidden">Export</span>
-        </button>
+        <ExportCsvButton
+          onClick={onExport}
+          isExporting={isExporting}
+          currentUser={currentUser}
+          isViewer={isViewer}
+          canExportCsv={canExportCsv}
+          title="Export displayed or selected leads to CSV"
+        />
       </div>
     </div>
   );

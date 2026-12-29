@@ -1,8 +1,9 @@
 import React from 'react';
-import { Download, CheckSquare, Square, MinusSquare, Loader2, Search, X, FileSpreadsheet, ShieldAlert } from 'lucide-react';
+import { CheckSquare, Square, MinusSquare, Loader2, Search, X, FileSpreadsheet, ShieldAlert } from 'lucide-react';
 import { UserSession, isViewerUser, resolveCanExportCsv } from '@/types/auth';
 import { DatamyneDatasetType } from '@/types/datamyneLead';
 import { useActionBarSearch } from '@/hooks/useActionBarSearch';
+import { ExportCsvButton } from '@/components/ui';
 
 export interface DatamyneActionBarProps {
   selectedCount: number;
@@ -225,30 +226,14 @@ export const DatamyneActionBar: React.FC<DatamyneActionBarProps> = ({
           </button>
         )}
 
-        <button
-          onClick={!canExport ? undefined : onExport}
-          disabled={isExporting || !canExport}
-          className={`h-8 px-2.5 sm:px-3 rounded-md border font-medium flex items-center space-x-1.5 transition-colors text-xs shadow-2xs ${
-            !canExport
-              ? 'border-slate-200 text-slate-400 bg-slate-100 cursor-not-allowed opacity-60'
-              : 'border-slate-200 text-slate-700 bg-white hover:bg-slate-50 cursor-pointer'
-          } disabled:opacity-50 disabled:cursor-not-allowed`}
-          title={
-            isViewerRole
-              ? 'Viewing Mode · Contact Admin for Export Privileges'
-              : !canExport
-              ? 'CSV export permission required · Contact Admin'
-              : 'Export filtered records to clean CSV'
-          }
-        >
-          {isExporting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin text-apollo" />
-          ) : (
-            <Download className="w-3.5 h-3.5 text-slate-600" />
-          )}
-          <span className="hidden sm:inline">Export CSV</span>
-          <span className="sm:hidden">Export</span>
-        </button>
+        <ExportCsvButton
+          onClick={onExport}
+          isExporting={isExporting}
+          currentUser={currentUser}
+          isViewer={isViewer}
+          canExportCsv={canExportCsv}
+          title="Export filtered records to clean CSV"
+        />
       </div>
     </div>
   );

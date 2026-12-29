@@ -32,6 +32,7 @@ from src.api.lead_tracker_db import (
     backfill_missing_lead_countries,
     backup_db_to_s3,
     create_lead,
+    deduplicate_per_user_tracker_rows,
     delete_lead,
     find_potential_duplicates,
     get_all_leads,
@@ -161,6 +162,9 @@ def _run_per_user_backfill_once(db_path: Path | None) -> None:
             created = backfill_missing_per_user_tracker_rows(db_path=db_path)
             if created:
                 logger.info("Backfilled %d per-user Lead Tracker rows from historical approach logs", created)
+            deduped = deduplicate_per_user_tracker_rows(db_path=db_path)
+            if deduped:
+                logger.info("Archived %d duplicate per-user Lead Tracker rows", deduped)
             _PER_USER_BACKFILL_DONE = True
         except Exception as err:
             logger.warning("Per-user Lead Tracker backfill notice: %s", err)
@@ -371,6 +375,7 @@ def check_duplicate_lead(
 )
 def list_tracked_leads(
     branch: str | None = Query(default=None, description="Filter by branch (Mumbai, Gujarat, South India, etc.)"),
+    report_sent_branch: str | None = Query(default=None, description="Filter by branch where the report was sent"),
     assigned_to: str | None = Query(default=None, description="Filter by assigned sales coordinator"),
     status: str | None = Query(default=None, description="Filter by pipeline stage"),
     overdue_only: bool = Query(default=False, description="Filter only active leads with overdue next follow-up"),
@@ -387,6 +392,7 @@ def list_tracked_leads(
 
     leads = get_all_leads(
         branch=branch,
+        report_sent_branch=report_sent_branch,
         assigned_to=assigned_to,
         status_filter=status,
         search=search,

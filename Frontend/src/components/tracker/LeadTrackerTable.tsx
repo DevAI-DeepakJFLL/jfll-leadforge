@@ -1,21 +1,17 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Plane,
   Ship,
   Package,
   FileText,
   Truck,
-  Phone,
   Calendar,
   Clock,
   AlertTriangle,
   ChevronUp,
   ChevronDown,
   ChevronRight,
-  Copy,
-  Check,
   Building2,
-  User,
   ArrowUpDown,
   SearchX,
 } from 'lucide-react';
@@ -23,7 +19,6 @@ import {
   ALL_TRACKER_STATUSES,
   getTrackerStatusLabel,
   LeadTrackerItem,
-  RoutingType,
   TrackerFollowupStatus,
   TrackerStatus,
   TransportMode,
@@ -69,37 +64,6 @@ function getTransportModeIcon(mode: TransportMode | string) {
  * Table row helper delegates source badges cleanly to LeadTrackerKanban's shared renderer.
  */
 import { renderEntityBadge } from './LeadTrackerKanban';
-
-/**
- * Routing type pill: Freehand (Shipper pays) vs Nominated (Consignee controls).
- */
-function renderRoutingPill(routing: RoutingType) {
-  if (routing === 'Freehand') {
-    return (
-      <span
-        className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200/80"
-        title="Freehand: Freight controlled by shipper directly"
-      >
-        Freehand
-      </span>
-    );
-  }
-  if (routing === 'Nominated') {
-    return (
-      <span
-        className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200/80"
-        title="Nominated: Freight controlled by overseas buyer"
-      >
-        Nominated
-      </span>
-    );
-  }
-  return (
-    <span className="inline-flex items-center text-[10px] font-medium px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-      Not Specified
-    </span>
-  );
-}
 
 /**
  * Returns Tailwind classes for inline status pills and options.
@@ -194,17 +158,6 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
   emptyStateAction,
   className = '',
 }) => {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  const handleCopy = (e: React.MouseEvent, text: string, id: string) => {
-    e.stopPropagation();
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1800);
-    }
-  };
-
   const handleSort = (field: string) => {
     if (onSortChange) {
       onSortChange(field);
@@ -236,7 +189,6 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
               <div className="h-4 w-36 bg-slate-200/70 rounded" />
               <div className="h-4 w-28 bg-slate-100 rounded" />
               <div className="h-4 w-24 bg-slate-100 rounded" />
-              <div className="h-4 w-28 bg-slate-100 rounded" />
               <div className="h-5 w-24 bg-slate-200/70 rounded-full" />
               <div className="h-4 w-28 bg-slate-100 rounded" />
               <div className="h-4 w-24 bg-slate-100 rounded" />
@@ -306,17 +258,12 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                 </div>
               </th>
 
-              {/* 3. Mode & Routing */}
-              <th scope="col" className="py-2.5 px-3.5 min-w-[140px] font-semibold text-slate-600 whitespace-nowrap">
-                <span>Mode &amp; Routing</span>
+              {/* 4. Mode */}
+              <th scope="col" className="py-2.5 px-3.5 min-w-[125px] font-semibold text-slate-600 whitespace-nowrap">
+                <span>Mode</span>
               </th>
 
-              {/* 4. Contact Person */}
-              <th scope="col" className="py-2.5 px-3.5 min-w-[150px] font-semibold text-slate-600">
-                <span>Contact Person</span>
-              </th>
-
-              {/* 6. Status */}
+              {/* 5. Status */}
               <th
                 scope="col"
                 className="py-2.5 px-3.5 min-w-[160px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
@@ -340,14 +287,14 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                 </div>
               </th>
 
-              {/* 8. Report Branch */}
+              {/* 8. Report Sent Branch */}
               <th
                 scope="col"
-                className="py-2.5 px-3.5 min-w-[130px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
+                className="py-2.5 px-3.5 min-w-[150px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
                 onClick={() => handleSort('report_sent_branch')}
               >
                 <div className="flex items-center gap-1.5">
-                  <span>Report Branch</span>
+                  <span>Report Sent Branch</span>
                   {renderSortArrow('report_sent_branch')}
                 </div>
               </th>
@@ -432,47 +379,12 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                     </div>
                   </td>
 
-                  {/* 3. Mode & Routing */}
+                  {/* 4. Mode */}
                   <td className="py-3 px-3.5 align-middle whitespace-nowrap">
-                    <div className="flex flex-col gap-1 items-start">
-                      <div className="inline-flex items-center gap-1.5 font-medium text-slate-800 text-xs">
-                        {getTransportModeIcon(lead.transport_mode)}
-                        <span>{lead.transport_mode}</span>
-                      </div>
-                      <div>{renderRoutingPill(lead.routing_type)}</div>
+                    <div className="inline-flex items-center gap-1.5 font-medium text-slate-800 text-xs">
+                      {getTransportModeIcon(lead.transport_mode)}
+                      <span>{lead.transport_mode}</span>
                     </div>
-                  </td>
-
-                  {/* 4. Contact Person */}
-                  <td className="py-3 px-3.5 align-middle">
-                    {lead.contact_person ? (
-                      <div className="flex flex-col gap-0.5">
-                        <div className="font-semibold text-xs text-slate-900 leading-tight flex items-center gap-1.5">
-                          <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          <span className="truncate max-w-[140px]">{lead.contact_person}</span>
-                        </div>
-                        {lead.contact_phone ? (
-                          <div className="flex items-center gap-1 text-[11px] text-slate-500">
-                            <button
-                              type="button"
-                              onClick={(e) => handleCopy(e, lead.contact_phone!, `phone-${lead.id}`)}
-                              className="hover:text-blue-700 flex items-center gap-1 group/phone cursor-pointer"
-                              title={`Copy phone: ${lead.contact_phone}`}
-                            >
-                              <Phone className="w-2.5 h-2.5 text-slate-400 group-hover/phone:text-blue-700 shrink-0" />
-                              <span className="font-mono text-[11px]">{lead.contact_phone}</span>
-                              {copiedId === `phone-${lead.id}` ? (
-                                <Check className="w-2.5 h-2.5 text-emerald-600 shrink-0" />
-                              ) : (
-                                <Copy className="w-2.5 h-2.5 text-slate-400 opacity-60 group-hover/phone:opacity-100 shrink-0" />
-                              )}
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
-                    ) : (
-                      <span className="text-slate-400 italic text-xs">No contact details</span>
-                    )}
                   </td>
 
                   {/* 5. Status Pill & Inline Dropdown */}

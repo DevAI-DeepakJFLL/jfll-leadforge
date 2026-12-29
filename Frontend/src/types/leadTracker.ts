@@ -179,6 +179,7 @@ export interface LeadTrackerItem {
 
 export interface LeadTrackerFilterParams {
   branch?: string;
+  report_sent_branch?: string;
   assigned_to?: string;
   status?: string;
   overdue_only?: boolean;

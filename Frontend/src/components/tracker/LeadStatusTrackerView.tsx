@@ -17,16 +17,18 @@ import {
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import {
   computeTrackerKPIsInMemory,
+  exportTrackedLeadsCsv,
   fetchTrackedLeads,
   updateTrackedLead,
   TRACKER_UPDATED_EVENT,
 } from '@/services/leadTrackerService';
+import { triggerCsvDownload } from '@/utils/csv';
 import { LeadTrackerTable } from './LeadTrackerTable';
 import { LeadTrackerKanban } from './LeadTrackerKanban';
 import { LeadTrackerDrawer } from './LeadTrackerDrawer';
 import { LeadTrackerFilterSidebar } from './LeadTrackerFilterSidebar';
 import { QuickAddLeadModal } from './QuickAddLeadModal';
-import { useToastOptional } from '@/components/ui';
+import { ExportCsvButton, useToastOptional } from '@/components/ui';
 
 export type TrackerLeadScope = 'all' | 'direct' | 'mine';
 
@@ -65,6 +67,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   );
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [trackerError, setTrackerError] = useState<string | null>(null);
   const toast = useToastOptional();
   const toastRef = useRef(toast);
@@ -73,6 +76,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   // Filters & Scope Tabs state
   const [leadScope, setLeadScope] = useState<TrackerLeadScope>(initialScope);
   const [selectedBranch, setSelectedBranch] = useState<string>(initialBranch);
+  const [selectedReportSentBranch, setSelectedReportSentBranch] = useState<string>('All');
   const [selectedRep, setSelectedRep] = useState<string>(initialRep);
   const [selectedStatus, setSelectedStatus] = useState<string>('All');
   const [selectedTransportMode, setSelectedTransportMode] = useState<string>('All');
@@ -105,6 +109,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     try {
       const filters: LeadTrackerFilterParams = {
         branch: selectedBranch,
+        report_sent_branch: selectedReportSentBranch,
         assigned_to: selectedRep,
         status: selectedStatus === 'Active' ? 'All' : selectedStatus,
         overdue_only: isOverdueOnly,
@@ -140,6 +145,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     }
   }, [
     selectedBranch,
+    selectedReportSentBranch,
     selectedRep,
     selectedStatus,
     selectedTransportMode,
@@ -268,6 +274,18 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     loadTrackerData(true);
   };
 
+  const handleExportCsv = () => {
+    if (isExporting || leads.length === 0) return;
+    setIsExporting(true);
+    try {
+      const blob = exportTrackedLeadsCsv(leads);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      triggerCsvDownload(blob, `jfll_lead_tracker_export_${dateStr}.csv`);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   // Quick inline status change handler with optimistic update and rollback on error
   const handleInlineStatusChange = async (leadId: string, newStatus: TrackerStatus) => {
     const existingLead = rawLeads.find((l) => l.id === leadId);
@@ -322,6 +340,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const handleResetFilters = () => {
     setLeadScope('all');
     setSelectedBranch('All');
+    setSelectedReportSentBranch('All');
     setSelectedRep('All');
     setSelectedStatus('All');
     setSelectedTransportMode('All');
@@ -334,6 +353,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const activeFilterCount =
     (leadScope !== 'all' ? 1 : 0) +
     (selectedBranch !== 'All' ? 1 : 0) +
+    (selectedReportSentBranch !== 'All' ? 1 : 0) +
     (selectedRep !== 'All' ? 1 : 0) +
     (selectedStatus !== 'All' ? 1 : 0) +
     (selectedTransportMode !== 'All' ? 1 : 0) +
@@ -348,6 +368,8 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
       <LeadTrackerFilterSidebar
         selectedBranch={selectedBranch}
         onSelectBranch={setSelectedBranch}
+        selectedReportSentBranch={selectedReportSentBranch}
+        onSelectReportSentBranch={setSelectedReportSentBranch}
         selectedRep={selectedRep}
         onSelectRep={setSelectedRep}
         selectedStatus={selectedStatus}
@@ -509,6 +531,14 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               {selectedBranch !== 'All' && ` in ${selectedBranch}`}
               {selectedRep !== 'All' && ` (${selectedRep})`}
             </span>
+
+            <ExportCsvButton
+              onClick={handleExportCsv}
+              isExporting={isExporting}
+              disabled={leads.length === 0}
+              currentUser={currentUser}
+              title={`Export ${leads.length} filtered Lead Tracker records to Excel-compatible CSV`}
+            />
 
             <button
               type="button"

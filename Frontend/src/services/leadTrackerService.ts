@@ -20,6 +20,7 @@ import {
   CLOSED_TRACKER_STATUSES,
   DuplicateCheckResponse,
   DuplicateLeadMatch,
+  getTrackerStatusLabel,
   LeadTrackerCreatePayload,
   LeadTrackerFilterParams,
   LeadTrackerItem,
@@ -33,6 +34,7 @@ import {
   TrackerFollowupStatus,
   TrackerKPIs,
 } from '@/types/leadTracker';
+import { createCsvBlob } from '@/utils/csv';
 
 export type { RateValidityInfo, RateValidityStatus, SalesRep };
 export { STANDARD_SALES_REPS };
@@ -383,6 +385,7 @@ export function filterTrackedLeadsInMemory(
   const activeToday = todayStr || new Date().toISOString().slice(0, 10);
 
   const branchFilter = filters?.branch?.trim().toLowerCase();
+  const reportSentBranchFilter = filters?.report_sent_branch?.trim().toLowerCase();
   const repFilter = filters?.assigned_to?.trim().toLowerCase();
   const statusFilter = filters?.status?.trim().toLowerCase();
   const overdueOnly = !!filters?.overdue_only;
@@ -394,6 +397,14 @@ export function filterTrackedLeadsInMemory(
     const item = items[i];
 
     if (branchFilter && branchFilter !== 'all' && item.branch.trim().toLowerCase() !== branchFilter) {
+      continue;
+    }
+
+    if (
+      reportSentBranchFilter &&
+      reportSentBranchFilter !== 'all' &&
+      (item.report_sent_branch || '').trim().toLowerCase() !== reportSentBranchFilter
+    ) {
       continue;
     }
 
@@ -516,6 +527,9 @@ export async function fetchTrackedLeads(
 
   const params = new URLSearchParams();
   if (filters?.branch && filters.branch !== 'all') params.set('branch', filters.branch);
+  if (filters?.report_sent_branch && filters.report_sent_branch !== 'all') {
+    params.set('report_sent_branch', filters.report_sent_branch);
+  }
   if (filters?.assigned_to && filters.assigned_to !== 'all') params.set('assigned_to', filters.assigned_to);
   if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
   if (filters?.overdue_only) params.set('overdue_only', 'true');
@@ -545,6 +559,7 @@ export async function fetchTrackedLeads(
     const noFilters =
       !filters ||
       ((!filters.branch || filters.branch === 'all') &&
+        (!filters.report_sent_branch || filters.report_sent_branch === 'all') &&
         (!filters.assigned_to || filters.assigned_to === 'all') &&
         (!filters.status || filters.status === 'all') &&
         !filters.search &&
@@ -1062,6 +1077,55 @@ export async function deleteTrackedLead(id: string): Promise<boolean> {
   const deleted = leadTrackerCache.delete(id);
   persistCache();
   return deleted;
+}
+
+/**
+ * Generates an Excel-compatible UTF-8 BOM RFC-4180 CSV Blob from Lead Status Tracker records.
+ */
+export function exportTrackedLeadsCsv(leads: LeadTrackerItem[]): Blob {
+  const headers = [
+    'Company Name',
+    'Country',
+    'Sales Coordinator',
+    'Coordinator Branch',
+    'Mode',
+    'Status',
+    'Report Sent To',
+    'Report Sent Branch',
+    'Next Follow-up Date',
+    'Next Action',
+    'Feedback Notes',
+    'Lead Source',
+    'Source Type',
+    'Assigned Date',
+    'Updated At',
+    'Contact Person',
+    'Contact Phone',
+    'Contact Email',
+  ];
+
+  const rows = leads.map((lead) => [
+    lead.company_name,
+    lead.country || '',
+    lead.assigned_to || '',
+    lead.branch || '',
+    lead.transport_mode || '',
+    getTrackerStatusLabel(lead.status),
+    lead.report_sent_to || '',
+    lead.report_sent_branch || '',
+    lead.next_followup_date || '',
+    lead.next_action || '',
+    lead.feedback_notes || '',
+    lead.lead_source || '',
+    lead.linked_entity_type || '',
+    lead.assigned_date || '',
+    lead.updated_at || '',
+    lead.contact_person || '',
+    lead.contact_phone || '',
+    lead.contact_email || '',
+  ]);
+
+  return createCsvBlob(headers, rows);
 }
 
 /**

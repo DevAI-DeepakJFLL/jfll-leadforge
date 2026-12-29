@@ -8,12 +8,14 @@ import {
   CheckCircle2,
   X,
   Layers,
+  MapPin,
   PanelLeftClose,
   PanelLeftOpen,
 } from 'lucide-react';
 import { FilterAccordion } from '@/components/filters/FilterAccordion';
 import {
   getTrackerStatusLabel,
+  JET_FREIGHT_REPORT_BRANCHES,
   LeadTrackerItem,
   TrackerKPIs,
   TrackerStatus,
@@ -34,6 +36,8 @@ const TRACKER_SIDEBAR_STATUSES: readonly TrackerStatus[] = [
 export interface LeadTrackerFilterSidebarProps {
   selectedBranch?: string;
   onSelectBranch?: (branch: string) => void;
+  selectedReportSentBranch?: string;
+  onSelectReportSentBranch?: (branch: string) => void;
   selectedRep: string;
   onSelectRep: (rep: string) => void;
   selectedStatus: string;
@@ -61,6 +65,8 @@ export interface LeadTrackerFilterSidebarProps {
 }
 
 export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> = ({
+  selectedReportSentBranch = 'All',
+  onSelectReportSentBranch,
   selectedRep,
   onSelectRep,
   selectedStatus,
@@ -93,13 +99,36 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   const [repSearch, setRepSearch] = useState('');
   const roleReps = useAssignableReps(canFilterByRep);
 
-  // Compute live counts per rep
+  // Compute live counts per rep and report-sent branch
   const repCounts = React.useMemo(() => {
     const map: Record<string, number> = {};
     leads.forEach((l) => {
       map[l.assigned_to] = (map[l.assigned_to] || 0) + 1;
     });
     return map;
+  }, [leads]);
+
+  const { reportBranchCounts, reportBranchOptions } = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    const extras: string[] = [];
+    const baseList = JET_FREIGHT_REPORT_BRANCHES.filter((b) => b !== 'Other');
+    const seen = new Set(baseList.map((b) => b.toLowerCase()));
+
+    leads.forEach((l) => {
+      const b = (l.report_sent_branch || '').trim();
+      if (!b) return;
+      const key = b.toLowerCase();
+      counts[key] = (counts[key] || 0) + 1;
+      if (!seen.has(key)) {
+        seen.add(key);
+        extras.push(b);
+      }
+    });
+
+    return {
+      reportBranchCounts: counts,
+      reportBranchOptions: [...baseList, ...extras.sort((a, b) => a.localeCompare(b))],
+    };
   }, [leads]);
 
   // Filtered reps for quick filter search
@@ -334,6 +363,58 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
                   >
                     <span>{src.label}</span>
                     {active && <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          </FilterAccordion>
+        )}
+
+        {/* Report Sent Branch */}
+        {onSelectReportSentBranch && (
+          <FilterAccordion
+            icon={<MapPin className="w-4 h-4 text-blue-600" />}
+            label="Report Sent Branch"
+            defaultOpen={selectedReportSentBranch !== 'All'}
+            activeCount={selectedReportSentBranch !== 'All' ? 1 : 0}
+          >
+            <div className="space-y-1 pt-1 max-h-48 overflow-y-auto scrollbar-thin">
+              <button
+                type="button"
+                onClick={() => onSelectReportSentBranch('All')}
+                className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                  selectedReportSentBranch === 'All'
+                    ? 'bg-blue-50 text-blue-700 font-semibold'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <span>All Report Branches</span>
+                {selectedReportSentBranch === 'All' && (
+                  <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />
+                )}
+              </button>
+              {reportBranchOptions.map((branchName) => {
+                const active =
+                  selectedReportSentBranch.trim().toLowerCase() === branchName.toLowerCase();
+                const count = reportBranchCounts[branchName.toLowerCase()] || 0;
+                return (
+                  <button
+                    key={branchName}
+                    type="button"
+                    onClick={() => onSelectReportSentBranch(active ? 'All' : branchName)}
+                    className={`w-full px-2.5 py-1 rounded-md text-xs font-medium flex items-center justify-between transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-blue-50 text-blue-700 font-semibold'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span className="truncate">{branchName}</span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {count > 0 && (
+                        <span className="text-[10px] text-slate-400 px-1">{count}</span>
+                      )}
+                      {active && <CheckCircle2 className="w-3 h-3 text-blue-600 shrink-0" />}
+                    </div>
                   </button>
                 );
               })}
