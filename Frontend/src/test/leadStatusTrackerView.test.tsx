@@ -1008,6 +1008,36 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(quickAddHtml).toContain('Country');
     });
 
+    it('shows Report Sent To and Report Branch columns and Drawer fields for DataMyne records in any stage', () => {
+      const datamyneLead = {
+        ...MOCK_TRACKER_STARTER_LEADS[0],
+        id: 'trk_dm_cols_1',
+        company_name: 'MARUDHAR IMPEX',
+        linked_entity_type: 'datamyne' as const,
+        linked_entity_id: 'dm-val-00228',
+        country: 'India',
+        status: 'Quoted' as const,
+        report_sent_to: null,
+        report_sent_branch: null,
+      };
+      const tableHtml = renderToString(
+        <LeadTrackerTable leads={[datamyneLead]} onSelectLead={() => {}} />
+      );
+      expect(tableHtml).toContain('Report Sent To');
+      expect(tableHtml).toContain('Report Branch');
+
+      const drawerHtml = renderToString(
+        <LeadTrackerDrawer
+          isOpen={true}
+          lead={datamyneLead}
+          mode="edit"
+          onClose={() => {}}
+        />
+      );
+      expect(drawerHtml).toContain('id="drawer-report-sent-to"');
+      expect(drawerHtml).toContain('id="drawer-report-sent-branch"');
+    });
+
     it('requires Report sent to and branch in LeadTrackerDrawer before saving Report Sent and sends country', async () => {
       const lead = {
         ...MOCK_TRACKER_STARTER_LEADS[0],

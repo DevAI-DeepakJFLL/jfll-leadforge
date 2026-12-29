@@ -146,20 +146,22 @@ def _build_lead_filter_query(
                 LOWER(COALESCE(feedback_notes, '')) LIKE ? OR
                 LOWER(COALESCE(next_action, '')) LIKE ? OR
                 LOWER(COALESCE(lead_source, '')) LIKE ? OR
-                LOWER(COALESCE(country, '')) LIKE ?
+                LOWER(COALESCE(country, '')) LIKE ? OR
+                LOWER(COALESCE(report_sent_to, '')) LIKE ? OR
+                LOWER(COALESCE(report_sent_branch, '')) LIKE ?
             )"""
         )
-        params.extend([term, term, term, term, term, term, term])
+        params.extend([term, term, term, term, term, term, term, term, term])
 
     where_sql = " AND ".join(clauses)
     is_desc = order.strip().lower() == "desc"
 
     if sort_by == "company_name":
         order_sql = f"LOWER(company_name) {'DESC' if is_desc else 'ASC'}"
-    elif sort_by == "country":
+    elif sort_by in ("country", "report_sent_to", "report_sent_branch"):
         order_sql = f"""
-            CASE WHEN COALESCE(TRIM(country), '') = '' THEN 1 ELSE 0 END,
-            LOWER(COALESCE(country, '')) {'DESC' if is_desc else 'ASC'},
+            CASE WHEN COALESCE(TRIM({sort_by}), '') = '' THEN 1 ELSE 0 END,
+            LOWER(COALESCE({sort_by}, '')) {'DESC' if is_desc else 'ASC'},
             LOWER(company_name) ASC
         """
     elif sort_by == "updated_at":

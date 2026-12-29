@@ -422,6 +422,8 @@ export function filterTrackedLeadsInMemory(
         (item.feedback_notes && item.feedback_notes.toLowerCase().includes(searchFilter)) ||
         (item.next_action && item.next_action.toLowerCase().includes(searchFilter)) ||
         (item.country && item.country.toLowerCase().includes(searchFilter)) ||
+        (item.report_sent_to && item.report_sent_to.toLowerCase().includes(searchFilter)) ||
+        (item.report_sent_branch && item.report_sent_branch.toLowerCase().includes(searchFilter)) ||
         item.branch.toLowerCase().includes(searchFilter) ||
         item.assigned_to.toLowerCase().includes(searchFilter);
 
@@ -447,9 +449,9 @@ export function filterTrackedLeadsInMemory(
       else comparison = a.next_followup_date.localeCompare(b.next_followup_date);
     } else if (sortBy === 'company_name') {
       comparison = a.company_name.localeCompare(b.company_name);
-    } else if (sortBy === 'country') {
-      const ca = (a.country || '').trim();
-      const cb = (b.country || '').trim();
+    } else if (sortBy === 'country' || sortBy === 'report_sent_to' || sortBy === 'report_sent_branch') {
+      const ca = (a[sortBy] || '').trim();
+      const cb = (b[sortBy] || '').trim();
       if (!ca && !cb) comparison = 0;
       else if (!ca) return 1;
       else if (!cb) return -1;

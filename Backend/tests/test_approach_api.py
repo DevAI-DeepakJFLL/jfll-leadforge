@@ -1390,6 +1390,64 @@ def test_report_sent_recipient_and_branch_persist_and_sync_to_tracker(clean_appr
     assert rows[0]["country"] == "Brazil"
 
 
+def test_backfill_syncs_report_sent_meta_onto_existing_datamyne_tracker_row(clean_approach_store, tmp_path):
+    """backfill_missing_per_user_tracker_rows propagates report_sent_to and report_sent_branch onto existing DataMyne rows."""
+    import json
+    from src.api.approach_routes import backfill_missing_per_user_tracker_rows
+    from src.api.lead_tracker_db import create_lead, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_backfill_meta.db"
+    init_db(db_file)
+    existing = create_lead(
+        {
+            "company_name": "ALTHAIA INDUSTRIA FARMACEUTICA",
+            "assigned_to": "Snehal Birje",
+            "assigned_to_email": "snehal.birje@jfll.com",
+            "status": "Report Sent",
+            "linked_entity_type": "datamyne",
+            "linked_entity_id": "dm-bra-00292",
+            "report_sent_to": None,
+            "report_sent_branch": None,
+        },
+        db_path=db_file,
+    )
+    clean_approach_store.write_text(
+        json.dumps(
+            {
+                "entities": {
+                    "datamyne:dm-bra-00292": {
+                        "entity_type": "datamyne",
+                        "entity_id": "dm-bra-00292",
+                        "company_name": "ALTHAIA INDUSTRIA FARMACEUTICA",
+                        "current_status": "Report Sent",
+                        "logs": [
+                            {
+                                "id": "log-bra-1",
+                                "action": "Sent report",
+                                "previous_status": "Report Generated",
+                                "status": "Report Sent",
+                                "note": "Sent report",
+                                "report_sent_to": "Maira Carrara",
+                                "report_sent_branch": "Mumbai",
+                                "salesperson_name": "Snehal Birje",
+                                "salesperson_email": "snehal.birje@jfll.com",
+                                "created_at": "2026-12-28T12:00:00+00:00",
+                            }
+                        ],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    updated_count = backfill_missing_per_user_tracker_rows(db_path=db_file)
+    assert updated_count >= 1
+    refreshed = get_lead_by_id(existing["id"], db_path=db_file)
+    assert refreshed["report_sent_to"] == "Maira Carrara"
+    assert refreshed["report_sent_branch"] == "Mumbai"
+
+
 
 
 

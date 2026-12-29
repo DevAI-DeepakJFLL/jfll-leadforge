@@ -693,56 +693,64 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                   </div>
                 </div>
 
-                {status === 'Report Sent' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-                    <div>
-                      <label htmlFor="drawer-report-sent-to" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                        Report sent to <span className="text-rose-500">*</span>
-                      </label>
-                      <input
-                        id="drawer-report-sent-to"
-                        type="text"
-                        maxLength={255}
-                        required
-                        value={reportSentTo}
-                        onChange={(e) => setReportSentTo(e.target.value)}
-                        placeholder="Recipient name or email"
-                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                      />
-                    </div>
-                    <div>
-                      <label htmlFor="drawer-report-sent-branch" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                        Report sent to branch <span className="text-rose-500">*</span>
-                      </label>
-                      <select
-                        id="drawer-report-sent-branch"
-                        required
-                        value={reportSentBranchSelect}
-                        onChange={(e) => setReportSentBranchSelect(e.target.value)}
-                        className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                      >
-                        <option value="">Select branch...</option>
-                        {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
-                          <option key={b} value={b}>
-                            {b}
-                          </option>
-                        ))}
-                      </select>
-                      {reportSentBranchSelect === 'Other' && (
-                        <input
-                          id="drawer-report-sent-branch-custom"
-                          type="text"
-                          maxLength={100}
-                          required
-                          value={reportSentBranchCustom}
-                          onChange={(e) => setReportSentBranchCustom(e.target.value)}
-                          placeholder="Specify branch"
-                          className="mt-2 w-full text-xs px-3 py-1.5 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                        />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
+                  <div>
+                    <label htmlFor="drawer-report-sent-to" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Report sent to{' '}
+                      {status === 'Report Sent' ? (
+                        <span className="text-rose-500">*</span>
+                      ) : (
+                        <span className="text-[10px] font-normal normal-case text-slate-400">(Optional)</span>
                       )}
-                    </div>
+                    </label>
+                    <input
+                      id="drawer-report-sent-to"
+                      type="text"
+                      maxLength={255}
+                      required={status === 'Report Sent'}
+                      value={reportSentTo}
+                      onChange={(e) => setReportSentTo(e.target.value)}
+                      placeholder="Recipient name or email"
+                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                    />
                   </div>
-                )}
+                  <div>
+                    <label htmlFor="drawer-report-sent-branch" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
+                      Report sent to branch{' '}
+                      {status === 'Report Sent' ? (
+                        <span className="text-rose-500">*</span>
+                      ) : (
+                        <span className="text-[10px] font-normal normal-case text-slate-400">(Optional)</span>
+                      )}
+                    </label>
+                    <select
+                      id="drawer-report-sent-branch"
+                      required={status === 'Report Sent'}
+                      value={reportSentBranchSelect}
+                      onChange={(e) => setReportSentBranchSelect(e.target.value)}
+                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                    >
+                      <option value="">Select branch...</option>
+                      {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
+                        <option key={b} value={b}>
+                          {b}
+                        </option>
+                      ))}
+                    </select>
+                    {reportSentBranchSelect === 'Other' && (
+                      <input
+                        id="drawer-report-sent-branch-custom"
+                        type="text"
+                        maxLength={100}
+                        required={status === 'Report Sent'}
+                        value={reportSentBranchCustom}
+                        onChange={(e) => setReportSentBranchCustom(e.target.value)}
+                        placeholder="Specify branch"
+                        className="mt-2 w-full text-xs px-3 py-1.5 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
+                      />
+                    )}
+                  </div>
+                </div>
 
                 {/* Routing Control: Freehand vs Nominated */}
                 <div>

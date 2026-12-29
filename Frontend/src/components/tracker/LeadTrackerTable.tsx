@@ -238,6 +238,8 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
               <div className="h-4 w-24 bg-slate-100 rounded" />
               <div className="h-4 w-28 bg-slate-100 rounded" />
               <div className="h-5 w-24 bg-slate-200/70 rounded-full" />
+              <div className="h-4 w-28 bg-slate-100 rounded" />
+              <div className="h-4 w-24 bg-slate-100 rounded" />
               <div className="h-4 flex-1 bg-slate-100 rounded" />
               <div className="w-6 h-6 rounded-md bg-slate-100 shrink-0" />
             </div>
@@ -314,7 +316,7 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                 <span>Contact Person</span>
               </th>
 
-              {/* 5. Status */}
+              {/* 6. Status */}
               <th
                 scope="col"
                 className="py-2.5 px-3.5 min-w-[160px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
@@ -326,7 +328,31 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                 </div>
               </th>
 
-              {/* 6. Follow-up & Cadence */}
+              {/* 7. Report Sent To */}
+              <th
+                scope="col"
+                className="py-2.5 px-3.5 min-w-[150px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
+                onClick={() => handleSort('report_sent_to')}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span>Report Sent To</span>
+                  {renderSortArrow('report_sent_to')}
+                </div>
+              </th>
+
+              {/* 8. Report Branch */}
+              <th
+                scope="col"
+                className="py-2.5 px-3.5 min-w-[130px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
+                onClick={() => handleSort('report_sent_branch')}
+              >
+                <div className="flex items-center gap-1.5">
+                  <span>Report Branch</span>
+                  {renderSortArrow('report_sent_branch')}
+                </div>
+              </th>
+
+              {/* 9. Follow-up & Cadence */}
               <th
                 scope="col"
                 className="py-2.5 px-3.5 min-w-[170px] font-semibold cursor-pointer hover:text-blue-700 transition-colors whitespace-nowrap"
@@ -475,21 +501,31 @@ export const LeadTrackerTable: React.FC<LeadTrackerTableProps> = ({
                         <ChevronDown className="w-3 h-3" />
                       </div>
                     </div>
-                    {lead.status === 'Report Sent' && (lead.report_sent_to || lead.report_sent_branch) && (
-                      <div
-                        className="mt-1 text-[10px] leading-tight text-slate-600 max-w-[180px] truncate"
-                        title={`To: ${lead.report_sent_to || '—'}${lead.report_sent_branch ? ` (${lead.report_sent_branch})` : ''}`}
-                      >
-                        <span className="font-medium text-slate-700">To:</span>{' '}
-                        {lead.report_sent_to || '—'}
-                        {lead.report_sent_branch && (
-                          <span className="text-slate-500"> · {lead.report_sent_branch}</span>
-                        )}
-                      </div>
+                  </td>
+
+                  {/* 7. Report Sent To */}
+                  <td className="py-3 px-3.5 align-middle text-xs text-slate-700">
+                    {lead.report_sent_to ? (
+                      <span className="font-medium truncate block max-w-[160px]" title={lead.report_sent_to}>
+                        {lead.report_sent_to}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 font-normal">—</span>
                     )}
                   </td>
 
-                  {/* 6. Follow-up & Cadence */}
+                  {/* 8. Report Branch */}
+                  <td className="py-3 px-3.5 align-middle whitespace-nowrap text-xs text-slate-700">
+                    {lead.report_sent_branch ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 text-slate-800 border border-slate-200/80 text-[11px] font-medium">
+                        {lead.report_sent_branch}
+                      </span>
+                    ) : (
+                      <span className="text-slate-400 font-normal">—</span>
+                    )}
+                  </td>
+
+                  {/* 9. Follow-up & Cadence */}
                   <td className="py-3 px-3.5 align-middle">
                     <div className="flex flex-col gap-1 items-start">
                       {followupUrgency === 'overdue' && (

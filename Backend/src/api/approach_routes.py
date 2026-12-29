@@ -1312,7 +1312,8 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
     existing_rows = store_fetch_all(
         f"""
-        SELECT id, status, linked_entity_type, linked_entity_id, company_name, assigned_to_email
+        SELECT id, status, linked_entity_type, linked_entity_id, company_name, assigned_to_email,
+               report_sent_to, report_sent_branch
         FROM lead_tracker_items
         WHERE is_archived = {bool_literal(False, use_dsql=use_dsql)}
         """,
@@ -1320,13 +1321,18 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         use_dsql=use_dsql,
         sqlite_connect=lambda: get_db_connection(db_path),
     )
-    existing_by_entity: dict[tuple[str, str, str], tuple[str, str]] = {}
-    existing_by_company: dict[tuple[str, str], tuple[str, str]] = {}
+    existing_by_entity: dict[tuple[str, str, str], tuple[str, str, str, str]] = {}
+    existing_by_company: dict[tuple[str, str], tuple[str, str, str, str]] = {}
     for er in existing_rows or []:
         oe = str(er.get("assigned_to_email") or "").strip().lower()
         if not oe:
             continue
-        row_info = (str(er["id"]), str(er.get("status") or ""))
+        row_info = (
+            str(er["id"]),
+            str(er.get("status") or ""),
+            str(er.get("report_sent_to") or "").strip(),
+            str(er.get("report_sent_branch") or "").strip(),
+        )
         let = str(er.get("linked_entity_type") or "").strip().lower()
         leid = str(er.get("linked_entity_id") or "").strip()
         if let and leid:
@@ -1350,13 +1356,20 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
 
         existing_match = existing_by_entity.get((et, eid, u_email)) or existing_by_company.get((clean_company.lower(), u_email))
         if existing_match:
-            existing_id, existing_status = existing_match
+            existing_id, existing_status, existing_sent_to, existing_sent_branch = existing_match
+            patch: dict[str, Any] = {}
             if (
                 existing_status != mapped_status
                 and existing_status in {"Quoted", "Report Sent"}
                 and mapped_status in {"Quoted", "Report Sent"}
             ):
-                update_lead(lead_id=existing_id, update_data={"status": mapped_status}, db_path=db_path)
+                patch["status"] = mapped_status
+            if entry.get("report_sent_to") and not existing_sent_to:
+                patch["report_sent_to"] = entry["report_sent_to"]
+            if entry.get("report_sent_branch") and not existing_sent_branch:
+                patch["report_sent_branch"] = entry["report_sent_branch"]
+            if patch:
+                update_lead(lead_id=existing_id, update_data=patch, db_path=db_path)
                 created_count += 1
             continue
         created_lead = create_lead(
@@ -1385,7 +1398,12 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
             },
             db_path=db_path,
         )
-        new_info = (str(created_lead["id"]), mapped_status)
+        new_info = (
+            str(created_lead["id"]),
+            mapped_status,
+            str(created_lead.get("report_sent_to") or "").strip(),
+            str(created_lead.get("report_sent_branch") or "").strip(),
+        )
         existing_by_entity[(et, eid, u_email)] = new_info
         existing_by_company[(clean_company.lower(), u_email)] = new_info
         created_count += 1
