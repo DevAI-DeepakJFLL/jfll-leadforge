@@ -1,9 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Building2,
-  Users,
-  DollarSign,
-  Trophy,
   AlertTriangle,
   Plus,
   RefreshCw,
@@ -15,13 +12,12 @@ import {
   CLOSED_TRACKER_STATUSES,
   LeadTrackerFilterParams,
   LeadTrackerItem,
-  TrackerKPIs,
   TrackerStatus,
 } from '@/types/leadTracker';
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import {
+  computeTrackerKPIsInMemory,
   fetchTrackedLeads,
-  fetchTrackerKPIs,
   updateTrackedLead,
   TRACKER_UPDATED_EVENT,
 } from '@/services/leadTrackerService';
@@ -61,15 +57,12 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   onToggleSidebarCollapse,
   className = '',
 }) => {
-  // Leads & KPIs state
+  // Leads state
   const [rawLeads, setRawLeads] = useState<LeadTrackerItem[]>([]);
-  const [kpis, setKpis] = useState<TrackerKPIs>({
-    total_leads: 0,
-    active_leads: 0,
-    quoted_leads: 0,
-    won_leads: 0,
-    overdue_leads: 0,
-  });
+  const kpis = React.useMemo(
+    () => computeTrackerKPIsInMemory(rawLeads, todayStr),
+    [rawLeads, todayStr]
+  );
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [trackerError, setTrackerError] = useState<string | null>(null);
@@ -120,10 +113,7 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         order: sortOrder,
       };
 
-      const [loadedLeads, loadedKpis] = await Promise.all([
-        fetchTrackedLeads(filters),
-        fetchTrackerKPIs(),
-      ]);
+      const loadedLeads = await fetchTrackedLeads(filters);
 
       let resultLeads = loadedLeads;
       if (selectedStatus === 'Active') {
@@ -140,7 +130,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
       }
 
       setRawLeads(resultLeads);
-      setKpis(loadedKpis);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load tracked leads.';
       setTrackerError(msg);
@@ -330,36 +319,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     }
   };
 
-  // Quick KPI filter handlers
-  const handleKpiTotalClick = () => {
-    setLeadScope('all');
-    setSelectedBranch('All');
-    setSelectedRep('All');
-    setSelectedStatus('All');
-    setSelectedTransportMode('All');
-    setSelectedRoutingType('All');
-    setSelectedSourceType('All');
-    setIsOverdueOnly(false);
-    setSearchQuery('');
-  };
-
-  const handleKpiActiveClick = () => {
-    setSelectedStatus((prev) => (prev === 'Active' ? 'All' : 'Active'));
-    setIsOverdueOnly(false);
-  };
-
-  const handleKpiQuotedClick = () => {
-    setSelectedStatus((prev) => (prev === 'Quoted' ? 'All' : 'Quoted'));
-  };
-
-  const handleKpiWonClick = () => {
-    setSelectedStatus((prev) => (prev === 'Won' ? 'All' : 'Won'));
-  };
-
-  const handleKpiOverdueClick = () => {
-    setIsOverdueOnly((prev) => !prev);
-  };
-
   const handleResetFilters = () => {
     setLeadScope('all');
     setSelectedBranch('All');
@@ -545,6 +504,12 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 
           {/* Action CTAs */}
           <div className="flex items-center gap-2">
+            <span className="text-[11px] text-slate-500 hidden md:inline mr-1">
+              Showing <strong className="text-slate-800">{leads.length}</strong> leads
+              {selectedBranch !== 'All' && ` in ${selectedBranch}`}
+              {selectedRep !== 'All' && ` (${selectedRep})`}
+            </span>
+
             <button
               type="button"
               onClick={() => loadTrackerData(true)}
@@ -564,83 +529,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
               <Plus className="w-3.5 h-3.5" />
               <span>Add Lead</span>
             </button>
-          </div>
-        </div>
-
-        {/* Compact Telemetry Ribbon (Takes only 38px!) */}
-        <div className="bg-slate-50/80 border-b border-slate-200/80 px-4 py-1.5 flex items-center justify-between gap-3 shrink-0 overflow-x-auto scrollbar-none text-xs">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleKpiTotalClick}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-slate-200 text-slate-700 hover:border-slate-300 font-medium transition-colors cursor-pointer shrink-0"
-            >
-              <Building2 className="w-3 h-3 text-slate-500" />
-              <span>Total Tracked:</span>
-              <strong className="text-slate-900">{kpis.total_leads}</strong>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleKpiActiveClick}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer shrink-0 ${
-                selectedStatus === 'Active'
-                  ? 'bg-blue-100/70 border-blue-400 text-blue-900 ring-1 ring-blue-400'
-                  : 'bg-white border-blue-200 text-blue-700 hover:bg-blue-50/50'
-              }`}
-            >
-              <Users className="w-3 h-3 text-blue-600" />
-              <span>Active Pipeline:</span>
-              <strong className="text-blue-900">{kpis.active_leads}</strong>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleKpiQuotedClick}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer shrink-0 ${
-                selectedStatus === 'Quoted'
-                  ? 'bg-amber-100/60 border-amber-400 text-amber-900 ring-1 ring-amber-400'
-                  : 'bg-white border-amber-200 text-amber-800 hover:bg-amber-50/50'
-              }`}
-            >
-              <DollarSign className="w-3 h-3 text-amber-600" />
-              <span>Rates Quoted:</span>
-              <strong className="text-amber-950">{kpis.quoted_leads}</strong>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleKpiWonClick}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer shrink-0 ${
-                selectedStatus === 'Won'
-                  ? 'bg-emerald-100/60 border-emerald-400 text-emerald-900 ring-1 ring-emerald-400'
-                  : 'bg-white border-emerald-200 text-emerald-800 hover:bg-emerald-50/50'
-              }`}
-            >
-              <Trophy className="w-3 h-3 text-emerald-600" />
-              <span>Won Deals:</span>
-              <strong className="text-emerald-950">{kpis.won_leads}</strong>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleKpiOverdueClick}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-colors cursor-pointer shrink-0 ${
-                isOverdueOnly
-                  ? 'bg-rose-100 border-rose-400 text-rose-900 ring-1 ring-rose-400'
-                  : 'bg-white border-rose-200 text-rose-700 hover:bg-rose-50/50'
-              }`}
-            >
-              <AlertTriangle className="w-3 h-3 text-rose-500" />
-              <span>Overdue Follow-ups:</span>
-              <strong className="text-rose-950">{kpis.overdue_leads}</strong>
-            </button>
-          </div>
-
-          <div className="text-[11px] text-slate-500 shrink-0 hidden md:inline">
-            Showing <strong className="text-slate-800">{leads.length}</strong> leads
-            {selectedBranch !== 'All' && ` in ${selectedBranch}`}
-            {selectedRep !== 'All' && ` (${selectedRep})`}
           </div>
         </div>
 

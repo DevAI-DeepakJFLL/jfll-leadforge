@@ -360,19 +360,20 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
   });
 
   describe('LeadStatusTrackerView Component Suite', () => {
-    it('renders top executive KPI summary cards with proper labels', () => {
+    it('renders executive header with inline lead count and omits redundant summary KPI ribbon', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
       expect(html).toContain('Lead Status Tracker');
       expect(html).toContain('Executive Sales Command');
       expect(html).not.toContain('Tyra &amp; Deepak Master View');
+      expect(html).toContain('Showing');
 
-      // 5 KPI Cards
-      expect(html).toContain('Total Tracked');
-      expect(html).toContain('Active Pipeline');
-      expect(html).toContain('Rates Quoted');
-      expect(html).toContain('Won Deals');
-      expect(html).toContain('Overdue Follow-ups');
+      // Low-value redundant KPI ribbon removed
+      expect(html).not.toContain('Total Tracked:');
+      expect(html).not.toContain('Active Pipeline:');
+      expect(html).not.toContain('Rates Quoted:');
+      expect(html).not.toContain('Won Deals:');
+      expect(html).not.toContain('Overdue Follow-ups:');
     });
 
     it('omits low-value Branch Office, Transport Mode, and Routing Control sidebar filters', () => {
