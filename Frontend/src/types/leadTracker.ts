@@ -347,7 +347,24 @@ export function getAssigneesForReportBranch(branch: string | null | undefined): 
   );
 }
 
-const FORMER_EMPLOYEE_KEYS = new Set(['parag mehta', 'parag.mehta@jfll.com', 'parag']);
+const REDIRECTED_MUMBAI_RECIPIENT_KEYS = new Set([
+  'parag mehta',
+  'parag.mehta@jfll.com',
+  'parag',
+  'snehal',
+  'snehal birje',
+  'snehal.birje@jfll.com',
+  'akash',
+  'akash dhara',
+  'akash.dhara@jfll.com',
+  'deepak',
+  'deepak naidu',
+  'deepak@jfll.com',
+  'deepak.naidu@jfll.com',
+  'tyra',
+  'tyra theknath',
+  'tyra.theknath@jfll.com',
+]);
 
 export function isPerishableCommodity(category: string | null | undefined): boolean {
   return (category || '').trim().toLowerCase().includes('perish');
@@ -355,7 +372,7 @@ export function isPerishableCommodity(category: string | null | undefined): bool
 
 export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
   const lower = (assignee || '').trim().toLowerCase();
-  if (lower && FORMER_EMPLOYEE_KEYS.has(lower)) {
+  if (lower && REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {
     return 'Mumbai Branch';
   }
   const match = findDirectoryEntry(assignee);
@@ -399,14 +416,19 @@ export function splitReportRecipient(
 ): { select: string; custom: string } {
   const clean = (val || '').trim();
   if (!clean) return { select: '', custom: '' };
-  if (FORMER_EMPLOYEE_KEYS.has(clean.toLowerCase())) {
+  if (REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(clean.toLowerCase())) {
     return {
       select: isPerishableCommodity(commodityCategory) ? 'Irfan Buran Shaikh' : 'Edward Dsouza',
       custom: '',
     };
   }
   const match = findDirectoryEntry(clean);
-  if (match) return { select: match.name, custom: '' };
+  if (match) {
+    if (match.name === 'Edward Dsouza' && isPerishableCommodity(commodityCategory)) {
+      return { select: 'Irfan Buran Shaikh', custom: '' };
+    }
+    return { select: match.name, custom: '' };
+  }
   return { select: 'Other', custom: clean };
 }
 

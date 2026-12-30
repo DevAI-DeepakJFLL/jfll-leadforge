@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import {
   getAssigneesForReportBranch,
+  isPerishableCommodity,
   JET_FREIGHT_REPORT_BRANCHES,
   JET_FREIGHT_REPORT_DIRECTORY,
   resolveBranchAndAssigneeSelection,
+  resolveUniqueAssigneeForBranch,
   splitReportBranch,
   splitReportRecipient,
 } from '@/types/leadTracker';
@@ -24,22 +26,47 @@ export interface ReportRecipientBranchFieldsProps {
   className?: string;
 }
 
+function resolveInitialRecipientBranchState(
+  toVal?: string | null,
+  branchVal?: string | null,
+  categoryVal?: string | null
+) {
+  const parsedBranch = splitReportBranch(branchVal);
+  const resolvedBranchSelect =
+    parsedBranch.select === 'Mumbai Branch' && isPerishableCommodity(categoryVal)
+      ? 'Mumbai Branch - Perishables'
+      : parsedBranch.select;
+  const parsedTo = splitReportRecipient(toVal, categoryVal);
+  if (!parsedTo.select && !parsedTo.custom && resolvedBranchSelect) {
+    const defaultAssignee = resolveUniqueAssigneeForBranch(resolvedBranchSelect, categoryVal);
+    if (defaultAssignee) {
+      parsedTo.select = defaultAssignee;
+    }
+  }
+  return {
+    toSelect: parsedTo.select,
+    toCustom: parsedTo.custom,
+    branchSelect: resolvedBranchSelect,
+    branchCustom: parsedBranch.custom,
+  };
+}
+
 export function useReportRecipientBranch(
   initialTo?: string | null,
   initialBranch?: string | null,
   commodityCategory?: string | null
 ) {
   const [reportSentToSelect, setReportSentToSelect] = useState(
-    () => splitReportRecipient(initialTo, commodityCategory).select
+    () => resolveInitialRecipientBranchState(initialTo, initialBranch, commodityCategory).toSelect
   );
   const [reportSentToCustom, setReportSentToCustom] = useState(
-    () => splitReportRecipient(initialTo, commodityCategory).custom
+    () => resolveInitialRecipientBranchState(initialTo, initialBranch, commodityCategory).toCustom
   );
   const [reportSentBranchSelect, setReportSentBranchSelect] = useState(
-    () => splitReportBranch(initialBranch).select
+    () => resolveInitialRecipientBranchState(initialTo, initialBranch, commodityCategory).branchSelect
   );
   const [reportSentBranchCustom, setReportSentBranchCustom] = useState(
-    () => splitReportBranch(initialBranch).custom
+    () => resolveInitialRecipientBranchState(initialTo, initialBranch, commodityCategory).branchCustom
   );
 
   const syncFromValues = (
@@ -47,12 +74,15 @@ export function useReportRecipientBranch(
     branchVal?: string | null,
     categoryVal?: string | null
   ) => {
-    const parsedTo = splitReportRecipient(toVal, categoryVal ?? commodityCategory);
-    setReportSentToSelect(parsedTo.select);
-    setReportSentToCustom(parsedTo.custom);
-    const parsedBranch = splitReportBranch(branchVal);
-    setReportSentBranchSelect(parsedBranch.select);
-    setReportSentBranchCustom(parsedBranch.custom);
+    const next = resolveInitialRecipientBranchState(
+      toVal,
+      branchVal,
+      categoryVal ?? commodityCategory
+    );
+    setReportSentToSelect(next.toSelect);
+    setReportSentToCustom(next.toCustom);
+    setReportSentBranchSelect(next.branchSelect);
+    setReportSentBranchCustom(next.branchCustom);
   };
 
   const reset = () => {

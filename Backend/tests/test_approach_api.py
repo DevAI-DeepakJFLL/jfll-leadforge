@@ -1984,6 +1984,119 @@ def test_parag_retired_mumbai_routes_to_edward_and_perishable_routes_to_irfan(cl
     assert rows["dm-bra-00006"]["report_sent_branch"] == "Mumbai Branch"
 
 
+def test_backfill_overwrites_old_mumbai_team_and_coordinator_recipients(monkeypatch):
+    """Backfill overwrites historical Mumbai reps (Mohnish/Narendra/Sweety/Edward/Parag) & coordinators cleanly."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import backfill_branch_from_assignee_and_logs
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE prospect_approach_logs (
+            id TEXT PRIMARY KEY,
+            entity_type TEXT,
+            entity_id TEXT,
+            company_name TEXT,
+            action TEXT,
+            status TEXT,
+            note TEXT,
+            report_sent_to TEXT,
+            report_sent_branch TEXT,
+            logged_by TEXT,
+            logged_by_email TEXT,
+            created_at TEXT
+        );
+        CREATE TABLE lead_tracker_items (
+            id TEXT PRIMARY KEY,
+            company_name TEXT,
+            branch TEXT,
+            assigned_to TEXT,
+            assigned_to_email TEXT,
+            status TEXT,
+            transport_mode TEXT,
+            routing_type TEXT,
+            linked_entity_type TEXT,
+            linked_entity_id TEXT,
+            report_sent_to TEXT,
+            report_sent_branch TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            is_archived BOOLEAN
+        );
+        """
+    )
+
+    def _fake_exec(query: str, params: tuple = (), *, fetch_all: bool = True, **_kwargs):
+        cur = conn.execute(query, params)
+        if query.strip().upper().startswith("SELECT"):
+            rows = [dict(r) for r in cur.fetchall()]
+            return rows if fetch_all else rows[:1]
+        return []
+
+    class _Tx:
+        def execute(self, query: str, params: tuple = (), **_kwargs):
+            conn.execute(query, params)
+
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "execute_dsql_query", _fake_exec)
+    monkeypatch.setattr(dsql_client, "run_dsql_transaction", lambda fn: fn(_Tx()))
+
+    try:
+        conn.executemany(
+            """
+            INSERT INTO prospect_approach_logs (
+                id, entity_type, entity_id, company_name, action, status, note,
+                report_sent_to, report_sent_branch, logged_by, logged_by_email, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("ov-1", "datamyne", "dm-bra-00006", "JSW STEEL LIMITED", "Sent report", "Report Sent", "", "Mohnish Sunil Arora", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:00:00+00:00"),
+                ("ov-2", "datamyne", "dm-val-00271", "MACLEODS PHARMACEUTICALS LTD", "Sent report", "Report Sent", "", "Sweety", "Mumbai Branch", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:05:00+00:00"),
+                ("ov-3", "datamyne", "dm-bra-00006", "JSW STEEL LIMITED", "Sent report", "Report Sent", "", "Edward", "", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:10:00+00:00"),
+                ("ov-4", "datamyne", "dm-bra-00006", "JSW STEEL LIMITED", "Sent report", "Report Sent", "", "Snehal Birje", "Mumbai Branch", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:15:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, branch, assigned_to, assigned_to_email, status,
+                transport_mode, routing_type, linked_entity_type, linked_entity_id,
+                report_sent_to, report_sent_branch, created_at, updated_at, is_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("tov-1", "JSW STEEL LIMITED", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-bra-00006", "Narendra Gupta", "Mumbai", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+                ("tov-2", "MACLEODS PHARMACEUTICALS LTD", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-val-00271", "Edward", "Mumbai Branch", "2026-12-28T10:05:00+00:00", "2026-12-28T10:05:00+00:00", False),
+            ],
+        )
+        conn.commit()
+
+        updated = backfill_branch_from_assignee_and_logs(db_path=None)
+        assert updated == 6
+        assert backfill_branch_from_assignee_and_logs(db_path=None) == 0
+
+        logs = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
+        }
+        assert logs["ov-1"] == {"id": "ov-1", "report_sent_to": "Edward Dsouza", "report_sent_branch": "Mumbai Branch"}
+        assert logs["ov-2"] == {"id": "ov-2", "report_sent_to": "Irfan Buran Shaikh", "report_sent_branch": "Mumbai Branch - Perishables"}
+        assert logs["ov-3"] == {"id": "ov-3", "report_sent_to": "Edward Dsouza", "report_sent_branch": "Mumbai Branch"}
+        assert logs["ov-4"] == {"id": "ov-4", "report_sent_to": "Edward Dsouza", "report_sent_branch": "Mumbai Branch"}
+
+        items = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
+        }
+        assert items["tov-1"] == {"id": "tov-1", "branch": "Mumbai Branch", "report_sent_to": "Edward Dsouza", "report_sent_branch": "Mumbai Branch"}
+        assert items["tov-2"] == {"id": "tov-2", "branch": "Mumbai Branch - Perishables", "report_sent_to": "Irfan Buran Shaikh", "report_sent_branch": "Mumbai Branch - Perishables"}
+    finally:
+        conn.close()
+
+
 
 
 

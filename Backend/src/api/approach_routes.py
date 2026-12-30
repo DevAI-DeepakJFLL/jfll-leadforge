@@ -698,6 +698,8 @@ def _load_entity_history_from_dsql(
 ) -> tuple[EntityApproachHistory, str | None] | None:
     from src.api.dsql_client import execute_dsql_query
 
+    _ensure_dsql_branch_backfill_once()
+
     rows = execute_dsql_query(
         """
         SELECT id, entity_type, entity_id, company_name, action, status, note,
@@ -1464,6 +1466,7 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             clean_to,
             clean_br,
             commodity_category=dm_meta.get("category"),
+            overwrite_mumbai_team=True,
         )
         patch: dict[str, str] = {}
         if resolved_to and resolved_to != clean_to:
@@ -1647,6 +1650,27 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             logger.debug("SQLite S3 backup notice after branch backfill: %s", err)
 
     return updated_json + updated_sqlite
+
+
+_DSQL_BRANCH_BACKFILL_DONE = False
+
+
+def _ensure_dsql_branch_backfill_once() -> None:
+    """Runs branch/recipient normalization in DSQL once Parquet metadata is available."""
+    global _DSQL_BRANCH_BACKFILL_DONE
+    if _DSQL_BRANCH_BACKFILL_DONE or os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from src.api.dsql_client import is_dsql_enabled
+        from src.api.lead_tracker_db import has_datamyne_country_index
+
+        if not is_dsql_enabled():
+            return
+        backfill_branch_from_assignee_and_logs(db_path=None)
+        if has_datamyne_country_index():
+            _DSQL_BRANCH_BACKFILL_DONE = True
+    except Exception as err:
+        logger.debug("Lazy DSQL branch backfill notice: %s", err)
 
 
 def seed_snehal_phase2_approach_logs_if_missing() -> int:
@@ -1905,6 +1929,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
             entry.get("report_sent_to"),
             entry.get("report_sent_branch"),
             commodity_category=dm_meta.get("category"),
+            overwrite_mumbai_team=True,
         )
         backfill_owner_branch = resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai Branch"
         if (

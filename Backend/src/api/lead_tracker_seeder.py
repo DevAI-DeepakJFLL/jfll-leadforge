@@ -175,6 +175,34 @@ FORMER_REPORT_ASSIGNEE_KEYS: frozenset[str] = frozenset(
     {"parag mehta", "parag.mehta@jfll.com", "parag"}
 )
 
+MUMBAI_COORDINATOR_RECIPIENT_KEYS: frozenset[str] = frozenset(
+    {
+        "edward",
+        "snehal",
+        "snehal birje",
+        "snehal.birje@jfll.com",
+        "akash",
+        "akash dhara",
+        "akash.dhara@jfll.com",
+        "deepak",
+        "deepak naidu",
+        "deepak@jfll.com",
+        "deepak.naidu@jfll.com",
+        "tyra",
+        "tyra theknath",
+        "tyra.theknath@jfll.com",
+    }
+)
+
+MUMBAI_TEAM_ASSIGNEE_NAMES: frozenset[str] = frozenset(
+    {
+        "Mohnish Sunil Arora",
+        "Edward Dsouza",
+        "Narendra Gupta",
+        "Sweety Lalitkumar Soni",
+    }
+)
+
 UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
     "new delhi branch": "Sidhartha Charan Jana",
     "ahmedabad branch": "Hetal Shah",
@@ -204,11 +232,11 @@ def resolve_report_assignee_canonical(
     assignee: str | None,
     commodity_category: str | None = None,
 ) -> tuple[str, str] | None:
-    """Resolve exact, short, former, or email directory entry to (canonical_name, canonical_branch)."""
+    """Resolve exact, short, former, or coordinator recipient entry to (canonical_name, canonical_branch)."""
     clean = (assignee or "").strip().lower()
     if not clean:
         return None
-    if clean in FORMER_REPORT_ASSIGNEE_KEYS:
+    if clean in FORMER_REPORT_ASSIGNEE_KEYS or clean in MUMBAI_COORDINATOR_RECIPIENT_KEYS:
         if is_perishable_commodity(commodity_category):
             return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
         return ("Edward Dsouza", "Mumbai Branch")
@@ -257,15 +285,18 @@ def resolve_report_sent_routing(
     report_sent_to: str | None,
     report_sent_branch: str | None,
     commodity_category: str | None = None,
+    *,
+    overwrite_mumbai_team: bool = False,
 ) -> tuple[str | None, str | None]:
-    """Resolve (report_sent_to, report_sent_branch) with Parag retirement & Mumbai Perishable routing."""
+    """Resolve (report_sent_to, report_sent_branch) with Parag retirement, Edward Mumbai routing & Perishables->Irfan."""
     clean_to = (report_sent_to or "").strip() or None
     clean_br = (report_sent_branch or "").strip() or None
     norm_br = normalize_report_branch(clean_br)
     perish = is_perishable_commodity(commodity_category)
 
     if clean_to:
-        is_former = clean_to.lower() in FORMER_REPORT_ASSIGNEE_KEYS
+        low_to = clean_to.lower()
+        is_redirected = low_to in FORMER_REPORT_ASSIGNEE_KEYS or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
         canonical_pair = resolve_report_assignee_canonical(clean_to, commodity_category=commodity_category)
         if canonical_pair:
             resolved_to, canonical_br = canonical_pair
@@ -273,8 +304,14 @@ def resolve_report_sent_routing(
                 resolve_report_sent_branch_for_assignee(resolved_to, norm_br or clean_br, commodity_category=commodity_category)
                 or canonical_br
             )
-            if perish and (is_former or resolved_to == "Edward Dsouza") and (norm_br in (None, "Mumbai Branch")):
+            in_mumbai_or_blank = norm_br in (None, "Mumbai Branch", "Mumbai Branch - Perishables")
+            is_perish_route = perish or norm_br == "Mumbai Branch - Perishables"
+            if (is_redirected or resolved_to == "Edward Dsouza") and in_mumbai_or_blank and is_perish_route:
                 return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
+            if overwrite_mumbai_team and resolved_to in MUMBAI_TEAM_ASSIGNEE_NAMES and in_mumbai_or_blank:
+                if is_perish_route:
+                    return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
+                return ("Edward Dsouza", "Mumbai Branch")
             return (resolved_to, resolved_br)
         if perish and norm_br == "Mumbai Branch":
             return (clean_to, "Mumbai Branch - Perishables")

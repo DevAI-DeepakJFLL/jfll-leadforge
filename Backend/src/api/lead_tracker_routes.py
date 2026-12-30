@@ -142,18 +142,18 @@ def get_db_path() -> Path:
 
 
 _PER_USER_BACKFILL_DONE = False
+_BRANCH_BACKFILL_DONE = False
 _COUNTRY_BACKFILL_DONE = False
 
 
 def _run_per_user_backfill_once(db_path: Path | None) -> None:
-    global _PER_USER_BACKFILL_DONE, _COUNTRY_BACKFILL_DONE
+    global _PER_USER_BACKFILL_DONE, _BRANCH_BACKFILL_DONE, _COUNTRY_BACKFILL_DONE
     if os.getenv("PYTEST_CURRENT_TEST"):
         return
     if not _PER_USER_BACKFILL_DONE:
         try:
             from src.api.approach_routes import (
                 _run_deepak_emo_cleanup_once,
-                backfill_branch_from_assignee_and_logs,
                 backfill_missing_per_user_tracker_rows,
                 seed_snehal_phase2_approach_logs_if_missing,
             )
@@ -168,12 +168,21 @@ def _run_per_user_backfill_once(db_path: Path | None) -> None:
             deduped = deduplicate_per_user_tracker_rows(db_path=db_path)
             if deduped:
                 logger.info("Archived %d duplicate per-user Lead Tracker rows", deduped)
-            branch_fixed = backfill_branch_from_assignee_and_logs(db_path=db_path)
-            if branch_fixed:
-                logger.info("Backfilled branch metadata on %d Lead Tracker / approach records", branch_fixed)
             _PER_USER_BACKFILL_DONE = True
         except Exception as err:
             logger.warning("Per-user Lead Tracker backfill notice: %s", err)
+
+    if not _BRANCH_BACKFILL_DONE:
+        try:
+            from src.api.approach_routes import backfill_branch_from_assignee_and_logs
+
+            branch_fixed = backfill_branch_from_assignee_and_logs(db_path=db_path)
+            if branch_fixed:
+                logger.info("Backfilled branch metadata on %d Lead Tracker / approach records", branch_fixed)
+            if db_path is not None or has_datamyne_country_index():
+                _BRANCH_BACKFILL_DONE = True
+        except Exception as err:
+            logger.warning("Branch metadata backfill notice: %s", err)
 
     if not _COUNTRY_BACKFILL_DONE:
         try:
