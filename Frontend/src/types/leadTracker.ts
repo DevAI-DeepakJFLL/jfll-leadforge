@@ -276,10 +276,17 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     aliases: ['Sweety Soni', 'Sweety'],
   },
   {
-    name: 'Brazil',
+    name: 'Alexandre Veneziani',
     branchLabel: 'Brazil',
     branch: 'Brazil',
-    aliases: ['Brazil Region', 'Brazil Sales Rep'],
+    aliases: [
+      'Alexandre',
+      'Alexander',
+      'Alex',
+      'Brazil',
+      'Brazil Region',
+      'Brazil Sales Rep',
+    ],
   },
 ];
 
@@ -366,9 +373,13 @@ const REDIRECTED_MUMBAI_RECIPIENT_KEYS = new Set([
 ]);
 
 const ALEXANDER_TO_BRAZIL_KEYS = new Set([
+  'alexandre veneziani',
+  'alexandre.veneziani@jfll.com',
+  'alexandre',
   'alexander',
   'alexander@jfll.com',
   'alex',
+  'brazil',
   'brazil sales rep',
   'brazil sales representative',
   'brazil rep',
@@ -385,7 +396,7 @@ export function isBrazilRepLabel(val: string | null | undefined): boolean {
     .trim();
   if (!clean) return false;
   if (ALEXANDER_TO_BRAZIL_KEYS.has(clean)) return true;
-  if (/\balexander\b/.test(clean)) return true;
+  if (/\balexander\b|\balexandre\b/.test(clean)) return true;
   const words = clean.split(' ');
   return (
     clean.includes('brazil') &&
@@ -448,7 +459,7 @@ export function splitReportRecipient(
   if (!clean) return { select: '', custom: '' };
   const lower = clean.toLowerCase();
   if (isBrazilRepLabel(clean)) {
-    return { select: 'Brazil', custom: '' };
+    return { select: 'Alexandre Veneziani', custom: '' };
   }
   if (REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {
     return {

@@ -104,9 +104,19 @@ REPORT_ASSIGNEE_CANONICAL_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
         ("sweety lalitkumar soni", "sweety.soni@jfll.com", "sweety soni", "sweety"),
     ),
     (
+        "Alexandre Veneziani",
         "Brazil",
-        "Brazil",
-        ("brazil", "brazil region", "brazil sales rep"),
+        (
+            "alexandre veneziani",
+            "alexandre.veneziani@jfll.com",
+            "alexandre",
+            "alexander",
+            "alexander@jfll.com",
+            "alex",
+            "brazil",
+            "brazil region",
+            "brazil sales rep",
+        ),
     ),
 )
 
@@ -176,9 +186,14 @@ FORMER_REPORT_ASSIGNEE_KEYS: frozenset[str] = frozenset(
 
 ALEXANDER_TO_BRAZIL_KEYS: frozenset[str] = frozenset(
     {
+        "alexandre veneziani",
+        "alexandre.veneziani@jfll.com",
+        "alexandre",
         "alexander",
         "alexander@jfll.com",
         "alex",
+        "brazil",
+        "brazil region",
         "brazil sales rep",
         "brazil sales representative",
         "brazil rep",
@@ -240,7 +255,7 @@ UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
     "calicut branch": "Ranjith Kaniyil",
     "mumbai branch": "Edward Dsouza",
     "mumbai branch - perishables": "Irfan Buran Shaikh",
-    "brazil": "Brazil",
+    "brazil": "Alexandre Veneziani",
 }
 
 
@@ -275,7 +290,7 @@ def resolve_report_assignee_canonical(
     if not clean:
         return None
     if is_brazil_rep_label(clean):
-        return ("Brazil", "Brazil")
+        return ("Alexandre Veneziani", "Brazil")
     if clean in FORMER_REPORT_ASSIGNEE_KEYS or clean in MUMBAI_COORDINATOR_RECIPIENT_KEYS:
         if is_perishable_commodity(commodity_category):
             return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
@@ -352,15 +367,15 @@ def resolve_report_sent_routing(
             or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
             or low_to in REPORT_ASSIGNEE_CANONICAL_BY_KEY
         )
-        return ("Brazil" if is_internal_or_blank else clean_to, "Brazil")
+        return ("Alexandre Veneziani" if is_internal_or_blank else clean_to, "Brazil")
 
     if clean_to:
         is_redirected = low_to in FORMER_REPORT_ASSIGNEE_KEYS or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
         canonical_pair = resolve_report_assignee_canonical(clean_to, commodity_category=commodity_category)
         if canonical_pair:
             resolved_to, canonical_br = canonical_pair
-            if resolved_to == "Brazil":
-                return ("Brazil", "Brazil")
+            if resolved_to == "Alexandre Veneziani":
+                return ("Alexandre Veneziani", "Brazil")
             resolved_br = (
                 resolve_report_sent_branch_for_assignee(resolved_to, norm_br or clean_br, commodity_category=commodity_category)
                 or canonical_br

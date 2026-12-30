@@ -1722,7 +1722,7 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
             for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
         }
         assert logs_by_id["l1"]["report_sent_branch"] == "Ahmedabad Branch"
-        assert logs_by_id["l2"]["report_sent_to"] == "Brazil"
+        assert logs_by_id["l2"]["report_sent_to"] == "Alexandre Veneziani"
         assert logs_by_id["l2"]["report_sent_branch"] == "Brazil"
         assert logs_by_id["l3"]["report_sent_to"] == "Ranjith Kaniyil"
         assert logs_by_id["l3"]["report_sent_branch"] == "Calicut Branch"
@@ -1736,7 +1736,7 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
         assert items_by_id["t1"]["branch"] == "New Delhi Branch"
         assert items_by_id["t1"]["report_sent_branch"] == "Ahmedabad Branch"
         assert items_by_id["t2"]["branch"] == "Brazil"
-        assert items_by_id["t2"]["report_sent_to"] == "Brazil"
+        assert items_by_id["t2"]["report_sent_to"] == "Alexandre Veneziani"
         assert items_by_id["t2"]["report_sent_branch"] == "Brazil"
         assert items_by_id["t3"]["branch"] == "Mumbai Branch - Perishables"
         assert items_by_id["t3"]["report_sent_to"] == "Ranjith Kaniyil"
@@ -1830,7 +1830,7 @@ def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approac
     akash_bra_rows = [l for l in leads if l["company_name"] == "ALTHAIA INDUSTRIA FARMACEUTICA"]
     assert len(akash_bra_rows) == 1
     assert akash_bra_rows[0]["branch"] == "Mumbai Branch"
-    assert akash_bra_rows[0]["report_sent_to"] == "Brazil"
+    assert akash_bra_rows[0]["report_sent_to"] == "Alexandre Veneziani"
     assert akash_bra_rows[0]["report_sent_branch"] == "Brazil"
 
 
@@ -2201,17 +2201,17 @@ def test_akash_brazil_logs_replace_alexander_with_only_brazil(monkeypatch):
             r["id"]: dict(r)
             for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
         }
-        assert logs["ab-1"] == {"id": "ab-1", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert logs["ab-1"] == {"id": "ab-1", "report_sent_to": "Alexandre Veneziani", "report_sent_branch": "Brazil"}
         assert logs["ab-2"] == {"id": "ab-2", "report_sent_to": "Maira Carrara", "report_sent_branch": "Brazil"}
-        assert logs["ab-3"] == {"id": "ab-3", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
-        assert logs["ab-4"] == {"id": "ab-4", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert logs["ab-3"] == {"id": "ab-3", "report_sent_to": "Alexandre Veneziani", "report_sent_branch": "Brazil"}
+        assert logs["ab-4"] == {"id": "ab-4", "report_sent_to": "Alexandre Veneziani", "report_sent_branch": "Brazil"}
 
         items = {
             r["id"]: dict(r)
             for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
         }
-        assert items["tab-1"] == {"id": "tab-1", "branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
-        assert items["tab-2"] == {"id": "tab-2", "branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert items["tab-1"] == {"id": "tab-1", "branch": "Mumbai Branch", "report_sent_to": "Alexandre Veneziani", "report_sent_branch": "Brazil"}
+        assert items["tab-2"] == {"id": "tab-2", "branch": "Mumbai Branch", "report_sent_to": "Alexandre Veneziani", "report_sent_branch": "Brazil"}
     finally:
         conn.close()
 
