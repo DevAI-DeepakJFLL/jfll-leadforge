@@ -17,7 +17,6 @@ import {
 } from '@/types/leadTracker';
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import {
-  computeTrackerKPIsInMemory,
   exportTrackedLeadsCsv,
   fetchTrackedLeads,
   updateTrackedLead,
@@ -63,10 +62,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
 }) => {
   // Leads state
   const [rawLeads, setRawLeads] = useState<LeadTrackerItem[]>([]);
-  const kpis = React.useMemo(
-    () => computeTrackerKPIsInMemory(rawLeads, todayStr),
-    [rawLeads, todayStr]
-  );
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -84,7 +79,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
   const [selectedTransportMode, setSelectedTransportMode] = useState<string>('All');
   const [selectedRoutingType, setSelectedRoutingType] = useState<string>('All');
   const [selectedSourceType, setSelectedSourceType] = useState<string>('All');
-  const [isOverdueOnly, setIsOverdueOnly] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   // View mode switcher: Table View vs Pipeline Board (Kanban) vs Pipeline Status Summary
@@ -114,7 +108,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         report_sent_branch: selectedReportSentBranch,
         assigned_to: selectedRep,
         status: selectedStatus === 'Active' ? 'All' : selectedStatus,
-        overdue_only: isOverdueOnly,
         search: searchQuery.trim() || undefined,
         sort_by: sortBy,
         order: sortOrder,
@@ -153,7 +146,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     selectedTransportMode,
     selectedRoutingType,
     selectedSourceType,
-    isOverdueOnly,
     searchQuery,
     sortBy,
     sortOrder,
@@ -348,7 +340,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     setSelectedTransportMode('All');
     setSelectedRoutingType('All');
     setSelectedSourceType('All');
-    setIsOverdueOnly(false);
     setSearchQuery('');
   };
 
@@ -361,7 +352,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
     (selectedTransportMode !== 'All' ? 1 : 0) +
     (selectedRoutingType !== 'All' ? 1 : 0) +
     (selectedSourceType !== 'All' ? 1 : 0) +
-    (isOverdueOnly ? 1 : 0) +
     (searchQuery.trim() ? 1 : 0);
 
   return (
@@ -376,8 +366,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         onSelectRep={setSelectedRep}
         selectedStatus={selectedStatus}
         onSelectStatus={setSelectedStatus}
-        isOverdueOnly={isOverdueOnly}
-        onToggleOverdueOnly={() => setIsOverdueOnly((prev) => !prev)}
         selectedTransportMode={selectedTransportMode}
         onSelectTransportMode={setSelectedTransportMode}
         selectedRoutingType={selectedRoutingType}
@@ -388,7 +376,6 @@ export const LeadStatusTrackerView: React.FC<LeadStatusTrackerViewProps> = ({
         onSearchChange={setSearchQuery}
         onResetFilters={handleResetFilters}
         activeFilterCount={activeFilterCount}
-        kpis={kpis}
         leads={leads}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={onToggleSidebarCollapse}

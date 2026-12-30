@@ -2,6 +2,7 @@ export * from './LeadStatusTrackerView';
 export * from './LeadTrackerTable';
 export * from './LeadTrackerPipelineTable';
 export * from './LeadTrackerDrawer';
+export * from './ReportRecipientBranchFields';
 export * from './LeadTrackerKanban';
 export * from './LeadTrackerFilterSidebar';
 export * from './QuickAddLeadModal';

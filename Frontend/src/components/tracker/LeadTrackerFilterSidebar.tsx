@@ -4,7 +4,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Users,
-  Clock,
   CheckCircle2,
   X,
   Layers,
@@ -42,8 +41,8 @@ export interface LeadTrackerFilterSidebarProps {
   onSelectRep: (rep: string) => void;
   selectedStatus: string;
   onSelectStatus: (status: string) => void;
-  isOverdueOnly: boolean;
-  onToggleOverdueOnly: () => void;
+  isOverdueOnly?: boolean;
+  onToggleOverdueOnly?: () => void;
   selectedTransportMode?: string;
   onSelectTransportMode?: (mode: string) => void;
   selectedRoutingType?: string;
@@ -54,7 +53,7 @@ export interface LeadTrackerFilterSidebarProps {
   onSearchChange: (query: string) => void;
   onResetFilters: () => void;
   activeFilterCount: number;
-  kpis: TrackerKPIs;
+  kpis?: TrackerKPIs;
   leads?: LeadTrackerItem[];
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
@@ -71,15 +70,12 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
   onSelectRep,
   selectedStatus,
   onSelectStatus,
-  isOverdueOnly,
-  onToggleOverdueOnly,
   selectedSourceType = 'All',
   onSelectSourceType,
   searchQuery,
   onSearchChange,
   onResetFilters,
   activeFilterCount,
-  kpis,
   leads = [],
   isCollapsed = false,
   onToggleCollapse,
@@ -206,34 +202,6 @@ export const LeadTrackerFilterSidebar: React.FC<LeadTrackerFilterSidebarProps> =
 
       {/* Scrollable Filter Accordions */}
       <div className="flex-1 overflow-y-auto p-3 space-y-2.5 divide-y divide-slate-100 scrollbar-thin">
-        {/* Urgency SLA Quick Filter */}
-        <div className="pb-2">
-          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider mb-1.5 flex items-center justify-between">
-            <span>Urgency Filter</span>
-          </div>
-          <button
-            type="button"
-            onClick={onToggleOverdueOnly}
-            className={`w-full px-3 py-2 rounded-lg border text-xs font-semibold flex items-center justify-between transition-all cursor-pointer ${
-              isOverdueOnly
-                ? 'bg-rose-50 border-rose-300 text-rose-800 shadow-2xs ring-2 ring-rose-500/20'
-                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            <span className="flex items-center gap-1.5">
-              <Clock className={`w-3.5 h-3.5 ${isOverdueOnly ? 'text-rose-600' : 'text-slate-400'}`} />
-              <span>Overdue Only</span>
-            </span>
-            <span
-              className={`text-[10px] px-1.5 py-0.2 rounded font-bold ${
-                isOverdueOnly ? 'bg-rose-200 text-rose-900' : 'bg-slate-100 text-slate-600'
-              }`}
-            >
-              {kpis.overdue_leads}
-            </span>
-          </button>
-        </div>
-
         {/* Pipeline Stage */}
         <FilterAccordion
           icon={<Layers className="w-4 h-4 text-emerald-600" />}

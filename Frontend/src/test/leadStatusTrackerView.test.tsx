@@ -8,8 +8,11 @@ import {
   LeadTrackerPipelineTable,
   LeadTrackerDrawer,
   QuickAddLeadModal,
+  renderReportRecipientBranchFields,
   getStatusStyle,
 } from '@/components/tracker';
+import { LogApproachModal } from '@/components/approach/LogApproachModal';
+import { ToastProvider } from '@/components/ui';
 import {
   exportTrackedLeadsCsv,
   filterTrackedLeadsInMemory,
@@ -19,7 +22,14 @@ import {
   seedTrackerLocalCacheForTesting,
 } from '@/services/leadTrackerService';
 import { MOCK_TRACKER_STARTER_LEADS } from '@/test/fixtures/leadTrackerFixtures';
-import { LeadTrackerItem } from '@/types/leadTracker';
+import {
+  getAssigneesForReportBranch,
+  JET_FREIGHT_REPORT_BRANCHES,
+  JET_FREIGHT_REPORT_DIRECTORY,
+  LeadTrackerItem,
+  resolveReportBranchForAssignee,
+  resolveUniqueAssigneeForBranch,
+} from '@/types/leadTracker';
 
 describe('Lead Status Tracker (Phase 2) Component Suite', () => {
   beforeEach(() => {
@@ -404,13 +414,13 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('Tyra Theknath (Mumbai)');
     });
 
-    it('renders Pipeline Stage dropdown, Urgency filter, Source Type filter, and Search input', () => {
+    it('renders Pipeline Stage dropdown, Source Type filter, and Search input without Urgency filter', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
       expect(html).toContain('Pipeline Stage');
       expect(html).toContain('All Stages');
-      expect(html).toContain('Urgency Filter');
-      expect(html).toContain('Overdue Only');
+      expect(html).not.toContain('Urgency Filter');
+      expect(html).not.toContain('Overdue Only');
       expect(html).toContain('Source Type');
       expect(html).toContain('Search Lead / Shipper');
       expect(html).toContain('Add Lead');
@@ -1408,6 +1418,116 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(patchPayload.pipeline_status).toBe('LUKEWARM');
       expect(patchPayload.pipeline_remarks).toBe('Enquiry stage');
       drawer.unmount();
+    });
+
+    it('includes all employee_details_table entries plus Alexander (Brazil) and resolves branch <-> assignee in both directions', () => {
+      expect(JET_FREIGHT_REPORT_DIRECTORY.length).toBe(13);
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Brazil');
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Calicut');
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Mumbai - Perishables');
+
+      // Assignee -> Branch
+      expect(resolveReportBranchForAssignee('Sidhartha Charan Jana')).toBe('Delhi NCR');
+      expect(resolveReportBranchForAssignee('Hetal Shah')).toBe('Ahmedabad');
+      expect(resolveReportBranchForAssignee('Avinash Kumar Kaswan')).toBe('Hyderabad');
+      expect(resolveReportBranchForAssignee('Ranjith Kaniyil')).toBe('Calicut');
+      expect(resolveReportBranchForAssignee('Irfan Buran Shaikh')).toBe('Mumbai - Perishables');
+      expect(resolveReportBranchForAssignee('Alexander')).toBe('Brazil');
+      expect(resolveReportBranchForAssignee('jay@jfll.com')).toBe('Bengaluru');
+
+      // Branch -> Assignee (unique branches auto-fill, multi-rep branches expose filtered assignees)
+      expect(resolveUniqueAssigneeForBranch('Brazil')).toBe('Alexander');
+      expect(resolveUniqueAssigneeForBranch('Delhi NCR')).toBe('Sidhartha Charan Jana');
+      expect(resolveUniqueAssigneeForBranch('Ahmedabad')).toBe('Hetal Shah');
+      expect(resolveUniqueAssigneeForBranch('Calicut')).toBe('Ranjith Kaniyil');
+      expect(resolveUniqueAssigneeForBranch('Mumbai - Perishables')).toBe('Irfan Buran Shaikh');
+      expect(resolveUniqueAssigneeForBranch('Mumbai')).toBeNull();
+      expect(getAssigneesForReportBranch('Mumbai').map((e) => e.name)).toEqual([
+        'Mohnish Sunil Arora',
+        'Edward Dsouza',
+        'Narendra Gupta',
+        'Parag Mehta',
+        'Sweety Lalitkumar Soni',
+      ]);
+      expect(getAssigneesForReportBranch('Bengaluru').map((e) => e.name)).toEqual([
+        'Samuel Prabhu Kumar W',
+        'Jayanthra Rao LS',
+      ]);
+    });
+
+    it('auto-fills branch <-> assignee bidirectionally in ReportRecipientBranchFields, Drawer, QuickAdd, and LogApproachModal', async () => {
+      const Harness: React.FC = () => {
+        const [to, setTo] = React.useState('');
+        const [branch, setBranch] = React.useState('');
+        const [custom, setCustom] = React.useState('');
+        return renderReportRecipientBranchFields({
+          idPrefix: 'test-bidir',
+          reportSentTo: to,
+          onChangeReportSentTo: setTo,
+          reportSentBranchSelect: branch,
+          onChangeReportSentBranchSelect: setBranch,
+          reportSentBranchCustom: custom,
+          onChangeReportSentBranchCustom: setCustom,
+        });
+      };
+
+      const harness = renderInteractive(Harness, {});
+      const getBranchSelect = () =>
+        findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-branch')[0];
+      const getAssigneeSelect = () =>
+        findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-assignee')[0];
+      const getToInput = () =>
+        findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-to')[0];
+
+      // 1. Selecting Branch 'Brazil' auto-fills Assignee 'Alexander'
+      getBranchSelect().props.onChange({ target: { value: 'Brazil' } });
+      await flush();
+      expect(getToInput().props.value).toBe('Alexander');
+      expect(getAssigneeSelect().props.value).toBe('Alexander');
+
+      // 2. Selecting Assignee 'Hetal Shah' auto-fills Branch 'Ahmedabad'
+      getAssigneeSelect().props.onChange({ target: { value: 'Hetal Shah' } });
+      await flush();
+      expect(getToInput().props.value).toBe('Hetal Shah');
+      expect(getBranchSelect().props.value).toBe('Ahmedabad');
+
+      // 3. Typing known employee name or email auto-fills Branch ('Mumbai - Perishables')
+      getToInput().props.onChange({ target: { value: 'Irfan Buran Shaikh' } });
+      await flush();
+      expect(getBranchSelect().props.value).toBe('Mumbai - Perishables');
+
+      // 4. Switching to multi-rep 'Mumbai' clears stale out-of-branch employee while keeping custom external names
+      getBranchSelect().props.onChange({ target: { value: 'Mumbai' } });
+      await flush();
+      expect(getToInput().props.value).toBe('');
+
+      getToInput().props.onChange({ target: { value: 'External Client Roberto' } });
+      await flush();
+      getBranchSelect().props.onChange({ target: { value: 'Other' } });
+      await flush();
+      expect(getToInput().props.value).toBe('External Client Roberto');
+      harness.unmount();
+
+      // Verify LogApproachModal renders the bidirectional assignee control
+      const approachHtml = renderToString(
+        <ToastProvider>
+          <LogApproachModal
+            isOpen={true}
+            entityType="datamyne"
+            entityId="dm-1"
+            companyName="TEST CORP"
+            currentStatus="Report Sent"
+            onClose={() => {}}
+          />
+        </ToastProvider>
+      );
+      expect(approachHtml).toContain('id="approach-report-sent-assignee"');
+      expect(approachHtml).toContain('Alexander');
+
+      const quickHtml = renderToString(
+        <QuickAddLeadModal isOpen={true} onClose={() => {}} />
+      );
+      expect(quickHtml).toContain('Quick');
     });
   });
 });

@@ -20,7 +20,7 @@ import {
 } from '@/types/approachLog';
 import { logApproachActivity } from '@/services/approachLogService';
 import { getStoredSession } from '@/services/authService';
-import { JET_FREIGHT_REPORT_BRANCHES } from '@/types/leadTracker';
+import { renderReportRecipientBranchFields } from '@/components/tracker/ReportRecipientBranchFields';
 import { useToast } from '@/components/ui';
 import { SalesStatusBadge } from './SalesStatusBadge';
 
@@ -259,60 +259,17 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
             </div>
           </div>
 
-          {isReportSent && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-              <div>
-                <label htmlFor="approach-report-sent-to" className="block text-xs font-semibold text-slate-800 mb-1">
-                  Report sent to <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  id="approach-report-sent-to"
-                  type="text"
-                  maxLength={255}
-                  required={isReportSent}
-                  value={reportSentTo}
-                  onChange={(e) => setReportSentTo(e.target.value)}
-                  placeholder="Recipient name or email"
-                  className="w-full px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-apollo/20 focus:border-apollo"
-                />
-              </div>
-
-              <div>
-                <label htmlFor="approach-report-sent-branch" className="block text-xs font-semibold text-slate-800 mb-1">
-                  Report sent to branch <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <select
-                    id="approach-report-sent-branch"
-                    required={isReportSent}
-                    value={reportSentBranchSelect}
-                    onChange={(e) => setReportSentBranchSelect(e.target.value)}
-                    className="w-full appearance-none px-3 py-2 bg-white border border-slate-300 rounded-lg text-xs font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-apollo/20 focus:border-apollo cursor-pointer"
-                  >
-                    <option value="">Select branch...</option>
-                    {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="w-4 h-4 text-slate-400 absolute right-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                </div>
-                {reportSentBranchSelect === 'Other' && (
-                  <input
-                    id="approach-report-sent-branch-custom"
-                    type="text"
-                    maxLength={100}
-                    required={isReportSent}
-                    value={reportSentBranchCustom}
-                    onChange={(e) => setReportSentBranchCustom(e.target.value)}
-                    placeholder="Specify branch name"
-                    className="mt-2 w-full px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-apollo/20 focus:border-apollo"
-                  />
-                )}
-              </div>
-            </div>
-          )}
+          {isReportSent &&
+            renderReportRecipientBranchFields({
+              idPrefix: 'approach',
+              required: true,
+              reportSentTo,
+              onChangeReportSentTo: setReportSentTo,
+              reportSentBranchSelect,
+              onChangeReportSentBranchSelect: setReportSentBranchSelect,
+              reportSentBranchCustom,
+              onChangeReportSentBranchCustom: setReportSentBranchCustom,
+            })}
 
           {/* Note Field */}
           <div>

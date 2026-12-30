@@ -16,7 +16,6 @@ import {
   ALL_TRACKER_BRANCHES,
   ALL_TRANSPORT_MODES,
   DuplicateLeadMatch,
-  JET_FREIGHT_REPORT_BRANCHES,
   LeadTrackerCreatePayload,
   LeadTrackerItem,
   STANDARD_SALES_REPS,
@@ -29,6 +28,7 @@ import {
   createTrackedLead,
 } from '@/services/leadTrackerService';
 import { useDebounce } from '@/hooks/useDebounce';
+import { renderReportRecipientBranchFields } from './ReportRecipientBranchFields';
 import { useAssignableReps } from './useAssignableReps';
 
 export interface QuickAddLeadModalProps {
@@ -549,62 +549,18 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
                 </select>
               </div>
 
-              {isReportSent && (
-                <div className="grid grid-cols-1 gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200">
-                  <div>
-                    <label
-                      htmlFor="quick-lead-report-sent-to"
-                      className="block text-[11px] font-semibold text-slate-700 mb-0.5"
-                    >
-                      Report sent to <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      id="quick-lead-report-sent-to"
-                      type="text"
-                      maxLength={255}
-                      required={isReportSent}
-                      value={reportSentTo}
-                      onChange={(e) => setReportSentTo(e.target.value)}
-                      placeholder="Recipient name or email"
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="quick-lead-report-sent-branch"
-                      className="block text-[11px] font-semibold text-slate-700 mb-0.5"
-                    >
-                      Report sent to branch <span className="text-rose-500">*</span>
-                    </label>
-                    <select
-                      id="quick-lead-report-sent-branch"
-                      required={isReportSent}
-                      value={reportSentBranchSelect}
-                      onChange={(e) => setReportSentBranchSelect(e.target.value)}
-                      className="w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
-                    >
-                      <option value="">Select branch...</option>
-                      {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                    {reportSentBranchSelect === 'Other' && (
-                      <input
-                        id="quick-lead-report-sent-branch-custom"
-                        type="text"
-                        maxLength={100}
-                        required={isReportSent}
-                        value={reportSentBranchCustom}
-                        onChange={(e) => setReportSentBranchCustom(e.target.value)}
-                        placeholder="Specify branch"
-                        className="mt-1.5 w-full px-2.5 py-1 text-xs rounded-lg border border-slate-300 bg-white focus:outline-none focus:border-blue-500"
-                      />
-                    )}
-                  </div>
-                </div>
-              )}
+              {isReportSent &&
+                renderReportRecipientBranchFields({
+                  idPrefix: 'quick-lead',
+                  compact: true,
+                  required: true,
+                  reportSentTo,
+                  onChangeReportSentTo: setReportSentTo,
+                  reportSentBranchSelect,
+                  onChangeReportSentBranchSelect: setReportSentBranchSelect,
+                  reportSentBranchCustom,
+                  onChangeReportSentBranchCustom: setReportSentBranchCustom,
+                })}
 
               {canAssignOthers && (
                 <div>

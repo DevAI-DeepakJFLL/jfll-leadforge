@@ -47,6 +47,7 @@ import {
 import { canAssignTrackerLeadToOthers, UserSession } from '@/types/auth';
 import { formatDateTime } from '@/utils/formatters';
 import { getStatusStyle } from './LeadTrackerTable';
+import { renderReportRecipientBranchFields } from './ReportRecipientBranchFields';
 import { useAssignableReps } from './useAssignableReps';
 
 export interface LeadTrackerDrawerProps {
@@ -759,64 +760,16 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3.5 rounded-lg bg-slate-50 border border-slate-200">
-                  <div>
-                    <label htmlFor="drawer-report-sent-to" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                      Report sent to{' '}
-                      {status === 'Report Sent' ? (
-                        <span className="text-rose-500">*</span>
-                      ) : (
-                        <span className="text-[10px] font-normal normal-case text-slate-400">(Optional)</span>
-                      )}
-                    </label>
-                    <input
-                      id="drawer-report-sent-to"
-                      type="text"
-                      maxLength={255}
-                      required={status === 'Report Sent'}
-                      value={reportSentTo}
-                      onChange={(e) => setReportSentTo(e.target.value)}
-                      placeholder="Recipient name or email"
-                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="drawer-report-sent-branch" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                      Report sent to branch{' '}
-                      {status === 'Report Sent' ? (
-                        <span className="text-rose-500">*</span>
-                      ) : (
-                        <span className="text-[10px] font-normal normal-case text-slate-400">(Optional)</span>
-                      )}
-                    </label>
-                    <select
-                      id="drawer-report-sent-branch"
-                      required={status === 'Report Sent'}
-                      value={reportSentBranchSelect}
-                      onChange={(e) => setReportSentBranchSelect(e.target.value)}
-                      className="w-full text-xs px-3 py-2 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                    >
-                      <option value="">Select branch...</option>
-                      {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                    {reportSentBranchSelect === 'Other' && (
-                      <input
-                        id="drawer-report-sent-branch-custom"
-                        type="text"
-                        maxLength={100}
-                        required={status === 'Report Sent'}
-                        value={reportSentBranchCustom}
-                        onChange={(e) => setReportSentBranchCustom(e.target.value)}
-                        placeholder="Specify branch"
-                        className="mt-2 w-full text-xs px-3 py-1.5 border border-slate-300 rounded-md bg-white focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 outline-hidden"
-                      />
-                    )}
-                  </div>
-                </div>
+                {renderReportRecipientBranchFields({
+                  idPrefix: 'drawer',
+                  reportSentTo,
+                  onChangeReportSentTo: setReportSentTo,
+                  reportSentBranchSelect,
+                  onChangeReportSentBranchSelect: setReportSentBranchSelect,
+                  reportSentBranchCustom,
+                  onChangeReportSentBranchCustom: setReportSentBranchCustom,
+                  required: status === 'Report Sent',
+                })}
 
                 {/* Routing Control: Freehand vs Nominated */}
                 <div>
@@ -1148,53 +1101,19 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                         </div>
                       </div>
 
-                      {touchNewStatus === 'Report Sent' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded bg-white border border-slate-200">
-                          <div>
-                            <label htmlFor="touchpoint-report-sent-to" className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Report sent to <span className="text-rose-500">*</span>
-                            </label>
-                            <input
-                              id="touchpoint-report-sent-to"
-                              type="text"
-                              maxLength={255}
-                              value={touchReportSentTo}
-                              onChange={(e) => setTouchReportSentTo(e.target.value)}
-                              placeholder="Recipient name or email"
-                              className="w-full text-xs px-2.5 py-1.5 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
-                            />
-                          </div>
-                          <div>
-                            <label htmlFor="touchpoint-report-sent-branch" className="block text-[11px] font-semibold text-slate-700 mb-0.5">
-                              Report sent to branch <span className="text-rose-500">*</span>
-                            </label>
-                            <select
-                              id="touchpoint-report-sent-branch"
-                              value={touchReportSentBranchSelect}
-                              onChange={(e) => setTouchReportSentBranchSelect(e.target.value)}
-                              className="w-full text-xs px-2.5 py-1.5 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
-                            >
-                              <option value="">Select branch...</option>
-                              {JET_FREIGHT_REPORT_BRANCHES.map((b) => (
-                                <option key={b} value={b}>
-                                  {b}
-                                </option>
-                              ))}
-                            </select>
-                            {touchReportSentBranchSelect === 'Other' && (
-                              <input
-                                id="touchpoint-report-sent-branch-custom"
-                                type="text"
-                                maxLength={100}
-                                value={touchReportSentBranchCustom}
-                                onChange={(e) => setTouchReportSentBranchCustom(e.target.value)}
-                                placeholder="Specify branch"
-                                className="mt-1.5 w-full text-xs px-2.5 py-1 bg-white border border-slate-300 rounded focus:border-blue-500 outline-hidden"
-                              />
-                            )}
-                          </div>
-                        </div>
-                      )}
+                      {touchNewStatus === 'Report Sent' &&
+                        renderReportRecipientBranchFields({
+                          idPrefix: 'touchpoint',
+                          compact: true,
+                          required: true,
+                          reportSentTo: touchReportSentTo,
+                          onChangeReportSentTo: setTouchReportSentTo,
+                          reportSentBranchSelect: touchReportSentBranchSelect,
+                          onChangeReportSentBranchSelect: setTouchReportSentBranchSelect,
+                          reportSentBranchCustom: touchReportSentBranchCustom,
+                          onChangeReportSentBranchCustom: setTouchReportSentBranchCustom,
+                          className: 'bg-white',
+                        })}
 
                       <div>
                         <label htmlFor="touchpoint-notes-input" className="block text-[11px] text-slate-600 mb-0.5">

@@ -131,15 +131,174 @@ export const ALL_TRACKER_BRANCHES: readonly string[] = [
 
 export const JET_FREIGHT_REPORT_BRANCHES: readonly string[] = [
   'Mumbai',
+  'Mumbai - Perishables',
   'Delhi NCR',
   'Ahmedabad',
   'Bengaluru',
+  'Calicut',
   'Chennai',
   'Hyderabad',
+  'Brazil',
   'Kolkata',
   'Pune',
   'Other',
 ];
+
+export interface ReportBranchDirectoryEntry {
+  employeeCode?: string;
+  name: string;
+  email?: string;
+  phone?: string;
+  branchLabel: string;
+  branch: string;
+  cadre?: string;
+  aliases?: readonly string[];
+}
+
+export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[] = [
+  {
+    employeeCode: 'JFL1019',
+    name: 'Sidhartha Charan Jana',
+    email: 'sidhartha.jana@jfll.com',
+    phone: '9818780117',
+    branchLabel: 'New Delhi Branch',
+    branch: 'Delhi NCR',
+    cadre: 'Vice President',
+  },
+  {
+    employeeCode: 'JFL203',
+    name: 'Mohnish Sunil Arora',
+    email: 'mohnish.arora@jfll.com',
+    phone: '9819483329',
+    branchLabel: 'Mumbai Branch',
+    branch: 'Mumbai',
+    cadre: 'Associate Vice President',
+  },
+  {
+    employeeCode: 'JFL1001',
+    name: 'Hetal Shah',
+    email: 'hetal.shah@jfll.com',
+    phone: '7434839888',
+    branchLabel: 'Ahmedabad Branch',
+    branch: 'Ahmedabad',
+    cadre: 'Vice President',
+  },
+  {
+    employeeCode: 'JFL1171',
+    name: 'Avinash Kumar Kaswan',
+    email: 'avinash.kaswan@jfll.com',
+    phone: '7799974141',
+    branchLabel: 'Hyderabad Branch',
+    branch: 'Hyderabad',
+    cadre: 'Branch Manager - Hyderabad and Chennai',
+    aliases: ['Chennai'],
+  },
+  {
+    employeeCode: 'JFL1172',
+    name: 'Samuel Prabhu Kumar W',
+    email: 'samuel.prabhu@jfll.com',
+    phone: '7871012206',
+    branchLabel: 'Bangalore Branch',
+    branch: 'Bengaluru',
+    cadre: 'General Manager',
+  },
+  {
+    employeeCode: 'JFL1131',
+    name: 'Jayanthra Rao LS',
+    email: 'jay@jfll.com',
+    phone: '9845177776',
+    branchLabel: 'Bangalore Branch',
+    branch: 'Bengaluru',
+    cadre: 'General Manager',
+  },
+  {
+    employeeCode: 'JFL687',
+    name: 'Ranjith Kaniyil',
+    email: 'ranjith.kaniyil@jfll.com',
+    phone: '9847000673',
+    branchLabel: 'Calicut Branch',
+    branch: 'Calicut',
+    cadre: 'Assistant General Manager',
+  },
+  {
+    employeeCode: 'JFL596',
+    name: 'Edward Dsouza',
+    email: 'edward.dsouza@jfll.com',
+    phone: '9819646200',
+    branchLabel: 'Mumbai Branch',
+    branch: 'Mumbai',
+    cadre: 'Assistant General Manager',
+  },
+  {
+    employeeCode: 'JFL612',
+    name: 'Narendra Gupta',
+    email: 'narendra.gupta@jfll.com',
+    phone: '8169065031',
+    branchLabel: 'Mumbai Branch',
+    branch: 'Mumbai',
+    cadre: 'Assistant General Manager',
+  },
+  {
+    employeeCode: 'JFL367',
+    name: 'Parag Mehta',
+    email: 'parag.mehta@jfll.com',
+    phone: '9819709907',
+    branchLabel: 'Mumbai Branch',
+    branch: 'Mumbai',
+    cadre: 'Vice President',
+  },
+  {
+    employeeCode: 'JFL188',
+    name: 'Irfan Buran Shaikh',
+    email: 'irfan.shaikh@jfll.com',
+    phone: '7666731297',
+    branchLabel: 'Mumbai Branch - Perishables',
+    branch: 'Mumbai - Perishables',
+    cadre: 'Assistant General Manager',
+  },
+  {
+    employeeCode: 'JFL786',
+    name: 'Sweety Lalitkumar Soni',
+    email: 'sweety.soni@jfll.com',
+    phone: '8348616400',
+    branchLabel: 'Mumbai Branch',
+    branch: 'Mumbai',
+    cadre: 'Assistant General Manager',
+  },
+  {
+    name: 'Alexander',
+    branchLabel: 'Brazil Region',
+    branch: 'Brazil',
+    cadre: 'Brazil Region Lead',
+  },
+];
+
+export function getAssigneesForReportBranch(branch: string | null | undefined): ReportBranchDirectoryEntry[] {
+  const clean = (branch || '').trim().toLowerCase();
+  if (!clean) return [];
+  return JET_FREIGHT_REPORT_DIRECTORY.filter(
+    (entry) =>
+      entry.branch.toLowerCase() === clean ||
+      entry.branchLabel.toLowerCase() === clean ||
+      Boolean(entry.aliases?.some((alias) => alias.toLowerCase() === clean))
+  );
+}
+
+export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
+  const clean = (assignee || '').trim().toLowerCase();
+  if (!clean) return null;
+  const match = JET_FREIGHT_REPORT_DIRECTORY.find(
+    (entry) =>
+      entry.name.toLowerCase() === clean ||
+      (entry.email && entry.email.toLowerCase() === clean)
+  );
+  return match ? match.branch : null;
+}
+
+export function resolveUniqueAssigneeForBranch(branch: string | null | undefined): string | null {
+  const matches = getAssigneesForReportBranch(branch);
+  return matches.length === 1 ? matches[0].name : null;
+}
 
 export type TrackerFollowupStatus = 'overdue' | 'due_today' | 'upcoming' | 'none';
 
