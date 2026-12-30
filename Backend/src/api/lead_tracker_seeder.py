@@ -47,71 +47,71 @@ SALES_REP_EMAILS: dict[str, str] = {
     "alexander": "alexander@jfll.com",
 }
 
-# Authoritative Report Sent To -> (canonical_name, canonical_branch) from Phase2/employee_details_table.md + Alexander (Brazil)
+# Authoritative Report Sent To -> (canonical_name, canonical_branch) from Phase2/employee_details_table.md + Alexander (Brazil Region)
 REPORT_ASSIGNEE_CANONICAL_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Sidhartha Charan Jana",
-        "Delhi NCR",
+        "New Delhi Branch",
         ("sidhartha charan jana", "sidhartha.jana@jfll.com", "sidhartha jana", "sidharth jana", "sidhartha", "sidharth"),
     ),
     (
         "Mohnish Sunil Arora",
-        "Mumbai",
+        "Mumbai Branch",
         ("mohnish sunil arora", "mohnish.arora@jfll.com", "mohnish arora", "mohnish"),
     ),
     (
         "Hetal Shah",
-        "Ahmedabad",
+        "Ahmedabad Branch",
         ("hetal shah", "hetal.shah@jfll.com", "hetal"),
     ),
     (
         "Avinash Kumar Kaswan",
-        "Hyderabad",
+        "Hyderabad Branch",
         ("avinash kumar kaswan", "avinash.kaswan@jfll.com", "avinash kaswan", "avinash"),
     ),
     (
         "Samuel Prabhu Kumar W",
-        "Bengaluru",
+        "Bangalore Branch",
         ("samuel prabhu kumar w", "samuel.prabhu@jfll.com", "samuel prabhu", "samuel"),
     ),
     (
         "Jayanthra Rao LS",
-        "Bengaluru",
+        "Bangalore Branch",
         ("jayanthra rao ls", "jay@jfll.com", "jayanthra rao", "jayanthra", "jay"),
     ),
     (
         "Ranjith Kaniyil",
-        "Calicut",
+        "Calicut Branch",
         ("ranjith kaniyil", "ranjith.kaniyil@jfll.com", "ranjith"),
     ),
     (
         "Edward Dsouza",
-        "Mumbai",
+        "Mumbai Branch",
         ("edward dsouza", "edward d'souza", "edward.dsouza@jfll.com"),
     ),
     (
         "Narendra Gupta",
-        "Mumbai",
+        "Mumbai Branch",
         ("narendra gupta", "narendra.gupta@jfll.com", "narendra"),
     ),
     (
         "Parag Mehta",
-        "Mumbai",
+        "Mumbai Branch",
         ("parag mehta", "parag.mehta@jfll.com", "parag"),
     ),
     (
         "Irfan Buran Shaikh",
-        "Mumbai - Perishables",
+        "Mumbai Branch - Perishables",
         ("irfan buran shaikh", "irfan.shaikh@jfll.com", "irfan shaikh", "irfan"),
     ),
     (
         "Sweety Lalitkumar Soni",
-        "Mumbai",
+        "Mumbai Branch",
         ("sweety lalitkumar soni", "sweety.soni@jfll.com", "sweety soni", "sweety"),
     ),
     (
         "Alexander",
-        "Brazil",
+        "Brazil Region",
         ("alexander", "alexander@jfll.com", "alex"),
     ),
 )
@@ -130,61 +130,63 @@ REPORT_ASSIGNEE_BRANCH_BY_KEY: dict[str, str] = {
 # Full coordinator/assignee branch ownership map (preserves legacy Excel short names: Edward, Jaya, Sidhart Ji)
 COORDINATOR_BRANCH_BY_KEY: dict[str, str] = {
     **REPORT_ASSIGNEE_BRANCH_BY_KEY,
-    "snehal birje": "Mumbai",
-    "snehal.birje@jfll.com": "Mumbai",
-    "akash dhara": "Mumbai",
-    "akash.dhara@jfll.com": "Mumbai",
-    "deepak naidu": "Mumbai",
-    "deepak@jfll.com": "Mumbai",
-    "deepak.naidu@jfll.com": "Mumbai",
-    "tyra theknath": "Mumbai",
-    "tyra.theknath@jfll.com": "Mumbai",
+    "snehal birje": "Mumbai Branch",
+    "snehal.birje@jfll.com": "Mumbai Branch",
+    "akash dhara": "Mumbai Branch",
+    "akash.dhara@jfll.com": "Mumbai Branch",
+    "deepak naidu": "Mumbai Branch",
+    "deepak@jfll.com": "Mumbai Branch",
+    "deepak.naidu@jfll.com": "Mumbai Branch",
+    "tyra theknath": "Mumbai Branch",
+    "tyra.theknath@jfll.com": "Mumbai Branch",
 }
 
 CANONICAL_REPORT_BRANCH_BY_KEY: dict[str, str] = {
-    "delhi": "Delhi NCR",
-    "new delhi": "Delhi NCR",
-    "new delhi branch": "Delhi NCR",
-    "delhi branch": "Delhi NCR",
-    "delhi ncr": "Delhi NCR",
-    "ncr": "Delhi NCR",
-    "ahmedabad": "Ahmedabad",
-    "ahmedabad branch": "Ahmedabad",
-    "hyderabad": "Hyderabad",
-    "hyderabad branch": "Hyderabad",
-    "chennai": "Chennai",
-    "chennai branch": "Chennai",
-    "bangalore": "Bengaluru",
-    "bangalore branch": "Bengaluru",
-    "bengaluru": "Bengaluru",
-    "bengaluru branch": "Bengaluru",
-    "calicut": "Calicut",
-    "calicut branch": "Calicut",
-    "kozhikode": "Calicut",
-    "mumbai": "Mumbai",
-    "mumbai branch": "Mumbai",
-    "mumbai - perishables": "Mumbai - Perishables",
-    "mumbai branch - perishables": "Mumbai - Perishables",
-    "perishables": "Mumbai - Perishables",
-    "brazil": "Brazil",
-    "brazil region": "Brazil",
-    "kolkata": "Kolkata",
-    "pune": "Pune",
+    "delhi": "New Delhi Branch",
+    "new delhi": "New Delhi Branch",
+    "new delhi branch": "New Delhi Branch",
+    "delhi branch": "New Delhi Branch",
+    "delhi ncr": "New Delhi Branch",
+    "ncr": "New Delhi Branch",
+    "ahmedabad": "Ahmedabad Branch",
+    "ahmedabad branch": "Ahmedabad Branch",
+    "hyderabad": "Hyderabad Branch",
+    "hyderabad branch": "Hyderabad Branch",
+    "chennai": "Chennai Branch",
+    "chennai branch": "Chennai Branch",
+    "bangalore": "Bangalore Branch",
+    "bangalore branch": "Bangalore Branch",
+    "bengaluru": "Bangalore Branch",
+    "bengaluru branch": "Bangalore Branch",
+    "calicut": "Calicut Branch",
+    "calicut branch": "Calicut Branch",
+    "kozhikode": "Calicut Branch",
+    "mumbai": "Mumbai Branch",
+    "mumbai branch": "Mumbai Branch",
+    "mumbai - perishables": "Mumbai Branch - Perishables",
+    "mumbai branch - perishables": "Mumbai Branch - Perishables",
+    "perishables": "Mumbai Branch - Perishables",
+    "brazil": "Brazil Region",
+    "brazil region": "Brazil Region",
+    "kolkata": "Kolkata Branch",
+    "kolkata branch": "Kolkata Branch",
+    "pune": "Pune Branch",
+    "pune branch": "Pune Branch",
 }
 
 UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
-    "delhi ncr": "Sidhartha Charan Jana",
-    "ahmedabad": "Hetal Shah",
-    "hyderabad": "Avinash Kumar Kaswan",
-    "chennai": "Avinash Kumar Kaswan",
-    "calicut": "Ranjith Kaniyil",
-    "mumbai - perishables": "Irfan Buran Shaikh",
-    "brazil": "Alexander",
+    "new delhi branch": "Sidhartha Charan Jana",
+    "ahmedabad branch": "Hetal Shah",
+    "hyderabad branch": "Avinash Kumar Kaswan",
+    "chennai branch": "Avinash Kumar Kaswan",
+    "calicut branch": "Ranjith Kaniyil",
+    "mumbai branch - perishables": "Irfan Buran Shaikh",
+    "brazil region": "Alexander",
 }
 
 
 def normalize_report_branch(branch: str | None) -> str | None:
-    """Normalize legacy or 'X Branch' labels into canonical JET_FREIGHT_REPORT_BRANCHES values."""
+    """Normalize legacy or short branch labels into exact employee_details_table.md typography."""
     clean = (branch or "").strip()
     if not clean:
         return None
@@ -212,14 +214,14 @@ def resolve_report_sent_branch_for_assignee(
     assignee: str | None,
     current_branch: str | None = None,
 ) -> str | None:
-    """Resolve report_sent_branch for a directory recipient, preserving Avinash's Chennai cadence."""
+    """Resolve report_sent_branch for a directory recipient, preserving Avinash's Chennai Branch cadence."""
     resolved = resolve_report_assignee_canonical(assignee)
     if not resolved:
         return None
     canonical_name, canonical_branch = resolved
     curr_norm = normalize_report_branch(current_branch) or ""
-    if canonical_name == "Avinash Kumar Kaswan" and curr_norm.lower() == "chennai":
-        return "Chennai"
+    if canonical_name == "Avinash Kumar Kaswan" and curr_norm.lower() == "chennai branch":
+        return "Chennai Branch"
     return canonical_branch
 
 

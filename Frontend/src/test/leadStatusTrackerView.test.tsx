@@ -291,7 +291,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(html).toContain('TITAN LABORATORIES PVT LTD');
       expect(html).toContain('ID: trk_titan_001');
       expect(html).toContain('Source: datamyne');
-      expect(html).toContain('Snehal Birje (Mumbai)');
+      expect(html).toContain('Snehal Birje (Mumbai Branch)');
       expect(html).toContain('Save Details');
     });
 
@@ -410,10 +410,10 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       const html = renderToString(<LeadStatusTrackerView />);
 
       expect(html).toContain('All Coordinators');
-      expect(html).toContain('Snehal Birje (Mumbai)');
-      expect(html).toContain('Akash Dhara (Mumbai)');
-      expect(html).toContain('Deepak Naidu (Mumbai)');
-      expect(html).toContain('Tyra Theknath (Mumbai)');
+      expect(html).toContain('Snehal Birje (Mumbai Branch)');
+      expect(html).toContain('Akash Dhara (Mumbai Branch)');
+      expect(html).toContain('Deepak Naidu (Mumbai Branch)');
+      expect(html).toContain('Tyra Theknath (Mumbai Branch)');
     });
 
     it('renders Pipeline Stage dropdown, Source Type filter, and Search input without Urgency filter', () => {
@@ -1011,7 +1011,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
         country: 'Brazil',
         status: 'Report Sent' as const,
         report_sent_to: 'Maira Carrara',
-        report_sent_branch: 'Delhi NCR',
+        report_sent_branch: 'New Delhi Branch',
       };
       const tableHtml = renderToString(
         <LeadTrackerTable leads={[leadWithReportMeta]} onSelectLead={() => {}} />
@@ -1019,7 +1019,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(tableHtml).toContain('Country');
       expect(tableHtml).toContain('Brazil');
       expect(tableHtml).toContain('Maira Carrara');
-      expect(tableHtml).toContain('Delhi NCR');
+      expect(tableHtml).toContain('New Delhi Branch');
 
       const quickAddHtml = renderToString(
         <QuickAddLeadModal isOpen={true} onClose={() => {}} />
@@ -1057,26 +1057,26 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
           onSelectStatus={() => {}}
           isOverdueOnly={false}
           onToggleOverdueOnly={() => {}}
-          selectedReportSentBranch="Mumbai"
+          selectedReportSentBranch="Mumbai Branch"
           onSelectReportSentBranch={() => {}}
           searchQuery=""
           onSearchChange={() => {}}
           onResetFilters={() => {}}
           activeFilterCount={1}
           kpis={{ total_leads: 0, active_leads: 0, quoted_leads: 0, won_leads: 0, overdue_leads: 0 }}
-          leads={[{ ...datamyneLead, report_sent_branch: 'Mumbai' }]}
+          leads={[{ ...datamyneLead, report_sent_branch: 'Mumbai Branch' }]}
         />
       );
       expect(expandedSidebarHtml).toContain('All Report Branches');
-      expect(expandedSidebarHtml).toContain('Delhi NCR');
+      expect(expandedSidebarHtml).toContain('New Delhi Branch');
 
       const filtered = filterTrackedLeadsInMemory(
         [
-          { ...datamyneLead, id: '1', report_sent_branch: 'Mumbai' },
-          { ...datamyneLead, id: '2', report_sent_branch: 'Delhi NCR' },
+          { ...datamyneLead, id: '1', report_sent_branch: 'Mumbai Branch' },
+          { ...datamyneLead, id: '2', report_sent_branch: 'New Delhi Branch' },
           { ...datamyneLead, id: '3', report_sent_branch: null },
         ],
-        { report_sent_branch: 'Delhi NCR' }
+        { report_sent_branch: 'New Delhi Branch' }
       );
       expect(filtered.map((l) => l.id)).toEqual(['2']);
 
@@ -1196,7 +1196,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
           country: 'Brazil',
           status: 'Quoted',
           report_sent_to: 'Maira Carrara',
-          report_sent_branch: 'Delhi NCR',
+          report_sent_branch: 'New Delhi Branch',
         },
       ]);
       const csvText = await blob.text();
@@ -1208,7 +1208,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(csvText).toContain('Brazil');
       expect(csvText).toContain('Report Generated');
       expect(csvText).toContain('Maira Carrara');
-      expect(csvText).toContain('Delhi NCR');
+      expect(csvText).toContain('New Delhi Branch');
     });
 
     it('derives Pipeline Status & Remarks automatically and respects explicit overrides', () => {
@@ -1435,34 +1435,34 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
 
     it('includes all employee_details_table entries plus Alexander (Brazil) and resolves branch <-> assignee in both directions', () => {
       expect(JET_FREIGHT_REPORT_DIRECTORY.length).toBe(13);
-      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Brazil');
-      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Calicut');
-      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Mumbai - Perishables');
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Brazil Region');
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Calicut Branch');
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Mumbai Branch - Perishables');
 
       // Assignee -> Branch
-      expect(resolveReportBranchForAssignee('Sidhartha Charan Jana')).toBe('Delhi NCR');
-      expect(resolveReportBranchForAssignee('Hetal Shah')).toBe('Ahmedabad');
-      expect(resolveReportBranchForAssignee('Avinash Kumar Kaswan')).toBe('Hyderabad');
-      expect(resolveReportBranchForAssignee('Ranjith Kaniyil')).toBe('Calicut');
-      expect(resolveReportBranchForAssignee('Irfan Buran Shaikh')).toBe('Mumbai - Perishables');
-      expect(resolveReportBranchForAssignee('Alexander')).toBe('Brazil');
-      expect(resolveReportBranchForAssignee('jay@jfll.com')).toBe('Bengaluru');
+      expect(resolveReportBranchForAssignee('Sidhartha Charan Jana')).toBe('New Delhi Branch');
+      expect(resolveReportBranchForAssignee('Hetal Shah')).toBe('Ahmedabad Branch');
+      expect(resolveReportBranchForAssignee('Avinash Kumar Kaswan')).toBe('Hyderabad Branch');
+      expect(resolveReportBranchForAssignee('Ranjith Kaniyil')).toBe('Calicut Branch');
+      expect(resolveReportBranchForAssignee('Irfan Buran Shaikh')).toBe('Mumbai Branch - Perishables');
+      expect(resolveReportBranchForAssignee('Alexander')).toBe('Brazil Region');
+      expect(resolveReportBranchForAssignee('jay@jfll.com')).toBe('Bangalore Branch');
 
       // Branch -> Assignee (unique branches auto-fill, multi-rep branches expose filtered assignees)
-      expect(resolveUniqueAssigneeForBranch('Brazil')).toBe('Alexander');
-      expect(resolveUniqueAssigneeForBranch('Delhi NCR')).toBe('Sidhartha Charan Jana');
-      expect(resolveUniqueAssigneeForBranch('Ahmedabad')).toBe('Hetal Shah');
-      expect(resolveUniqueAssigneeForBranch('Calicut')).toBe('Ranjith Kaniyil');
-      expect(resolveUniqueAssigneeForBranch('Mumbai - Perishables')).toBe('Irfan Buran Shaikh');
-      expect(resolveUniqueAssigneeForBranch('Mumbai')).toBeNull();
-      expect(getAssigneesForReportBranch('Mumbai').map((e) => e.name)).toEqual([
+      expect(resolveUniqueAssigneeForBranch('Brazil Region')).toBe('Alexander');
+      expect(resolveUniqueAssigneeForBranch('New Delhi Branch')).toBe('Sidhartha Charan Jana');
+      expect(resolveUniqueAssigneeForBranch('Ahmedabad Branch')).toBe('Hetal Shah');
+      expect(resolveUniqueAssigneeForBranch('Calicut Branch')).toBe('Ranjith Kaniyil');
+      expect(resolveUniqueAssigneeForBranch('Mumbai Branch - Perishables')).toBe('Irfan Buran Shaikh');
+      expect(resolveUniqueAssigneeForBranch('Mumbai Branch')).toBeNull();
+      expect(getAssigneesForReportBranch('Mumbai Branch').map((e) => e.name)).toEqual([
         'Mohnish Sunil Arora',
         'Edward Dsouza',
         'Narendra Gupta',
         'Parag Mehta',
         'Sweety Lalitkumar Soni',
       ]);
-      expect(getAssigneesForReportBranch('Bengaluru').map((e) => e.name)).toEqual([
+      expect(getAssigneesForReportBranch('Bangalore Branch').map((e) => e.name)).toEqual([
         'Samuel Prabhu Kumar W',
         'Jayanthra Rao LS',
       ]);
@@ -1498,25 +1498,25 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       // Initially no custom textbox is rendered below the dropdown
       expect(getCustomToInput()).toBeUndefined();
 
-      // 1. Selecting Branch 'Brazil' auto-fills Assignee 'Alexander'
-      getBranchSelect().props.onChange({ target: { value: 'Brazil' } });
+      // 1. Selecting Branch 'Brazil Region' auto-fills Assignee 'Alexander'
+      getBranchSelect().props.onChange({ target: { value: 'Brazil Region' } });
       await flush();
       expect(getAssigneeSelect().props.value).toBe('Alexander');
       expect(getCustomToInput()).toBeUndefined();
 
-      // 2. Selecting Assignee 'Hetal Shah' auto-fills Branch 'Ahmedabad'
+      // 2. Selecting Assignee 'Hetal Shah' auto-fills Branch 'Ahmedabad Branch'
       getAssigneeSelect().props.onChange({ target: { value: 'Hetal Shah' } });
       await flush();
       expect(getAssigneeSelect().props.value).toBe('Hetal Shah');
-      expect(getBranchSelect().props.value).toBe('Ahmedabad');
+      expect(getBranchSelect().props.value).toBe('Ahmedabad Branch');
 
-      // 3. Selecting Assignee 'Irfan Buran Shaikh' auto-fills Branch 'Mumbai - Perishables'
+      // 3. Selecting Assignee 'Irfan Buran Shaikh' auto-fills Branch 'Mumbai Branch - Perishables'
       getAssigneeSelect().props.onChange({ target: { value: 'Irfan Buran Shaikh' } });
       await flush();
-      expect(getBranchSelect().props.value).toBe('Mumbai - Perishables');
+      expect(getBranchSelect().props.value).toBe('Mumbai Branch - Perishables');
 
-      // 4. Switching to multi-rep 'Mumbai' clears stale out-of-branch employee while keeping 'Other' external names
-      getBranchSelect().props.onChange({ target: { value: 'Mumbai' } });
+      // 4. Switching to multi-rep 'Mumbai Branch' clears stale out-of-branch employee while keeping 'Other' external names
+      getBranchSelect().props.onChange({ target: { value: 'Mumbai Branch' } });
       await flush();
       expect(getAssigneeSelect().props.value).toBe('');
 
@@ -1557,9 +1557,9 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(splitReportRecipient('Sidharth')).toEqual({ select: 'Sidhartha Charan Jana', custom: '' });
       expect(splitReportRecipient('Jay')).toEqual({ select: 'Jayanthra Rao LS', custom: '' });
       expect(splitReportRecipient('Maira Carrara')).toEqual({ select: 'Other', custom: 'Maira Carrara' });
-      expect(splitReportBranch('Delhi')).toEqual({ select: 'Delhi NCR', custom: '' });
-      expect(splitReportBranch('Bangalore')).toEqual({ select: 'Bengaluru', custom: '' });
-      expect(resolveReportBranchForAssignee('Irfan')).toBe('Mumbai - Perishables');
+      expect(splitReportBranch('Delhi')).toEqual({ select: 'New Delhi Branch', custom: '' });
+      expect(splitReportBranch('Bangalore')).toEqual({ select: 'Bangalore Branch', custom: '' });
+      expect(resolveReportBranchForAssignee('Irfan')).toBe('Mumbai Branch - Perishables');
     });
   });
 });

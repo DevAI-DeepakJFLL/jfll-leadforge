@@ -1386,7 +1386,7 @@ def test_report_sent_recipient_and_branch_persist_and_sync_to_tracker(clean_appr
     rows = get_all_leads(db_path=db_file)
     assert len(rows) == 1
     assert rows[0]["report_sent_to"] == "Maira Carrara"
-    assert rows[0]["report_sent_branch"] == "Delhi NCR"
+    assert rows[0]["report_sent_branch"] == "New Delhi Branch"
     assert rows[0]["country"] == "Brazil"
 
 
@@ -1721,25 +1721,25 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
             r["id"]: dict(r)
             for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
         }
-        assert logs_by_id["l1"]["report_sent_branch"] == "Ahmedabad"
-        assert logs_by_id["l2"]["report_sent_branch"] == "Brazil"
+        assert logs_by_id["l1"]["report_sent_branch"] == "Ahmedabad Branch"
+        assert logs_by_id["l2"]["report_sent_branch"] == "Brazil Region"
         assert logs_by_id["l3"]["report_sent_to"] == "Ranjith Kaniyil"
-        assert logs_by_id["l3"]["report_sent_branch"] == "Calicut"
+        assert logs_by_id["l3"]["report_sent_branch"] == "Calicut Branch"
         assert logs_by_id["l4"]["report_sent_to"] == "Maira Carrara"
-        assert logs_by_id["l4"]["report_sent_branch"] == "Delhi NCR"
+        assert logs_by_id["l4"]["report_sent_branch"] == "New Delhi Branch"
 
         items_by_id = {
             r["id"]: dict(r)
             for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
         }
-        assert items_by_id["t1"]["branch"] == "Delhi NCR"
-        assert items_by_id["t1"]["report_sent_branch"] == "Ahmedabad"
-        assert items_by_id["t2"]["branch"] == "Brazil"
-        assert items_by_id["t2"]["report_sent_branch"] == "Brazil"
-        assert items_by_id["t3"]["branch"] == "Mumbai - Perishables"
+        assert items_by_id["t1"]["branch"] == "New Delhi Branch"
+        assert items_by_id["t1"]["report_sent_branch"] == "Ahmedabad Branch"
+        assert items_by_id["t2"]["branch"] == "Brazil Region"
+        assert items_by_id["t2"]["report_sent_branch"] == "Brazil Region"
+        assert items_by_id["t3"]["branch"] == "Mumbai Branch - Perishables"
         assert items_by_id["t3"]["report_sent_to"] == "Ranjith Kaniyil"
-        assert items_by_id["t4"]["branch"] == "Mumbai"
-        assert items_by_id["t4"]["report_sent_branch"] == "Delhi NCR"
+        assert items_by_id["t4"]["branch"] == "Mumbai Branch"
+        assert items_by_id["t4"]["report_sent_branch"] == "New Delhi Branch"
     finally:
         conn.close()
 
@@ -1804,13 +1804,13 @@ def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approac
     assert backfill_branch_from_assignee_and_logs(db_path=db_file) == 0
 
     store = load_approach_data()
-    assert store["entities"]["datamyne:dm-hetal-1"]["logs"][0]["report_sent_branch"] == "Ahmedabad"
+    assert store["entities"]["datamyne:dm-hetal-1"]["logs"][0]["report_sent_branch"] == "Ahmedabad Branch"
 
     refreshed = get_lead_by_id(tyra_lead["id"], db_path=db_file)
-    assert refreshed["branch"] == "Mumbai"
-    assert refreshed["report_sent_branch"] == "Delhi NCR"
+    assert refreshed["branch"] == "Mumbai Branch"
+    assert refreshed["report_sent_branch"] == "New Delhi Branch"
 
-    # New sync for Alexander should create row with branch='Brazil' automatically
+    # New sync for Alexander should create row with branch='Brazil Region' automatically
     monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(db_file))
     _sync_to_lead_tracker(
         entity_type="datamyne",
@@ -1822,12 +1822,12 @@ def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approac
         user_name="Alexander",
         user_email="alexander@jfll.com",
         report_sent_to="Alexander",
-        report_sent_branch="Brazil",
+        report_sent_branch="Brazil Region",
     )
     leads = get_all_leads(db_path=db_file)
     alex_rows = [l for l in leads if l["company_name"] == "BRAZIL FREIGHT SA"]
     assert len(alex_rows) == 1
-    assert alex_rows[0]["branch"] == "Brazil"
+    assert alex_rows[0]["branch"] == "Brazil Region"
 
 
 def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
@@ -1886,30 +1886,30 @@ def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
             for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
         }
         assert logs["va-1"]["report_sent_to"] == "Hetal Shah"
-        assert logs["va-1"]["report_sent_branch"] == "Ahmedabad"
+        assert logs["va-1"]["report_sent_branch"] == "Ahmedabad Branch"
         assert logs["va-2"]["report_sent_to"] == "Sidhartha Charan Jana"
-        assert logs["va-2"]["report_sent_branch"] == "Delhi NCR"
+        assert logs["va-2"]["report_sent_branch"] == "New Delhi Branch"
         assert logs["va-3"]["report_sent_to"] == "Irfan Buran Shaikh"
-        assert logs["va-3"]["report_sent_branch"] == "Mumbai - Perishables"
+        assert logs["va-3"]["report_sent_branch"] == "Mumbai Branch - Perishables"
         assert logs["va-4"]["report_sent_to"] == "Sidhartha Charan Jana"
-        assert logs["va-4"]["report_sent_branch"] == "Delhi NCR"
+        assert logs["va-4"]["report_sent_branch"] == "New Delhi Branch"
         assert logs["va-5"]["report_sent_to"] == "Jayanthra Rao LS"
-        assert logs["va-5"]["report_sent_branch"] == "Bengaluru"
+        assert logs["va-5"]["report_sent_branch"] == "Bangalore Branch"
         # External client contact preserved; legacy branch label normalized
         assert logs["va-6"]["report_sent_to"] == "Maira Carrara"
-        assert logs["va-6"]["report_sent_branch"] == "Delhi NCR"
+        assert logs["va-6"]["report_sent_branch"] == "New Delhi Branch"
 
         items = {
             r["id"]: dict(r)
             for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
         }
-        assert items["tv-1"]["branch"] == "Ahmedabad"
+        assert items["tv-1"]["branch"] == "Ahmedabad Branch"
         assert items["tv-1"]["report_sent_to"] == "Parag Mehta"
-        assert items["tv-1"]["report_sent_branch"] == "Mumbai"
-        assert items["tv-2"]["branch"] == "Delhi NCR"
-        assert items["tv-2"]["report_sent_branch"] == "Bengaluru"
+        assert items["tv-1"]["report_sent_branch"] == "Mumbai Branch"
+        assert items["tv-2"]["branch"] == "New Delhi Branch"
+        assert items["tv-2"]["report_sent_branch"] == "Bangalore Branch"
         assert items["tv-3"]["report_sent_to"] == "Maira Carrara"
-        assert items["tv-3"]["report_sent_branch"] == "Delhi NCR"
+        assert items["tv-3"]["report_sent_branch"] == "New Delhi Branch"
     finally:
         conn.close()
 

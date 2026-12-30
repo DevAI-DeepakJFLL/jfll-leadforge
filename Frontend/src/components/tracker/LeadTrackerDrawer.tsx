@@ -65,7 +65,20 @@ export interface LeadTrackerDrawerProps {
 }
 
 export { STANDARD_SALES_REPS };
-export const STANDARD_BRANCHES = ['Mumbai', 'Gujarat', 'South India', 'Delhi', 'Other'];
+export const STANDARD_BRANCHES = [
+  'Mumbai Branch',
+  'New Delhi Branch',
+  'Ahmedabad Branch',
+  'Bangalore Branch',
+  'Hyderabad Branch',
+  'Chennai Branch',
+  'Calicut Branch',
+  'Mumbai Branch - Perishables',
+  'Brazil Region',
+  'Gujarat',
+  'South India',
+  'Other',
+];
 
 export const QUICK_TOUCHPOINT_ACTIONS = [
   'Called customer',
@@ -197,7 +210,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
       setCountry('');
       reportMeta.reset();
       setAssignedTo(STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
-      setBranch('Mumbai');
+      setBranch('Mumbai Branch');
       setStatus('Assigned');
       setTransportMode('Air Freight');
       setRoutingType('Freehand');

@@ -42,14 +42,14 @@ export interface QuickAddLeadModalProps {
 }
 
 function getDefaultBranchForUser(user?: UserSession | null): string {
-  if (!user?.name) return 'Mumbai';
+  if (!user?.name) return 'Mumbai Branch';
   const match = STANDARD_SALES_REPS.find(
     (r) =>
       r.name.toLowerCase() === user.name.trim().toLowerCase() ||
       r.email.toLowerCase() === user.email.trim().toLowerCase()
   );
-  if (!match) return 'Mumbai';
-  return match.branch === 'Delhi' ? 'Delhi NCR' : match.branch;
+  if (!match) return 'Mumbai Branch';
+  return match.branch === 'Delhi' ? 'New Delhi Branch' : match.branch;
 }
 
 export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({

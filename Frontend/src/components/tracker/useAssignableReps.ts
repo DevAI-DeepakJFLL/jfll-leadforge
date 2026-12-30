@@ -25,7 +25,7 @@ export function useAssignableReps(enabled: boolean): SalesRep[] {
             return {
               name: item.name,
               email: item.email,
-              branch: known?.branch || 'Mumbai',
+              branch: known?.branch || 'Mumbai Branch',
             };
           })
         );

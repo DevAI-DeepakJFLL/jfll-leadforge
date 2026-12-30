@@ -51,7 +51,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
     const defaultRep = initialData.assigned_to || STANDARD_SALES_REPS[0]?.name || selfName;
     const initialRep = canAssignOthers ? defaultRep : selfName;
     setAssignedTo(initialRep);
-    setBranch(initialData.branch || resolveBranchForRep(initialRep, [...STANDARD_SALES_REPS], 'Mumbai'));
+    setBranch(initialData.branch || resolveBranchForRep(initialRep, [...STANDARD_SALES_REPS], 'Mumbai Branch'));
     setCountry(initialData.country || '');
     setNextFollowupDate(initialData.next_followup_date || '');
     setNotes(initialData.feedback_notes || '');
@@ -61,7 +61,7 @@ export const AssignLeadModal: React.FC<AssignLeadModalProps> = ({
 
   useEffect(() => {
     if (isOpen && initialData && !initialData.branch) {
-      setBranch(resolveBranchForRep(assignedTo, reps, 'Mumbai'));
+      setBranch(resolveBranchForRep(assignedTo, reps, 'Mumbai Branch'));
     }
   }, [isOpen, initialData, assignedTo, reps]);
 

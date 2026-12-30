@@ -1064,7 +1064,7 @@ def _sync_to_lead_tracker(
             clean_sent_branch = normalize_report_branch(clean_sent_branch)
             clean_sent_to = resolve_unique_assignee_for_report_branch(clean_sent_branch)
 
-        owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai"
+        owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai Branch"
 
         from src.api.relational_store import bool_literal
         from src.api.relational_store import fetch_all as store_fetch_all
@@ -1869,7 +1869,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 "country": resolve_entity_country(et, eid, clean_company),
                 "report_sent_to": backfill_sent_to,
                 "report_sent_branch": backfill_sent_branch,
-                "branch": resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai",
+                "branch": resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai Branch",
                 "history": [
                     {
                         "author_name": entry["user_name"],

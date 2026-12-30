@@ -178,7 +178,20 @@ describe('Sales Approach & Active Conversion Suite', () => {
 
       expect(html).toContain('Report sent to');
       expect(html).toContain('Report sent to branch');
-      for (const b of ['Mumbai', 'Delhi NCR', 'Ahmedabad', 'Bengaluru', 'Chennai', 'Hyderabad', 'Kolkata', 'Pune', 'Other']) {
+      for (const b of [
+        'Mumbai Branch',
+        'Mumbai Branch - Perishables',
+        'New Delhi Branch',
+        'Ahmedabad Branch',
+        'Bangalore Branch',
+        'Calicut Branch',
+        'Chennai Branch',
+        'Hyderabad Branch',
+        'Brazil Region',
+        'Kolkata Branch',
+        'Pune Branch',
+        'Other',
+      ]) {
         expect(html).toContain(`value="${b}"`);
       }
     });
