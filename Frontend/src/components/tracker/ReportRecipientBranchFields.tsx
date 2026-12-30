@@ -220,7 +220,7 @@ export function renderReportRecipientBranchFields({
             <optgroup label={`${reportSentBranchSelect} Assignees`}>
               {branchAssignees.map((entry) => (
                 <option key={entry.name} value={entry.name}>
-                  {entry.name} ({entry.branch})
+                  {entry.name === entry.branch ? entry.name : `${entry.name} (${entry.branch})`}
                 </option>
               ))}
             </optgroup>
@@ -228,7 +228,7 @@ export function renderReportRecipientBranchFields({
           <optgroup label={branchAssignees.length > 0 ? 'Other Branches' : 'Team Directory'}>
             {otherAssignees.map((entry) => (
               <option key={entry.name} value={entry.name}>
-                {entry.name} ({entry.branch})
+                {entry.name === entry.branch ? entry.name : `${entry.name} (${entry.branch})`}
               </option>
             ))}
           </optgroup>

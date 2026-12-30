@@ -782,7 +782,7 @@ describe('Lead Tracker Service Suite', () => {
 
       await expect(
         updateTrackedLead('trk_reassign_test', {
-          assigned_to: 'Alexander',
+          assigned_to: 'Hetal Shah',
           assigned_by: 'Unauthorized Rep',
         })
       ).rejects.toThrow('Only coordinators and administrators can reassign leads');

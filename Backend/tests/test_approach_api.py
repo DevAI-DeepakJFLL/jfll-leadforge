@@ -1690,7 +1690,7 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
             """,
             [
                 ("l1", "datamyne", "dm-1", "COMP ONE", "Sent report", "Report Sent", "", "Hetal Shah", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:00:00+00:00"),
-                ("l2", "datamyne", "dm-2", "COMP TWO", "Sent report", "Report Sent", "", "Alexander", "", "Alexander", "alexander@jfll.com", "2026-12-28T10:05:00+00:00"),
+                ("l2", "datamyne", "dm-2", "COMP TWO", "Sent report", "Report Sent", "", "Alexander", "", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:05:00+00:00"),
                 ("l3", "datamyne", "dm-3", "COMP THREE", "Sent report", "Report Sent", "", "", "Calicut", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:10:00+00:00"),
                 ("l4", "datamyne", "dm-4", "COMP FOUR", "Sent report", "Report Sent", "", "Maira Carrara", "Delhi NCR", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:15:00+00:00"),
             ],
@@ -1705,7 +1705,7 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
             """,
             [
                 ("t1", "COMP ONE", "Mumbai", "Sidhartha Charan Jana", "sidhartha.jana@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-1", "Hetal Shah", "Mumbai", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
-                ("t2", "COMP TWO", "Mumbai", "Alexander", "alexander@jfll.com", "Report Sent", "Ocean FCL", "Freehand", "datamyne", "dm-2", "Alexander", "", "2026-12-28T10:05:00+00:00", "2026-12-28T10:05:00+00:00", False),
+                ("t2", "COMP TWO", "Brazil Region", "Akash Dhara", "akash.dhara@jfll.com", "Report Sent", "Ocean FCL", "Freehand", "datamyne", "dm-2", "Alexander", "", "2026-12-28T10:05:00+00:00", "2026-12-28T10:05:00+00:00", False),
                 ("t3", "COMP THREE", "Mumbai", "Irfan Buran Shaikh", "irfan.shaikh@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-3", "", "Calicut", "2026-12-28T10:10:00+00:00", "2026-12-28T10:10:00+00:00", False),
                 ("t4", "COMP FOUR", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-4", "Maira Carrara", "Delhi NCR", "2026-12-28T10:15:00+00:00", "2026-12-28T10:15:00+00:00", False),
             ],
@@ -1722,7 +1722,8 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
             for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
         }
         assert logs_by_id["l1"]["report_sent_branch"] == "Ahmedabad Branch"
-        assert logs_by_id["l2"]["report_sent_branch"] == "Brazil Region"
+        assert logs_by_id["l2"]["report_sent_to"] == "Brazil"
+        assert logs_by_id["l2"]["report_sent_branch"] == "Brazil"
         assert logs_by_id["l3"]["report_sent_to"] == "Ranjith Kaniyil"
         assert logs_by_id["l3"]["report_sent_branch"] == "Calicut Branch"
         assert logs_by_id["l4"]["report_sent_to"] == "Maira Carrara"
@@ -1734,8 +1735,9 @@ def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
         }
         assert items_by_id["t1"]["branch"] == "New Delhi Branch"
         assert items_by_id["t1"]["report_sent_branch"] == "Ahmedabad Branch"
-        assert items_by_id["t2"]["branch"] == "Brazil Region"
-        assert items_by_id["t2"]["report_sent_branch"] == "Brazil Region"
+        assert items_by_id["t2"]["branch"] == "Brazil"
+        assert items_by_id["t2"]["report_sent_to"] == "Brazil"
+        assert items_by_id["t2"]["report_sent_branch"] == "Brazil"
         assert items_by_id["t3"]["branch"] == "Mumbai Branch - Perishables"
         assert items_by_id["t3"]["report_sent_to"] == "Ranjith Kaniyil"
         assert items_by_id["t4"]["branch"] == "Mumbai Branch"
@@ -1810,24 +1812,26 @@ def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approac
     assert refreshed["branch"] == "Mumbai Branch"
     assert refreshed["report_sent_branch"] == "New Delhi Branch"
 
-    # New sync for Alexander should create row with branch='Brazil Region' automatically
+    # New sync for Akash logging a Brazil lead with Alexander/Brazil Region maps both to 'Brazil'
     monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(db_file))
     _sync_to_lead_tracker(
         entity_type="datamyne",
-        entity_id="dm-bra-999",
-        company_name="BRAZIL FREIGHT SA",
+        entity_id="dm-bra-00292",
+        company_name="ALTHAIA INDUSTRIA FARMACEUTICA",
         status=SalesStatus.REPORT_SENT,
         action="Sent report",
         note="Sent to Brazil",
-        user_name="Alexander",
-        user_email="alexander@jfll.com",
+        user_name="Akash Dhara",
+        user_email="akash.dhara@jfll.com",
         report_sent_to="Alexander",
         report_sent_branch="Brazil Region",
     )
     leads = get_all_leads(db_path=db_file)
-    alex_rows = [l for l in leads if l["company_name"] == "BRAZIL FREIGHT SA"]
-    assert len(alex_rows) == 1
-    assert alex_rows[0]["branch"] == "Brazil Region"
+    akash_bra_rows = [l for l in leads if l["company_name"] == "ALTHAIA INDUSTRIA FARMACEUTICA"]
+    assert len(akash_bra_rows) == 1
+    assert akash_bra_rows[0]["branch"] == "Mumbai Branch"
+    assert akash_bra_rows[0]["report_sent_to"] == "Brazil"
+    assert akash_bra_rows[0]["report_sent_branch"] == "Brazil"
 
 
 def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
@@ -2012,6 +2016,7 @@ def test_backfill_overwrites_old_mumbai_team_and_coordinator_recipients(monkeypa
         CREATE TABLE lead_tracker_items (
             id TEXT PRIMARY KEY,
             company_name TEXT,
+            country TEXT,
             branch TEXT,
             assigned_to TEXT,
             assigned_to_email TEXT,
@@ -2093,6 +2098,113 @@ def test_backfill_overwrites_old_mumbai_team_and_coordinator_recipients(monkeypa
         }
         assert items["tov-1"] == {"id": "tov-1", "branch": "Mumbai Branch", "report_sent_to": "Edward Dsouza", "report_sent_branch": "Mumbai Branch"}
         assert items["tov-2"] == {"id": "tov-2", "branch": "Mumbai Branch - Perishables", "report_sent_to": "Irfan Buran Shaikh", "report_sent_branch": "Mumbai Branch - Perishables"}
+    finally:
+        conn.close()
+
+
+def test_akash_brazil_logs_replace_alexander_with_only_brazil(monkeypatch):
+    """Brazil records logged by Akash replace Alexander/Brazil Region with 'Brazil' while preserving external recipients."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import backfill_branch_from_assignee_and_logs
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(
+        """
+        CREATE TABLE prospect_approach_logs (
+            id TEXT PRIMARY KEY,
+            entity_type TEXT,
+            entity_id TEXT,
+            company_name TEXT,
+            action TEXT,
+            status TEXT,
+            note TEXT,
+            report_sent_to TEXT,
+            report_sent_branch TEXT,
+            logged_by TEXT,
+            logged_by_email TEXT,
+            created_at TEXT
+        );
+        CREATE TABLE lead_tracker_items (
+            id TEXT PRIMARY KEY,
+            company_name TEXT,
+            country TEXT,
+            branch TEXT,
+            assigned_to TEXT,
+            assigned_to_email TEXT,
+            status TEXT,
+            transport_mode TEXT,
+            routing_type TEXT,
+            linked_entity_type TEXT,
+            linked_entity_id TEXT,
+            report_sent_to TEXT,
+            report_sent_branch TEXT,
+            created_at TEXT,
+            updated_at TEXT,
+            is_archived BOOLEAN
+        );
+        """
+    )
+
+    def _fake_exec(query: str, params: tuple = (), *, fetch_all: bool = True, **_kwargs):
+        cur = conn.execute(query, params)
+        if query.strip().upper().startswith("SELECT"):
+            rows = [dict(r) for r in cur.fetchall()]
+            return rows if fetch_all else rows[:1]
+        return []
+
+    class _Tx:
+        def execute(self, query: str, params: tuple = (), **_kwargs):
+            conn.execute(query, params)
+
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "execute_dsql_query", _fake_exec)
+    monkeypatch.setattr(dsql_client, "run_dsql_transaction", lambda fn: fn(_Tx()))
+
+    try:
+        conn.executemany(
+            """
+            INSERT INTO prospect_approach_logs (
+                id, entity_type, entity_id, company_name, action, status, note,
+                report_sent_to, report_sent_branch, logged_by, logged_by_email, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("ab-1", "datamyne", "dm-bra-00292", "ALTHAIA INDUSTRIA FARMACEUTICA", "Sent report", "Report Sent", "", "Alexander", "Brazil Region", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:00:00+00:00"),
+                ("ab-2", "datamyne", "dm-bra-00292", "ALTHAIA INDUSTRIA FARMACEUTICA", "Sent report", "Report Sent", "", "Maira Carrara", "Brazil Region", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:05:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, country, branch, assigned_to, assigned_to_email, status,
+                transport_mode, routing_type, linked_entity_type, linked_entity_id,
+                report_sent_to, report_sent_branch, created_at, updated_at, is_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("tab-1", "ALTHAIA INDUSTRIA FARMACEUTICA", "Brazil", "Mumbai", "Akash Dhara", "akash.dhara@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-bra-00292", "Alexander", "Brazil Region", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+            ],
+        )
+        conn.commit()
+
+        updated = backfill_branch_from_assignee_and_logs(db_path=None)
+        assert updated == 3
+        assert backfill_branch_from_assignee_and_logs(db_path=None) == 0
+
+        logs = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
+        }
+        assert logs["ab-1"] == {"id": "ab-1", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert logs["ab-2"] == {"id": "ab-2", "report_sent_to": "Maira Carrara", "report_sent_branch": "Brazil"}
+
+        item = dict(
+            conn.execute("SELECT branch, report_sent_to, report_sent_branch FROM lead_tracker_items WHERE id = 'tab-1'").fetchone()
+        )
+        assert item == {"branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
     finally:
         conn.close()
 

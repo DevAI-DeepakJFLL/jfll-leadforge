@@ -772,6 +772,9 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
             lead_data.get("report_sent_to"),
             lead_data.get("report_sent_branch"),
             commodity_category=lead_data.get("commodity_category") or dm_meta.get("category"),
+            entity_country=lead_record.get("country") or dm_meta.get("country"),
+            logged_by_name=assigned_to,
+            logged_by_email=assigned_to_email,
         )
         lead_record["report_sent_to"] = resolved_to
         lead_record["report_sent_branch"] = resolved_br
@@ -994,6 +997,9 @@ def update_lead(
             raw_to,
             raw_br,
             commodity_category=effective_update.get("commodity_category") or dm_meta.get("category"),
+            entity_country=effective_update.get("country") or (existing_meta_src or {}).get("country") or dm_meta.get("country"),
+            logged_by_name=effective_update.get("assigned_to") or (existing_meta_src or {}).get("assigned_to"),
+            logged_by_email=effective_update.get("assigned_to_email") or (existing_meta_src or {}).get("assigned_to_email"),
         )
         effective_update["report_sent_to"] = resolved_to
         effective_update["report_sent_branch"] = resolved_br
@@ -1184,6 +1190,9 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
             activity_data.get("report_sent_to"),
             activity_data.get("report_sent_branch"),
             commodity_category=(target_row or {}).get("commodity_category") or dm_meta.get("category"),
+            entity_country=(target_row or {}).get("country") or dm_meta.get("country"),
+            logged_by_name=author_name or (target_row or {}).get("assigned_to"),
+            logged_by_email=author_email or (target_row or {}).get("assigned_to_email"),
         )
         activity_data = {
             **activity_data,

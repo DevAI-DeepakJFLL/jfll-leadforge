@@ -1060,6 +1060,9 @@ def _sync_to_lead_tracker(
             clean_sent_to,
             clean_sent_branch,
             commodity_category=dm_meta.get("category"),
+            entity_country=resolved_country or dm_meta.get("country"),
+            logged_by_name=user_name,
+            logged_by_email=user_email,
         )
 
         owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai Branch"
@@ -1452,21 +1455,26 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         entity_type: Any = None,
         entity_id: Any = None,
         company_name: Any = None,
+        logged_by_name: Any = None,
+        logged_by_email: Any = None,
+        row_country: Any = None,
     ) -> dict[str, str]:
         clean_to = str(sent_to or "").strip()
         clean_br = str(sent_branch or "").strip()
-        if not clean_to and not clean_br:
-            return {}
         dm_meta = resolve_entity_datamyne_meta(
             str(entity_type or "") or None,
             str(entity_id or "") or None,
             str(company_name or "") or None,
         )
+        eff_country = str(row_country or "").strip() or dm_meta.get("country")
         resolved_to, resolved_br = resolve_report_sent_routing(
             clean_to,
             clean_br,
             commodity_category=dm_meta.get("category"),
             overwrite_mumbai_team=True,
+            entity_country=eff_country,
+            logged_by_name=str(logged_by_name or "") or None,
+            logged_by_email=str(logged_by_email or "") or None,
         )
         patch: dict[str, str] = {}
         if resolved_to and resolved_to != clean_to:
@@ -1476,6 +1484,9 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         return patch
 
     def _resolve_tracker_owner_branch(row: Any) -> str | None:
+        curr_br_raw = str(row.get("branch") or "").strip()
+        if curr_br_raw.lower() in ("brazil", "brazil region"):
+            return "Brazil"
         owner_br = resolve_coordinator_branch(row.get("assigned_to"), row.get("assigned_to_email"))
         if owner_br == "Mumbai Branch":
             dm_meta = resolve_entity_datamyne_meta(
@@ -1491,10 +1502,12 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         now_iso = datetime.now(UTC).isoformat()
         log_rows = execute_dsql_query(
             """
-            SELECT id, entity_type, entity_id, company_name, report_sent_to, report_sent_branch
+            SELECT id, entity_type, entity_id, company_name, report_sent_to, report_sent_branch,
+                   logged_by, logged_by_email
             FROM prospect_approach_logs
             WHERE COALESCE(TRIM(report_sent_to), '') != ''
                OR COALESCE(TRIM(report_sent_branch), '') != ''
+               OR LOWER(TRIM(COALESCE(logged_by_email, ''))) = 'akash.dhara@jfll.com'
             """,
             fetch_all=True,
         ) or []
@@ -1506,13 +1519,15 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
                 r.get("entity_type"),
                 r.get("entity_id"),
                 r.get("company_name"),
+                r.get("logged_by"),
+                r.get("logged_by_email"),
             )
             if patch:
                 log_updates.append((str(r["id"]), patch))
 
         tracker_rows = execute_dsql_query(
             f"""
-            SELECT id, company_name, linked_entity_type, linked_entity_id,
+            SELECT id, company_name, country, linked_entity_type, linked_entity_id,
                    branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
             FROM lead_tracker_items
             WHERE is_archived = {bool_literal(False, use_dsql=True)}
@@ -1527,6 +1542,9 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
                 r.get("linked_entity_type"),
                 r.get("linked_entity_id"),
                 r.get("company_name"),
+                r.get("assigned_to"),
+                r.get("assigned_to_email"),
+                r.get("country"),
             )
             owner_br = _resolve_tracker_owner_branch(r)
             curr_br = str(r.get("branch") or "").strip()
@@ -1590,6 +1608,8 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
                     ent_type,
                     ent_id,
                     log.get("company_name") or ent_name,
+                    log.get("salesperson_name"),
+                    log.get("salesperson_email"),
                 )
                 if patch:
                     log.update(patch)
@@ -1609,7 +1629,7 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             if has_items:
                 rows = conn.execute(
                     """
-                    SELECT id, company_name, linked_entity_type, linked_entity_id,
+                    SELECT id, company_name, country, linked_entity_type, linked_entity_id,
                            branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
                     FROM lead_tracker_items
                     WHERE is_archived = 0
@@ -1624,6 +1644,9 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
                         row_dict.get("linked_entity_type"),
                         row_dict.get("linked_entity_id"),
                         row_dict.get("company_name"),
+                        row_dict.get("assigned_to"),
+                        row_dict.get("assigned_to_email"),
+                        row_dict.get("country"),
                     )
                     owner_br = _resolve_tracker_owner_branch(row_dict)
                     curr_br = str(row_dict.get("branch") or "").strip()
@@ -1925,11 +1948,15 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
             continue
         deterministic_id = f"trk_{uuid.uuid5(uuid.NAMESPACE_DNS, f'tracker-backfill:{et}:{eid}:{u_email}').hex[:12]}"
         dm_meta = resolve_entity_datamyne_meta(et, eid, clean_company)
+        resolved_country = resolve_entity_country(et, eid, clean_company)
         backfill_sent_to, backfill_sent_branch = resolve_report_sent_routing(
             entry.get("report_sent_to"),
             entry.get("report_sent_branch"),
             commodity_category=dm_meta.get("category"),
             overwrite_mumbai_team=True,
+            entity_country=resolved_country or dm_meta.get("country"),
+            logged_by_name=entry["user_name"],
+            logged_by_email=u_email,
         )
         backfill_owner_branch = resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai Branch"
         if (
@@ -2238,6 +2265,9 @@ def log_approach_activity(
         payload.report_sent_to,
         payload.report_sent_branch,
         commodity_category=dm_meta.get("category"),
+        entity_country=dm_meta.get("country"),
+        logged_by_name=user_name,
+        logged_by_email=user_email,
     )
 
     if is_dsql_enabled():

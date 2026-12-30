@@ -44,10 +44,9 @@ SALES_REP_EMAILS: dict[str, str] = {
     "snehal": "snehal.birje@jfll.com",
     "akash dhara": "akash.dhara@jfll.com",
     "akash": "akash.dhara@jfll.com",
-    "alexander": "alexander@jfll.com",
 }
 
-# Authoritative Report Sent To -> (canonical_name, canonical_branch) from Phase2/employee_details_table.md + Alexander (Brazil Region)
+# Authoritative Report Sent To -> (canonical_name, canonical_branch) from Phase2/employee_details_table.md + Brazil (replaces Alexander)
 REPORT_ASSIGNEE_CANONICAL_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Sidhartha Charan Jana",
@@ -105,9 +104,9 @@ REPORT_ASSIGNEE_CANONICAL_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
         ("sweety lalitkumar soni", "sweety.soni@jfll.com", "sweety soni", "sweety"),
     ),
     (
-        "Alexander",
-        "Brazil Region",
-        ("alexander", "alexander@jfll.com", "alex"),
+        "Brazil",
+        "Brazil",
+        ("brazil", "brazil region", "brazil sales rep"),
     ),
 )
 
@@ -163,8 +162,8 @@ CANONICAL_REPORT_BRANCH_BY_KEY: dict[str, str] = {
     "mumbai perishable": "Mumbai Branch - Perishables",
     "mumbai branch - perishable": "Mumbai Branch - Perishables",
     "perishables": "Mumbai Branch - Perishables",
-    "brazil": "Brazil Region",
-    "brazil region": "Brazil Region",
+    "brazil": "Brazil",
+    "brazil region": "Brazil",
     "kolkata": "Kolkata Branch",
     "kolkata branch": "Kolkata Branch",
     "pune": "Pune Branch",
@@ -173,6 +172,14 @@ CANONICAL_REPORT_BRANCH_BY_KEY: dict[str, str] = {
 
 FORMER_REPORT_ASSIGNEE_KEYS: frozenset[str] = frozenset(
     {"parag mehta", "parag.mehta@jfll.com", "parag"}
+)
+
+ALEXANDER_TO_BRAZIL_KEYS: frozenset[str] = frozenset(
+    {"alexander", "alexander@jfll.com", "alex", "brazil sales rep"}
+)
+
+AKASH_USER_KEYS: frozenset[str] = frozenset(
+    {"akash", "akash dhara", "akash.dhara@jfll.com"}
 )
 
 MUMBAI_COORDINATOR_RECIPIENT_KEYS: frozenset[str] = frozenset(
@@ -211,8 +218,17 @@ UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
     "calicut branch": "Ranjith Kaniyil",
     "mumbai branch": "Edward Dsouza",
     "mumbai branch - perishables": "Irfan Buran Shaikh",
-    "brazil region": "Alexander",
+    "brazil": "Brazil",
 }
+
+
+def is_akash_user(name: str | None = None, email: str | None = None) -> bool:
+    """Return True when the actor/owner is Akash Dhara."""
+    for candidate in (email, name):
+        clean = (candidate or "").strip().lower()
+        if clean and clean in AKASH_USER_KEYS:
+            return True
+    return False
 
 
 def is_perishable_commodity(commodity_category: str | None) -> bool:
@@ -236,6 +252,8 @@ def resolve_report_assignee_canonical(
     clean = (assignee or "").strip().lower()
     if not clean:
         return None
+    if clean in ALEXANDER_TO_BRAZIL_KEYS:
+        return ("Brazil", "Brazil")
     if clean in FORMER_REPORT_ASSIGNEE_KEYS or clean in MUMBAI_COORDINATOR_RECIPIENT_KEYS:
         if is_perishable_commodity(commodity_category):
             return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
@@ -287,19 +305,39 @@ def resolve_report_sent_routing(
     commodity_category: str | None = None,
     *,
     overwrite_mumbai_team: bool = False,
+    entity_country: str | None = None,
+    logged_by_name: str | None = None,
+    logged_by_email: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """Resolve (report_sent_to, report_sent_branch) with Parag retirement, Edward Mumbai routing & Perishables->Irfan."""
+    """Resolve (report_sent_to, report_sent_branch) with Parag->Edward, Perishable->Irfan & Akash Brazil->Brazil."""
     clean_to = (report_sent_to or "").strip() or None
     clean_br = (report_sent_branch or "").strip() or None
     norm_br = normalize_report_branch(clean_br)
     perish = is_perishable_commodity(commodity_category)
 
+    low_to = (clean_to or "").lower()
+    is_brazil_record_by_akash = is_akash_user(logged_by_name, logged_by_email) and (
+        norm_br == "Brazil"
+        or low_to in ALEXANDER_TO_BRAZIL_KEYS
+        or (entity_country or "").strip().lower() == "brazil"
+    )
+    if is_brazil_record_by_akash:
+        is_internal_or_blank = (
+            not clean_to
+            or low_to in ALEXANDER_TO_BRAZIL_KEYS
+            or low_to in FORMER_REPORT_ASSIGNEE_KEYS
+            or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
+            or low_to in REPORT_ASSIGNEE_CANONICAL_BY_KEY
+        )
+        return ("Brazil" if is_internal_or_blank else clean_to, "Brazil")
+
     if clean_to:
-        low_to = clean_to.lower()
         is_redirected = low_to in FORMER_REPORT_ASSIGNEE_KEYS or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
         canonical_pair = resolve_report_assignee_canonical(clean_to, commodity_category=commodity_category)
         if canonical_pair:
             resolved_to, canonical_br = canonical_pair
+            if resolved_to == "Brazil":
+                return ("Brazil", "Brazil")
             resolved_br = (
                 resolve_report_sent_branch_for_assignee(resolved_to, norm_br or clean_br, commodity_category=commodity_category)
                 or canonical_br

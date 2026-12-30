@@ -1433,10 +1433,11 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       drawer.unmount();
     });
 
-    it('includes all active employee_details_table entries (excluding Parag Mehta) plus Alexander and resolves Mumbai->Edward & Perishable->Irfan', () => {
+    it('includes all active employee_details_table entries plus Brazil (replacing Alexander) and resolves Mumbai->Edward & Perishable->Irfan', () => {
       expect(JET_FREIGHT_REPORT_DIRECTORY.length).toBe(12);
       expect(JET_FREIGHT_REPORT_DIRECTORY.some((e) => e.name.includes('Parag'))).toBe(false);
-      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Brazil Region');
+      expect(JET_FREIGHT_REPORT_DIRECTORY.some((e) => e.name.includes('Alexander'))).toBe(false);
+      expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Brazil');
       expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Calicut Branch');
       expect(JET_FREIGHT_REPORT_BRANCHES).toContain('Mumbai Branch - Perishables');
 
@@ -1447,11 +1448,13 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(resolveReportBranchForAssignee('Ranjith Kaniyil')).toBe('Calicut Branch');
       expect(resolveReportBranchForAssignee('Irfan Buran Shaikh')).toBe('Mumbai Branch - Perishables');
       expect(resolveReportBranchForAssignee('Edward Dsouza')).toBe('Mumbai Branch');
-      expect(resolveReportBranchForAssignee('Alexander')).toBe('Brazil Region');
+      expect(resolveReportBranchForAssignee('Brazil')).toBe('Brazil');
+      expect(resolveReportBranchForAssignee('Alexander')).toBe('Brazil');
       expect(resolveReportBranchForAssignee('jay@jfll.com')).toBe('Bangalore Branch');
 
-      // Branch -> Assignee (Mumbai points to Edward Dsouza; Perishables points to Irfan Buran Shaikh)
-      expect(resolveUniqueAssigneeForBranch('Brazil Region')).toBe('Alexander');
+      // Branch -> Assignee (Mumbai points to Edward Dsouza; Perishables points to Irfan Buran Shaikh; Brazil maps to Brazil)
+      expect(resolveUniqueAssigneeForBranch('Brazil')).toBe('Brazil');
+      expect(resolveUniqueAssigneeForBranch('Brazil Region')).toBe('Brazil');
       expect(resolveUniqueAssigneeForBranch('New Delhi Branch')).toBe('Sidhartha Charan Jana');
       expect(resolveUniqueAssigneeForBranch('Ahmedabad Branch')).toBe('Hetal Shah');
       expect(resolveUniqueAssigneeForBranch('Calicut Branch')).toBe('Ranjith Kaniyil');
@@ -1500,10 +1503,10 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       // Initially no custom textbox is rendered below the dropdown
       expect(getCustomToInput()).toBeUndefined();
 
-      // 1. Selecting Branch 'Brazil Region' auto-fills Assignee 'Alexander'
-      getBranchSelect().props.onChange({ target: { value: 'Brazil Region' } });
+      // 1. Selecting Branch 'Brazil' auto-fills Report Sent To 'Brazil'
+      getBranchSelect().props.onChange({ target: { value: 'Brazil' } });
       await flush();
-      expect(getAssigneeSelect().props.value).toBe('Alexander');
+      expect(getAssigneeSelect().props.value).toBe('Brazil');
       expect(getCustomToInput()).toBeUndefined();
 
       // 2. Selecting Assignee 'Hetal Shah' auto-fills Branch 'Ahmedabad Branch'
@@ -1577,7 +1580,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       );
       expect(approachHtml).toContain('id="approach-report-sent-to"');
       expect(approachHtml).not.toContain('id="approach-report-sent-to-custom"');
-      expect(approachHtml).toContain('Alexander');
+      expect(approachHtml).not.toContain('Alexander');
+      expect(approachHtml).toContain('>Brazil<');
 
       const quickHtml = renderToString(
         <QuickAddLeadModal isOpen={true} onClose={() => {}} />
@@ -1592,6 +1596,7 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(splitReportRecipient('Parag', 'Perishables')).toEqual({ select: 'Irfan Buran Shaikh', custom: '' });
       expect(splitReportRecipient('Snehal Birje')).toEqual({ select: 'Edward Dsouza', custom: '' });
       expect(splitReportRecipient('Edward', 'Perishables')).toEqual({ select: 'Irfan Buran Shaikh', custom: '' });
+      expect(splitReportRecipient('Alexander')).toEqual({ select: 'Brazil', custom: '' });
       expect(splitReportRecipient('Maira Carrara')).toEqual({ select: 'Other', custom: 'Maira Carrara' });
       expect(splitReportBranch('Delhi')).toEqual({ select: 'New Delhi Branch', custom: '' });
       expect(splitReportBranch('Bangalore')).toEqual({ select: 'Bangalore Branch', custom: '' });

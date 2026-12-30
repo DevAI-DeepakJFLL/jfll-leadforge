@@ -129,7 +129,7 @@ export const ALL_TRACKER_BRANCHES: readonly string[] = [
   'Chennai Branch',
   'Calicut Branch',
   'Mumbai Branch - Perishables',
-  'Brazil Region',
+  'Brazil',
   'Gujarat',
   'South India',
   'East India',
@@ -145,7 +145,7 @@ export const JET_FREIGHT_REPORT_BRANCHES: readonly string[] = [
   'Calicut Branch',
   'Chennai Branch',
   'Hyderabad Branch',
-  'Brazil Region',
+  'Brazil',
   'Kolkata Branch',
   'Pune Branch',
   'Other',
@@ -276,11 +276,10 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     aliases: ['Sweety Soni', 'Sweety'],
   },
   {
-    name: 'Alexander',
-    branchLabel: 'Brazil Region',
-    branch: 'Brazil Region',
-    cadre: 'Brazil Region Lead',
-    aliases: ['Alex'],
+    name: 'Brazil',
+    branchLabel: 'Brazil',
+    branch: 'Brazil',
+    aliases: ['Brazil Region', 'Brazil Sales Rep'],
   },
 ];
 
@@ -311,8 +310,8 @@ const LEGACY_REPORT_BRANCH_MAP: Record<string, string> = {
   'mumbai perishable': 'Mumbai Branch - Perishables',
   'mumbai branch - perishable': 'Mumbai Branch - Perishables',
   perishables: 'Mumbai Branch - Perishables',
-  brazil: 'Brazil Region',
-  'brazil region': 'Brazil Region',
+  brazil: 'Brazil',
+  'brazil region': 'Brazil',
   kolkata: 'Kolkata Branch',
   'kolkata branch': 'Kolkata Branch',
   pune: 'Pune Branch',
@@ -366,12 +365,22 @@ const REDIRECTED_MUMBAI_RECIPIENT_KEYS = new Set([
   'tyra.theknath@jfll.com',
 ]);
 
+const ALEXANDER_TO_BRAZIL_KEYS = new Set([
+  'alexander',
+  'alexander@jfll.com',
+  'alex',
+  'brazil sales rep',
+]);
+
 export function isPerishableCommodity(category: string | null | undefined): boolean {
   return (category || '').trim().toLowerCase().includes('perish');
 }
 
 export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
   const lower = (assignee || '').trim().toLowerCase();
+  if (lower && ALEXANDER_TO_BRAZIL_KEYS.has(lower)) {
+    return 'Brazil';
+  }
   if (lower && REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {
     return 'Mumbai Branch';
   }
@@ -416,7 +425,11 @@ export function splitReportRecipient(
 ): { select: string; custom: string } {
   const clean = (val || '').trim();
   if (!clean) return { select: '', custom: '' };
-  if (REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(clean.toLowerCase())) {
+  const lower = clean.toLowerCase();
+  if (ALEXANDER_TO_BRAZIL_KEYS.has(lower)) {
+    return { select: 'Brazil', custom: '' };
+  }
+  if (REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {
     return {
       select: isPerishableCommodity(commodityCategory) ? 'Irfan Buran Shaikh' : 'Edward Dsouza',
       custom: '',

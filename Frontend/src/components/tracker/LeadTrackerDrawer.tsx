@@ -74,7 +74,7 @@ export const STANDARD_BRANCHES = [
   'Chennai Branch',
   'Calicut Branch',
   'Mumbai Branch - Perishables',
-  'Brazil Region',
+  'Brazil',
   'Gujarat',
   'South India',
   'Other',

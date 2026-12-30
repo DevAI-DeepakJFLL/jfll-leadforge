@@ -187,7 +187,7 @@ describe('Sales Approach & Active Conversion Suite', () => {
         'Calicut Branch',
         'Chennai Branch',
         'Hyderabad Branch',
-        'Brazil Region',
+        'Brazil',
         'Kolkata Branch',
         'Pune Branch',
         'Other',
