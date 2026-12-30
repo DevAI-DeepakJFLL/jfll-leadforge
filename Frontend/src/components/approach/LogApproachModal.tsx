@@ -34,6 +34,7 @@ export interface LogApproachModalProps {
   entityId: string;
   companyName: string;
   currentStatus: SalesStatus;
+  commodityCategory?: string | null;
   onSuccess?: (newStatus: SalesStatus) => void;
 }
 
@@ -44,6 +45,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
   entityId,
   companyName,
   currentStatus = 'Not Contacted',
+  commodityCategory = null,
   onSuccess,
 }) => {
   const { showToast } = useToast();
@@ -270,6 +272,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
               onChangeReportSentBranchSelect: reportMeta.setReportSentBranchSelect,
               reportSentBranchCustom: reportMeta.reportSentBranchCustom,
               onChangeReportSentBranchCustom: reportMeta.setReportSentBranchCustom,
+              commodityCategory,
             })}
 
           {/* Note Field */}

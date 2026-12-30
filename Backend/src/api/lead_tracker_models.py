@@ -140,6 +140,7 @@ class LeadTrackerItem(_PipelineFieldsMixin):
     country: str | None = Field(default=None, max_length=100, description="Country of the lead/company")
     report_sent_to: str | None = Field(default=None, max_length=255, description="Recipient name or email when report was sent")
     report_sent_branch: str | None = Field(default=None, max_length=100, description="Branch to which the report was sent")
+    commodity_category: str | None = Field(default=None, max_length=120, description="Linked commodity category from DataMyne when available")
     quote_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when rate was quoted")
     rate_validity_date: str | None = Field(default=None, description="ISO 8601 date string YYYY-MM-DD when quoted rate expires")
     rate_validity_days: int | None = Field(default=14, description="Number of days quote remains valid")

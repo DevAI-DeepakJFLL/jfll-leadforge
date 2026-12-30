@@ -256,16 +256,6 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     aliases: ['Narendra'],
   },
   {
-    employeeCode: 'JFL367',
-    name: 'Parag Mehta',
-    email: 'parag.mehta@jfll.com',
-    phone: '9819709907',
-    branchLabel: 'Mumbai Branch',
-    branch: 'Mumbai Branch',
-    cadre: 'Vice President',
-    aliases: ['Parag'],
-  },
-  {
     employeeCode: 'JFL188',
     name: 'Irfan Buran Shaikh',
     email: 'irfan.shaikh@jfll.com',
@@ -318,6 +308,8 @@ const LEGACY_REPORT_BRANCH_MAP: Record<string, string> = {
   'mumbai branch': 'Mumbai Branch',
   'mumbai - perishables': 'Mumbai Branch - Perishables',
   'mumbai branch - perishables': 'Mumbai Branch - Perishables',
+  'mumbai perishable': 'Mumbai Branch - Perishables',
+  'mumbai branch - perishable': 'Mumbai Branch - Perishables',
   perishables: 'Mumbai Branch - Perishables',
   brazil: 'Brazil Region',
   'brazil region': 'Brazil Region',
@@ -355,19 +347,64 @@ export function getAssigneesForReportBranch(branch: string | null | undefined): 
   );
 }
 
+const FORMER_EMPLOYEE_KEYS = new Set(['parag mehta', 'parag.mehta@jfll.com', 'parag']);
+
+export function isPerishableCommodity(category: string | null | undefined): boolean {
+  return (category || '').trim().toLowerCase().includes('perish');
+}
+
 export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
+  const lower = (assignee || '').trim().toLowerCase();
+  if (lower && FORMER_EMPLOYEE_KEYS.has(lower)) {
+    return 'Mumbai Branch';
+  }
   const match = findDirectoryEntry(assignee);
   return match ? match.branch : null;
 }
 
-export function resolveUniqueAssigneeForBranch(branch: string | null | undefined): string | null {
-  const matches = getAssigneesForReportBranch(branch);
+export function resolveUniqueAssigneeForBranch(
+  branch: string | null | undefined,
+  commodityCategory?: string | null
+): string | null {
+  const normalized = normalizeReportBranch(branch);
+  if (!normalized) return null;
+  if (normalized === 'Mumbai Branch') {
+    return isPerishableCommodity(commodityCategory) ? 'Irfan Buran Shaikh' : 'Edward Dsouza';
+  }
+  if (normalized === 'Mumbai Branch - Perishables') {
+    return 'Irfan Buran Shaikh';
+  }
+  const matches = getAssigneesForReportBranch(normalized);
   return matches.length === 1 ? matches[0].name : null;
 }
 
-export function splitReportRecipient(val?: string | null): { select: string; custom: string } {
+export function resolveBranchAndAssigneeSelection(
+  branch: string | null | undefined,
+  commodityCategory?: string | null
+): { branch: string; assignee: string | null } {
+  const normalized = normalizeReportBranch(branch);
+  if (!normalized) return { branch: '', assignee: null };
+  if (normalized === 'Mumbai Branch' && isPerishableCommodity(commodityCategory)) {
+    return { branch: 'Mumbai Branch - Perishables', assignee: 'Irfan Buran Shaikh' };
+  }
+  return {
+    branch: normalized,
+    assignee: resolveUniqueAssigneeForBranch(normalized, commodityCategory),
+  };
+}
+
+export function splitReportRecipient(
+  val?: string | null,
+  commodityCategory?: string | null
+): { select: string; custom: string } {
   const clean = (val || '').trim();
   if (!clean) return { select: '', custom: '' };
+  if (FORMER_EMPLOYEE_KEYS.has(clean.toLowerCase())) {
+    return {
+      select: isPerishableCommodity(commodityCategory) ? 'Irfan Buran Shaikh' : 'Edward Dsouza',
+      custom: '',
+    };
+  }
   const match = findDirectoryEntry(clean);
   if (match) return { select: match.name, custom: '' };
   return { select: 'Other', custom: clean };
@@ -445,6 +482,7 @@ export interface LeadTrackerItem {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  commodity_category?: string | null;
   pipeline_status?: PipelineStatusBucket | string | null;
   pipeline_remarks?: string | null;
   created_by?: string;
@@ -499,6 +537,7 @@ export interface LeadTrackerCreatePayload {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  commodity_category?: string | null;
   pipeline_status?: PipelineStatusBucket | string | null;
   pipeline_remarks?: string | null;
 }
@@ -529,6 +568,7 @@ export interface LeadTrackerUpdatePayload {
   country?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  commodity_category?: string | null;
   pipeline_status?: PipelineStatusBucket | string | null;
   pipeline_remarks?: string | null;
 }
@@ -555,6 +595,7 @@ export interface TrackerActivityCreatePayload {
   next_followup_date?: string | null;
   report_sent_to?: string | null;
   report_sent_branch?: string | null;
+  commodity_category?: string | null;
   pipeline_status?: PipelineStatusBucket | string | null;
   pipeline_remarks?: string | null;
 }

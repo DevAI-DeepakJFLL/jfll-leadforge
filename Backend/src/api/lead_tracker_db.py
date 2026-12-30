@@ -72,6 +72,13 @@ def _normalize_lead_dict(row: Any, activities: list[dict[str, Any]] | None = Non
         d[field] = _serialize_temporal(d.get(field))
     d["is_archived"] = bool(d.get("is_archived", 0))
     d["history"] = activities or []
+    if not d.get("commodity_category"):
+        et = str(d.get("linked_entity_type") or "").strip().lower()
+        eid = str(d.get("linked_entity_id") or "").strip().lower()
+        if et == "datamyne" or eid.startswith("dm-"):
+            dm_meta = resolve_entity_datamyne_meta(et, eid, d.get("company_name"))
+            if dm_meta.get("category"):
+                d["commodity_category"] = dm_meta["category"]
     return d
 
 
@@ -122,8 +129,11 @@ def _build_lead_filter_query(
         params.append(branch.strip())
 
     if report_sent_branch and report_sent_branch.strip().lower() != "all":
+        from src.api.lead_tracker_seeder import normalize_report_branch
+
+        clean_rbr = normalize_report_branch(report_sent_branch) or report_sent_branch.strip()
         clauses.append("LOWER(TRIM(COALESCE(report_sent_branch, ''))) = LOWER(TRIM(?))")
-        params.append(report_sent_branch.strip())
+        params.append(clean_rbr)
 
     if assigned_to and assigned_to != "All":
         term = f"%{assigned_to.strip().lower()}%"
@@ -750,6 +760,22 @@ def create_lead(lead_data: dict[str, Any], db_path: Path | str | None = None) ->
         "is_archived": bool(lead_data.get("is_archived", False)),
     }
 
+    if lead_data.get("report_sent_to") or lead_data.get("report_sent_branch"):
+        from src.api.lead_tracker_seeder import resolve_report_sent_routing
+
+        dm_meta = resolve_entity_datamyne_meta(
+            lead_data.get("linked_entity_type", "custom"),
+            lead_data.get("linked_entity_id"),
+            lead_data.get("company_name"),
+        )
+        resolved_to, resolved_br = resolve_report_sent_routing(
+            lead_data.get("report_sent_to"),
+            lead_data.get("report_sent_branch"),
+            commodity_category=lead_data.get("commodity_category") or dm_meta.get("category"),
+        )
+        lead_record["report_sent_to"] = resolved_to
+        lead_record["report_sent_branch"] = resolved_br
+
     if _use_dsql_authoritative(db_path):
         from src.api.dsql_client import run_dsql_transaction
 
@@ -950,15 +976,37 @@ def update_lead(
     params: list[Any] = [now_iso]
     is_pg = _use_dsql_authoritative(db_path)
 
-    for k, v in update_data.items():
+    effective_update = dict(update_data)
+    if "report_sent_to" in effective_update or "report_sent_branch" in effective_update:
+        from src.api.lead_tracker_seeder import resolve_report_sent_routing
+
+        existing_meta_src = get_lead_by_id(lead_id, db_path=db_path) if (
+            "linked_entity_id" not in effective_update and "company_name" not in effective_update
+        ) else None
+        dm_meta = resolve_entity_datamyne_meta(
+            effective_update.get("linked_entity_type") or (existing_meta_src or {}).get("linked_entity_type"),
+            effective_update.get("linked_entity_id") if "linked_entity_id" in effective_update else (existing_meta_src or {}).get("linked_entity_id"),
+            effective_update.get("company_name") or (existing_meta_src or {}).get("company_name"),
+        )
+        raw_to = effective_update.get("report_sent_to") if "report_sent_to" in effective_update else (existing_meta_src or {}).get("report_sent_to")
+        raw_br = effective_update.get("report_sent_branch") if "report_sent_branch" in effective_update else (existing_meta_src or {}).get("report_sent_branch")
+        resolved_to, resolved_br = resolve_report_sent_routing(
+            raw_to,
+            raw_br,
+            commodity_category=effective_update.get("commodity_category") or dm_meta.get("category"),
+        )
+        effective_update["report_sent_to"] = resolved_to
+        effective_update["report_sent_branch"] = resolved_br
+
+    for k, v in effective_update.items():
         if k in allowed_columns:
             if k == "is_archived":
                 v = bool(v) if is_pg else (1 if v else 0)
             set_clauses.append(f"{k} = ?")
             params.append(v)
 
-    if "assigned_to" in update_data and "assigned_to_email" not in update_data:
-        rep_email = SALES_REP_EMAILS.get(str(update_data["assigned_to"]).strip().lower())
+    if "assigned_to" in effective_update and "assigned_to_email" not in effective_update:
+        rep_email = SALES_REP_EMAILS.get(str(effective_update["assigned_to"]).strip().lower())
         if rep_email:
             set_clauses.append("assigned_to_email = ?")
             params.append(rep_email)
@@ -1122,6 +1170,26 @@ def add_activity(lead_id: str, activity_data: dict[str, Any], db_path: Path | st
     update_lead_notes = activity_data.get("update_lead_notes")
     if update_lead_notes is None:
         update_lead_notes = action not in ("Reassignment", "Lead Created / Assigned")
+
+    if activity_data.get("report_sent_to") or activity_data.get("report_sent_branch"):
+        from src.api.lead_tracker_seeder import resolve_report_sent_routing
+
+        target_row = get_lead_by_id(lead_id, db_path=db_path)
+        dm_meta = resolve_entity_datamyne_meta(
+            (target_row or {}).get("linked_entity_type"),
+            (target_row or {}).get("linked_entity_id"),
+            (target_row or {}).get("company_name"),
+        )
+        resolved_to, resolved_br = resolve_report_sent_routing(
+            activity_data.get("report_sent_to"),
+            activity_data.get("report_sent_branch"),
+            commodity_category=(target_row or {}).get("commodity_category") or dm_meta.get("category"),
+        )
+        activity_data = {
+            **activity_data,
+            "report_sent_to": resolved_to,
+            "report_sent_branch": resolved_br,
+        }
 
     if _use_dsql_authoritative(db_path):
         from src.api.dsql_client import run_dsql_transaction
@@ -1457,14 +1525,16 @@ def restore_db_from_s3(db_path: Path | str | None = None) -> bool:
 
 _COUNTRY_INDEX_LOCK = threading.Lock()
 _DATAMYNE_COUNTRY_INDEX: tuple[dict[str, str], dict[str, str]] | None = None
+_DATAMYNE_META_INDEX: tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]] | None = None
 _APOLLO_COUNTRY_INDEX: tuple[dict[str, str], dict[str, str]] | None = None
 
 
 def clear_entity_country_cache() -> None:
-    """Clears cached entity-to-country lookup maps."""
-    global _DATAMYNE_COUNTRY_INDEX, _APOLLO_COUNTRY_INDEX
+    """Clears cached entity-to-country and DataMyne metadata lookup maps."""
+    global _DATAMYNE_COUNTRY_INDEX, _DATAMYNE_META_INDEX, _APOLLO_COUNTRY_INDEX
     with _COUNTRY_INDEX_LOCK:
         _DATAMYNE_COUNTRY_INDEX = None
+        _DATAMYNE_META_INDEX = None
         _APOLLO_COUNTRY_INDEX = None
 
 
@@ -1476,13 +1546,20 @@ def has_datamyne_country_index() -> bool:
         return bool(_DATAMYNE_COUNTRY_INDEX[0] or _DATAMYNE_COUNTRY_INDEX[1])
 
 
-def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
-    global _DATAMYNE_COUNTRY_INDEX
+def is_mumbai_city(city: str | None) -> bool:
+    """Return True when city string identifies Mumbai / Navi Mumbai."""
+    return "mumbai" in (city or "").strip().lower()
+
+
+def _load_datamyne_entity_meta_index() -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+    global _DATAMYNE_COUNTRY_INDEX, _DATAMYNE_META_INDEX
     with _COUNTRY_INDEX_LOCK:
-        if _DATAMYNE_COUNTRY_INDEX is not None:
-            return _DATAMYNE_COUNTRY_INDEX
-        id_map: dict[str, str] = {}
-        name_map: dict[str, str] = {}
+        if _DATAMYNE_META_INDEX is not None:
+            return _DATAMYNE_META_INDEX
+        country_id_map: dict[str, str] = {}
+        country_name_map: dict[str, str] = {}
+        meta_id_map: dict[str, dict[str, str]] = {}
+        meta_name_map: dict[str, dict[str, str]] = {}
         con = None
         try:
             from src.api.database import get_cached_parquet_path
@@ -1504,18 +1581,26 @@ def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
                 if not p.exists():
                     continue
                 rows = con.execute(
-                    "SELECT id, company_name, country FROM read_parquet(?) "
-                    "WHERE country IS NOT NULL AND trim(country) != ''",
+                    "SELECT id, company_name, country, category, city FROM read_parquet(?)",
                     [str(p)],
                 ).fetchall()
-                for eid, cname, country in rows:
+                for eid, cname, country, category, city in rows:
                     clean_c = str(country or "").strip()
-                    if not clean_c:
-                        continue
+                    clean_cat = str(category or "").strip()
+                    clean_city = str(city or "").strip()
+                    meta = {"country": clean_c, "category": clean_cat, "city": clean_city}
                     if eid:
-                        id_map.setdefault(str(eid).strip().lower(), clean_c)
+                        key_id = str(eid).strip().lower()
+                        if clean_c:
+                            country_id_map.setdefault(key_id, clean_c)
+                        if clean_c or clean_cat or clean_city:
+                            meta_id_map.setdefault(key_id, meta)
                     if cname:
-                        name_map.setdefault(str(cname).strip().lower(), clean_c)
+                        key_name = str(cname).strip().lower()
+                        if clean_c:
+                            country_name_map.setdefault(key_name, clean_c)
+                        if clean_c or clean_cat or clean_city:
+                            meta_name_map.setdefault(key_name, meta)
         except Exception as err:
             logger.warning("DataMyne country index load notice: %s", err)
         finally:
@@ -1524,9 +1609,56 @@ def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
                     con.close()
                 except Exception:
                     pass
-        if id_map or name_map:
-            _DATAMYNE_COUNTRY_INDEX = (id_map, name_map)
-        return (id_map, name_map)
+        if country_id_map or country_name_map:
+            _DATAMYNE_COUNTRY_INDEX = (country_id_map, country_name_map)
+        if meta_id_map or meta_name_map:
+            _DATAMYNE_META_INDEX = (meta_id_map, meta_name_map)
+        return (meta_id_map, meta_name_map)
+
+
+def _load_datamyne_country_index() -> tuple[dict[str, str], dict[str, str]]:
+    with _COUNTRY_INDEX_LOCK:
+        if _DATAMYNE_COUNTRY_INDEX is not None:
+            return _DATAMYNE_COUNTRY_INDEX
+    _load_datamyne_entity_meta_index()
+    with _COUNTRY_INDEX_LOCK:
+        return _DATAMYNE_COUNTRY_INDEX or ({}, {})
+
+
+def resolve_entity_datamyne_meta(
+    entity_type: str | None,
+    entity_id: str | None,
+    company_name: str | None = None,
+) -> dict[str, str]:
+    """Resolve country, commodity category, and city for a DataMyne-linked entity."""
+    et = (entity_type or "").strip().lower()
+    eid = (entity_id or "").strip().lower()
+    cname = (company_name or "").strip().lower()
+
+    if et == "datamyne" or eid.startswith("dm-"):
+        meta: dict[str, str] = {}
+        id_map, name_map = _load_datamyne_entity_meta_index()
+        if eid and eid in id_map:
+            meta = dict(id_map[eid])
+        elif cname and cname in name_map:
+            meta = dict(name_map[cname])
+
+        if not meta.get("category"):
+            try:
+                from src.api.snehal_phase2_seed import SNEHAL_PHASE2_ENTRIES
+
+                for entry in SNEHAL_PHASE2_ENTRIES:
+                    e_id = str(entry.get("entity_id") or "").strip().lower()
+                    e_name = str(entry.get("company_name") or "").strip().lower()
+                    if (eid and eid == e_id) or (cname and cname == e_name):
+                        meta.setdefault("category", "Perishables")
+                        if not meta.get("city") and "[phase 2 - mumbai]" in str(entry.get("note") or "").lower():
+                            meta["city"] = "Mumbai"
+                        break
+            except Exception:
+                pass
+        return meta
+    return {}
 
 
 def _load_apollo_country_index() -> tuple[dict[str, str], dict[str, str]]:

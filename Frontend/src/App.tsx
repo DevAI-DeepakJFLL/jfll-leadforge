@@ -748,6 +748,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
     entityId: string;
     companyName: string;
     currentStatus: SalesStatus;
+    category?: string | null;
   } | null>(null);
 
   const [convertModalTarget, setConvertModalTarget] = useState<{
@@ -835,6 +836,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
       entityId: lead.id,
       companyName: lead.company_name,
       currentStatus: getCachedApproachStatus('datamyne', lead.id, lead.company_name),
+      category: lead.category || null,
     });
   }, []);
 
@@ -1726,6 +1728,7 @@ const AppContent: React.FC<AppContentProps> = ({ onLogout, currentUser }) => {
           entityId={approachModalTarget.entityId}
           companyName={approachModalTarget.companyName}
           currentStatus={approachModalTarget.currentStatus}
+          commodityCategory={approachModalTarget.category}
           onSuccess={() => {
             if (canViewJfllCustomers && approachModalTarget.entityType === 'jfll_customer') {
               refetchJfll();

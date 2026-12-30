@@ -3,7 +3,7 @@ import {
   getAssigneesForReportBranch,
   JET_FREIGHT_REPORT_BRANCHES,
   JET_FREIGHT_REPORT_DIRECTORY,
-  resolveUniqueAssigneeForBranch,
+  resolveBranchAndAssigneeSelection,
   splitReportBranch,
   splitReportRecipient,
 } from '@/types/leadTracker';
@@ -18,6 +18,7 @@ export interface ReportRecipientBranchFieldsProps {
   onChangeReportSentBranchSelect: (value: string) => void;
   reportSentBranchCustom: string;
   onChangeReportSentBranchCustom: (value: string) => void;
+  commodityCategory?: string | null;
   required?: boolean;
   compact?: boolean;
   className?: string;
@@ -25,13 +26,14 @@ export interface ReportRecipientBranchFieldsProps {
 
 export function useReportRecipientBranch(
   initialTo?: string | null,
-  initialBranch?: string | null
+  initialBranch?: string | null,
+  commodityCategory?: string | null
 ) {
   const [reportSentToSelect, setReportSentToSelect] = useState(
-    () => splitReportRecipient(initialTo).select
+    () => splitReportRecipient(initialTo, commodityCategory).select
   );
   const [reportSentToCustom, setReportSentToCustom] = useState(
-    () => splitReportRecipient(initialTo).custom
+    () => splitReportRecipient(initialTo, commodityCategory).custom
   );
   const [reportSentBranchSelect, setReportSentBranchSelect] = useState(
     () => splitReportBranch(initialBranch).select
@@ -40,8 +42,12 @@ export function useReportRecipientBranch(
     () => splitReportBranch(initialBranch).custom
   );
 
-  const syncFromValues = (toVal?: string | null, branchVal?: string | null) => {
-    const parsedTo = splitReportRecipient(toVal);
+  const syncFromValues = (
+    toVal?: string | null,
+    branchVal?: string | null,
+    categoryVal?: string | null
+  ) => {
+    const parsedTo = splitReportRecipient(toVal, categoryVal ?? commodityCategory);
     setReportSentToSelect(parsedTo.select);
     setReportSentToCustom(parsedTo.custom);
     const parsedBranch = splitReportBranch(branchVal);
@@ -91,6 +97,7 @@ export function renderReportRecipientBranchFields({
   onChangeReportSentBranchSelect,
   reportSentBranchCustom,
   onChangeReportSentBranchCustom,
+  commodityCategory = null,
   required = false,
   compact = false,
   className = '',
@@ -121,19 +128,20 @@ export function renderReportRecipientBranchFields({
   };
 
   const handleBranchSelectChange = (newBranch: string) => {
-    onChangeReportSentBranchSelect(newBranch);
-    if (newBranch !== 'Other') {
+    const resolved = resolveBranchAndAssigneeSelection(newBranch, commodityCategory);
+    const effectiveBranch = resolved.branch || newBranch;
+    onChangeReportSentBranchSelect(effectiveBranch);
+    if (effectiveBranch !== 'Other') {
       onChangeReportSentBranchCustom('');
     }
-    const uniqueAssignee = resolveUniqueAssigneeForBranch(newBranch);
-    if (uniqueAssignee) {
-      onChangeReportSentToSelect(uniqueAssignee);
+    if (resolved.assignee) {
+      onChangeReportSentToSelect(resolved.assignee);
       onChangeReportSentToCustom('');
       return;
     }
     // Clear stale employee from another branch while keeping 'Other' external recipients untouched
     if (reportSentToSelect && reportSentToSelect !== 'Other') {
-      const stillInBranch = getAssigneesForReportBranch(newBranch).some(
+      const stillInBranch = getAssigneesForReportBranch(effectiveBranch).some(
         (e) => e.name === reportSentToSelect
       );
       if (!stillInBranch) {

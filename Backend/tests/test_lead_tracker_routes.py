@@ -1032,7 +1032,7 @@ def test_lead_tracker_country_and_report_sent_fields_and_backfill(tmp_path, monk
     custom_body = res_custom.json()
     assert custom_body["country"] == "Germany"
     assert custom_body["report_sent_to"] == "Hans Muller"
-    assert custom_body["report_sent_branch"] == "Mumbai"
+    assert custom_body["report_sent_branch"] == "Mumbai Branch"
 
     # 2. DataMyne Brazil lead resolves country='Brazil' server-side even when country is omitted
     res_bra = client.post(
@@ -1059,7 +1059,7 @@ def test_lead_tracker_country_and_report_sent_fields_and_backfill(tmp_path, monk
     branch_rows = res_branch.json()
     assert len(branch_rows) == 1
     assert branch_rows[0]["company_name"] == "Euro Pharma Logistics GmbH"
-    assert branch_rows[0]["report_sent_branch"] == "Mumbai"
+    assert branch_rows[0]["report_sent_branch"] == "Mumbai Branch"
 
     # 4. Idempotent country backfill populates existing blank rows
     legacy_hot = create_lead(
@@ -1175,7 +1175,7 @@ def test_deduplicate_per_user_tracker_rows_and_preserve_other_reps(tmp_path):
     assert len(akash_rows) == 1
     assert snehal_rows[0]["country"] == "India"
     assert snehal_rows[0]["report_sent_to"] == "Rajesh Shah"
-    assert snehal_rows[0]["report_sent_branch"] == "Mumbai"
+    assert snehal_rows[0]["report_sent_branch"] == "Mumbai Branch - Perishables"
 
 
 def test_pipeline_status_and_remarks_persist_via_create_and_patch(tmp_path, monkeypatch):

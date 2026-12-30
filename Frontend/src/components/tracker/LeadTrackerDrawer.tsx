@@ -136,7 +136,8 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
   const [country, setCountry] = useState(isEdit ? lead.country || '' : '');
   const reportMeta = useReportRecipientBranch(
     isEdit ? lead.report_sent_to : null,
-    isEdit ? lead.report_sent_branch : null
+    isEdit ? lead.report_sent_branch : null,
+    isEdit ? lead.commodity_category : null
   );
   const [assignedTo, setAssignedTo] = useState(
     isEdit ? lead.assigned_to || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje' : STANDARD_SALES_REPS[0]?.name || 'Snehal Birje'
@@ -188,9 +189,9 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
     if (lead && mode === 'edit') {
       setCompanyName(lead.company_name || '');
       setCountry(lead.country || '');
-      reportMeta.syncFromValues(lead.report_sent_to, lead.report_sent_branch);
+      reportMeta.syncFromValues(lead.report_sent_to, lead.report_sent_branch, lead.commodity_category);
       setAssignedTo(lead.assigned_to || 'Edward');
-      setBranch(lead.branch || 'Mumbai');
+      setBranch(lead.branch || 'Mumbai Branch');
       setStatus(lead.status || 'Assigned');
       setTransportMode(lead.transport_mode || 'Air Freight');
       setRoutingType(lead.routing_type || 'Freehand');
@@ -757,6 +758,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                   onChangeReportSentBranchSelect: reportMeta.setReportSentBranchSelect,
                   reportSentBranchCustom: reportMeta.reportSentBranchCustom,
                   onChangeReportSentBranchCustom: reportMeta.setReportSentBranchCustom,
+                  commodityCategory: lead?.commodity_category,
                   required: status === 'Report Sent',
                 })}
 
@@ -1103,6 +1105,7 @@ export const LeadTrackerDrawer: React.FC<LeadTrackerDrawerProps> = ({
                           onChangeReportSentBranchSelect: touchReportMeta.setReportSentBranchSelect,
                           reportSentBranchCustom: touchReportMeta.reportSentBranchCustom,
                           onChangeReportSentBranchCustom: touchReportMeta.setReportSentBranchCustom,
+                          commodityCategory: lead?.commodity_category,
                           className: 'bg-white',
                         })}
 

@@ -1381,7 +1381,7 @@ def test_report_sent_recipient_and_branch_persist_and_sync_to_tracker(clean_appr
     assert res.status_code == 200
     hist = res.json()
     assert hist["logs"][0]["report_sent_to"] == "Maira Carrara"
-    assert hist["logs"][0]["report_sent_branch"] == "Delhi NCR"
+    assert hist["logs"][0]["report_sent_branch"] == "New Delhi Branch"
 
     rows = get_all_leads(db_path=db_file)
     assert len(rows) == 1
@@ -1445,7 +1445,7 @@ def test_backfill_syncs_report_sent_meta_onto_existing_datamyne_tracker_row(clea
     assert updated_count >= 1
     refreshed = get_lead_by_id(existing["id"], db_path=db_file)
     assert refreshed["report_sent_to"] == "Maira Carrara"
-    assert refreshed["report_sent_branch"] == "Mumbai"
+    assert refreshed["report_sent_branch"] == "Mumbai Branch"
 
 
 def test_remove_deepak_emo_trans_test_log_in_dsql(monkeypatch):
@@ -1904,7 +1904,7 @@ def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
             for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
         }
         assert items["tv-1"]["branch"] == "Ahmedabad Branch"
-        assert items["tv-1"]["report_sent_to"] == "Parag Mehta"
+        assert items["tv-1"]["report_sent_to"] == "Edward Dsouza"
         assert items["tv-1"]["report_sent_branch"] == "Mumbai Branch"
         assert items["tv-2"]["branch"] == "New Delhi Branch"
         assert items["tv-2"]["report_sent_branch"] == "Bangalore Branch"
@@ -1912,6 +1912,76 @@ def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
         assert items["tv-3"]["report_sent_branch"] == "New Delhi Branch"
     finally:
         conn.close()
+
+
+def test_parag_retired_mumbai_routes_to_edward_and_perishable_routes_to_irfan(clean_approach_store, tmp_path, monkeypatch):
+    """Parag is retired to Edward; Mumbai Branch points to Edward; Mumbai + Perishable maps to Mumbai Branch - Perishables & Irfan."""
+    from src.api.auth import create_token
+    from src.api.lead_tracker_db import get_all_leads, init_db
+    from src.api.lead_tracker_seeder import (
+        resolve_report_assignee_canonical,
+        resolve_report_sent_routing,
+    )
+
+    assert resolve_report_assignee_canonical("Parag Mehta") == ("Edward Dsouza", "Mumbai Branch")
+    assert resolve_report_assignee_canonical("Parag", commodity_category="Perishables") == (
+        "Irfan Buran Shaikh",
+        "Mumbai Branch - Perishables",
+    )
+    assert resolve_report_sent_routing(None, "Mumbai") == ("Edward Dsouza", "Mumbai Branch")
+    assert resolve_report_sent_routing(None, "Mumbai Branch", commodity_category="Perishables") == (
+        "Irfan Buran Shaikh",
+        "Mumbai Branch - Perishables",
+    )
+
+    db_file = tmp_path / "tracker_mumbai_perish.db"
+    init_db(db_file)
+    monkeypatch.setattr("src.api.lead_tracker_routes._ensure_db_initialized", lambda: db_file)
+
+    tok_snehal, _ = create_token({"sub": "snehal.birje@jfll.com", "name": "Snehal Birje", "role": "Commercial"})
+
+    # 1. Perishable Mumbai company logged with Mumbai Branch -> auto-routes to Mumbai Branch - Perishables & Irfan
+    r1 = client.post(
+        "/api/v1/approach-logs/datamyne/dm-val-00271",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "note": "Perishables quote sent",
+            "company_name": "MACLEODS PHARMACEUTICALS LTD",
+            "report_sent_to": "",
+            "report_sent_branch": "Mumbai Branch",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert r1.status_code == 200
+    assert r1.json()["logs"][0]["report_sent_to"] == "Irfan Buran Shaikh"
+    assert r1.json()["logs"][0]["report_sent_branch"] == "Mumbai Branch - Perishables"
+
+    # 2. Non-Perishable Mumbai company logged with Mumbai Branch -> points to Edward Dsouza
+    r2 = client.post(
+        "/api/v1/approach-logs/datamyne/dm-bra-00006",
+        json={
+            "action": "Sent report",
+            "status": "Report Sent",
+            "note": "Steel quote sent",
+            "company_name": "JSW STEEL LIMITED",
+            "report_sent_to": "",
+            "report_sent_branch": "Mumbai",
+        },
+        headers={"Authorization": f"Bearer {tok_snehal}"},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["logs"][0]["report_sent_to"] == "Edward Dsouza"
+    assert r2.json()["logs"][0]["report_sent_branch"] == "Mumbai Branch"
+
+    rows = {row["linked_entity_id"]: row for row in get_all_leads(db_path=db_file)}
+    assert rows["dm-val-00271"]["branch"] == "Mumbai Branch - Perishables"
+    assert rows["dm-val-00271"]["report_sent_to"] == "Irfan Buran Shaikh"
+    assert rows["dm-val-00271"]["report_sent_branch"] == "Mumbai Branch - Perishables"
+    assert rows["dm-val-00271"]["commodity_category"] == "Perishables"
+    assert rows["dm-bra-00006"]["branch"] == "Mumbai Branch"
+    assert rows["dm-bra-00006"]["report_sent_to"] == "Edward Dsouza"
+    assert rows["dm-bra-00006"]["report_sent_branch"] == "Mumbai Branch"
 
 
 

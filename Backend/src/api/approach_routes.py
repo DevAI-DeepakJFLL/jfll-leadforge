@@ -1043,28 +1043,30 @@ def _sync_to_lead_tracker(
         clean_sent_to = (report_sent_to or "").strip() or None
         clean_sent_branch = (report_sent_branch or "").strip() or None
 
+        from src.api.lead_tracker_db import (
+            is_mumbai_city,
+            resolve_entity_datamyne_meta,
+        )
         from src.api.lead_tracker_seeder import (
-            normalize_report_branch,
+            is_perishable_commodity,
             resolve_coordinator_branch,
-            resolve_report_assignee_canonical,
-            resolve_report_sent_branch_for_assignee,
-            resolve_unique_assignee_for_report_branch,
+            resolve_report_sent_routing,
         )
 
-        if clean_sent_to:
-            canonical_pair = resolve_report_assignee_canonical(clean_sent_to)
-            if canonical_pair:
-                clean_sent_to = canonical_pair[0]
-                mapped_sent_branch = resolve_report_sent_branch_for_assignee(clean_sent_to, clean_sent_branch)
-                if mapped_sent_branch:
-                    clean_sent_branch = mapped_sent_branch
-            elif clean_sent_branch:
-                clean_sent_branch = normalize_report_branch(clean_sent_branch)
-        elif clean_sent_branch:
-            clean_sent_branch = normalize_report_branch(clean_sent_branch)
-            clean_sent_to = resolve_unique_assignee_for_report_branch(clean_sent_branch)
+        dm_meta = resolve_entity_datamyne_meta(entity_type, entity_id, clean_company)
+        clean_sent_to, clean_sent_branch = resolve_report_sent_routing(
+            clean_sent_to,
+            clean_sent_branch,
+            commodity_category=dm_meta.get("category"),
+        )
 
         owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai Branch"
+        if (
+            owner_branch == "Mumbai Branch"
+            and is_perishable_commodity(dm_meta.get("category"))
+            and is_mumbai_city(dm_meta.get("city"))
+        ):
+            owner_branch = "Mumbai Branch - Perishables"
 
         from src.api.relational_store import bool_literal
         from src.api.relational_store import fetch_all as store_fetch_all
@@ -1428,45 +1430,65 @@ def _run_branch_backfill_once(db_path: Path | None = None) -> None:
 def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) -> int:
     """Idempotently aligns historical approach log and tracker branches with assignee/coordinator branches."""
     from src.api.dsql_client import execute_dsql_query, is_dsql_enabled, run_dsql_transaction
-    from src.api.lead_tracker_db import _DB_LOCK, backup_db_to_s3, get_db_connection
+    from src.api.lead_tracker_db import (
+        _DB_LOCK,
+        backup_db_to_s3,
+        get_db_connection,
+        is_mumbai_city,
+        resolve_entity_datamyne_meta,
+    )
     from src.api.lead_tracker_seeder import (
-        normalize_report_branch,
+        is_perishable_commodity,
         resolve_coordinator_branch,
-        resolve_report_assignee_canonical,
-        resolve_report_sent_branch_for_assignee,
-        resolve_unique_assignee_for_report_branch,
+        resolve_report_sent_routing,
     )
     from src.api.relational_store import bool_literal
 
-    def _compute_sent_patch(sent_to: Any, sent_branch: Any) -> dict[str, str]:
+    def _compute_sent_patch(
+        sent_to: Any,
+        sent_branch: Any,
+        entity_type: Any = None,
+        entity_id: Any = None,
+        company_name: Any = None,
+    ) -> dict[str, str]:
         clean_to = str(sent_to or "").strip()
         clean_br = str(sent_branch or "").strip()
-        norm_br = normalize_report_branch(clean_br) or ""
+        if not clean_to and not clean_br:
+            return {}
+        dm_meta = resolve_entity_datamyne_meta(
+            str(entity_type or "") or None,
+            str(entity_id or "") or None,
+            str(company_name or "") or None,
+        )
+        resolved_to, resolved_br = resolve_report_sent_routing(
+            clean_to,
+            clean_br,
+            commodity_category=dm_meta.get("category"),
+        )
         patch: dict[str, str] = {}
-        if clean_to:
-            canonical_pair = resolve_report_assignee_canonical(clean_to)
-            if canonical_pair:
-                canonical_name = canonical_pair[0]
-                if clean_to != canonical_name:
-                    patch["report_sent_to"] = canonical_name
-                mapped_br = resolve_report_sent_branch_for_assignee(canonical_name, norm_br)
-                if mapped_br and clean_br != mapped_br:
-                    patch["report_sent_branch"] = mapped_br
-            elif norm_br and clean_br != norm_br:
-                patch["report_sent_branch"] = norm_br
-        elif norm_br:
-            if clean_br != norm_br:
-                patch["report_sent_branch"] = norm_br
-            unique_to = resolve_unique_assignee_for_report_branch(norm_br)
-            if unique_to:
-                patch["report_sent_to"] = unique_to
+        if resolved_to and resolved_to != clean_to:
+            patch["report_sent_to"] = resolved_to
+        if resolved_br and resolved_br != clean_br:
+            patch["report_sent_branch"] = resolved_br
         return patch
+
+    def _resolve_tracker_owner_branch(row: Any) -> str | None:
+        owner_br = resolve_coordinator_branch(row.get("assigned_to"), row.get("assigned_to_email"))
+        if owner_br == "Mumbai Branch":
+            dm_meta = resolve_entity_datamyne_meta(
+                row.get("linked_entity_type"),
+                row.get("linked_entity_id"),
+                row.get("company_name"),
+            )
+            if is_perishable_commodity(dm_meta.get("category")) and is_mumbai_city(dm_meta.get("city")):
+                return "Mumbai Branch - Perishables"
+        return owner_br
 
     if db_path is None and is_dsql_enabled():
         now_iso = datetime.now(UTC).isoformat()
         log_rows = execute_dsql_query(
             """
-            SELECT id, report_sent_to, report_sent_branch
+            SELECT id, entity_type, entity_id, company_name, report_sent_to, report_sent_branch
             FROM prospect_approach_logs
             WHERE COALESCE(TRIM(report_sent_to), '') != ''
                OR COALESCE(TRIM(report_sent_branch), '') != ''
@@ -1475,13 +1497,20 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         ) or []
         log_updates: list[tuple[str, dict[str, str]]] = []
         for r in log_rows:
-            patch = _compute_sent_patch(r.get("report_sent_to"), r.get("report_sent_branch"))
+            patch = _compute_sent_patch(
+                r.get("report_sent_to"),
+                r.get("report_sent_branch"),
+                r.get("entity_type"),
+                r.get("entity_id"),
+                r.get("company_name"),
+            )
             if patch:
                 log_updates.append((str(r["id"]), patch))
 
         tracker_rows = execute_dsql_query(
             f"""
-            SELECT id, branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
+            SELECT id, company_name, linked_entity_type, linked_entity_id,
+                   branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
             FROM lead_tracker_items
             WHERE is_archived = {bool_literal(False, use_dsql=True)}
             """,
@@ -1489,8 +1518,14 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         ) or []
         tracker_updates: list[tuple[str, dict[str, str]]] = []
         for r in tracker_rows:
-            patch = _compute_sent_patch(r.get("report_sent_to"), r.get("report_sent_branch"))
-            owner_br = resolve_coordinator_branch(r.get("assigned_to"), r.get("assigned_to_email"))
+            patch = _compute_sent_patch(
+                r.get("report_sent_to"),
+                r.get("report_sent_branch"),
+                r.get("linked_entity_type"),
+                r.get("linked_entity_id"),
+                r.get("company_name"),
+            )
+            owner_br = _resolve_tracker_owner_branch(r)
             curr_br = str(r.get("branch") or "").strip()
             if owner_br and curr_br.lower() != owner_br.lower():
                 patch["branch"] = owner_br
@@ -1542,8 +1577,17 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
         data = load_approach_data()
         changed_json = False
         for ent in data.get("entities", {}).values():
+            ent_type = ent.get("entity_type")
+            ent_id = ent.get("entity_id")
+            ent_name = ent.get("company_name")
             for log in ent.get("logs") or []:
-                patch = _compute_sent_patch(log.get("report_sent_to"), log.get("report_sent_branch"))
+                patch = _compute_sent_patch(
+                    log.get("report_sent_to"),
+                    log.get("report_sent_branch"),
+                    ent_type,
+                    ent_id,
+                    log.get("company_name") or ent_name,
+                )
                 if patch:
                     log.update(patch)
                     changed_json = True
@@ -1562,20 +1606,28 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             if has_items:
                 rows = conn.execute(
                     """
-                    SELECT id, branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
+                    SELECT id, company_name, linked_entity_type, linked_entity_id,
+                           branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
                     FROM lead_tracker_items
                     WHERE is_archived = 0
                     """
                 ).fetchall()
                 updates: list[tuple[str, dict[str, str]]] = []
                 for r in rows:
-                    patch = _compute_sent_patch(r["report_sent_to"], r["report_sent_branch"])
-                    owner_br = resolve_coordinator_branch(r["assigned_to"], r["assigned_to_email"])
-                    curr_br = str(r["branch"] or "").strip()
+                    row_dict = dict(r)
+                    patch = _compute_sent_patch(
+                        row_dict.get("report_sent_to"),
+                        row_dict.get("report_sent_branch"),
+                        row_dict.get("linked_entity_type"),
+                        row_dict.get("linked_entity_id"),
+                        row_dict.get("company_name"),
+                    )
+                    owner_br = _resolve_tracker_owner_branch(row_dict)
+                    curr_br = str(row_dict.get("branch") or "").strip()
                     if owner_br and curr_br.lower() != owner_br.lower():
                         patch["branch"] = owner_br
                     if patch:
-                        updates.append((str(r["id"]), patch))
+                        updates.append((str(row_dict["id"]), patch))
                 if updates:
                     with conn:
                         for rid, patch in updates:
@@ -1657,14 +1709,16 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         backup_db_to_s3,
         create_lead,
         get_db_connection,
+        is_mumbai_city,
         resolve_entity_country,
+        resolve_entity_datamyne_meta,
         update_lead,
     )
     from src.api.lead_tracker_seeder import (
         SALES_REP_EMAILS,
+        is_perishable_commodity,
         resolve_coordinator_branch,
-        resolve_report_sent_branch_for_assignee,
-        resolve_unique_assignee_for_report_branch,
+        resolve_report_sent_routing,
     )
     from src.api.relational_store import bool_literal
     from src.api.relational_store import fetch_all as store_fetch_all
@@ -1846,14 +1900,19 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 created_count += 1
             continue
         deterministic_id = f"trk_{uuid.uuid5(uuid.NAMESPACE_DNS, f'tracker-backfill:{et}:{eid}:{u_email}').hex[:12]}"
-        backfill_sent_to = entry.get("report_sent_to")
-        backfill_sent_branch = entry.get("report_sent_branch")
-        if backfill_sent_to:
-            mapped_sb = resolve_report_sent_branch_for_assignee(backfill_sent_to, backfill_sent_branch)
-            if mapped_sb:
-                backfill_sent_branch = mapped_sb
-        elif backfill_sent_branch:
-            backfill_sent_to = resolve_unique_assignee_for_report_branch(backfill_sent_branch)
+        dm_meta = resolve_entity_datamyne_meta(et, eid, clean_company)
+        backfill_sent_to, backfill_sent_branch = resolve_report_sent_routing(
+            entry.get("report_sent_to"),
+            entry.get("report_sent_branch"),
+            commodity_category=dm_meta.get("category"),
+        )
+        backfill_owner_branch = resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai Branch"
+        if (
+            backfill_owner_branch == "Mumbai Branch"
+            and is_perishable_commodity(dm_meta.get("category"))
+            and is_mumbai_city(dm_meta.get("city"))
+        ):
+            backfill_owner_branch = "Mumbai Branch - Perishables"
 
         created_lead = create_lead(
             lead_data={
@@ -1869,7 +1928,7 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 "country": resolve_entity_country(et, eid, clean_company),
                 "report_sent_to": backfill_sent_to,
                 "report_sent_branch": backfill_sent_branch,
-                "branch": resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai Branch",
+                "branch": backfill_owner_branch,
                 "history": [
                     {
                         "author_name": entry["user_name"],
@@ -2142,11 +2201,19 @@ def log_approach_activity(
         )
 
     from src.api.dsql_client import is_dsql_enabled
+    from src.api.lead_tracker_db import resolve_entity_datamyne_meta
+    from src.api.lead_tracker_seeder import resolve_report_sent_routing
 
     is_admin = _is_admin_caller(user)
     target_status = payload.status
     now_iso = datetime.now(UTC).isoformat()
     log_id = str(uuid.uuid4())
+    dm_meta = resolve_entity_datamyne_meta(entity_type, entity_id, payload.company_name)
+    resolved_sent_to, resolved_sent_branch = resolve_report_sent_routing(
+        payload.report_sent_to,
+        payload.report_sent_branch,
+        commodity_category=dm_meta.get("category"),
+    )
 
     if is_dsql_enabled():
         try:
@@ -2182,8 +2249,8 @@ def log_approach_activity(
                 user_name=user_name,
                 user_email=user_email,
                 created_at=now_iso,
-                report_sent_to=payload.report_sent_to,
-                report_sent_branch=payload.report_sent_branch,
+                report_sent_to=resolved_sent_to,
+                report_sent_branch=resolved_sent_branch,
                 strict=True,
             )
             if not written:
@@ -2203,8 +2270,8 @@ def log_approach_activity(
             note=payload.note,
             user_name=user_name,
             user_email=user_email,
-            report_sent_to=payload.report_sent_to,
-            report_sent_branch=payload.report_sent_branch,
+            report_sent_to=resolved_sent_to,
+            report_sent_branch=resolved_sent_branch,
         )
 
         logger.info(
@@ -2229,8 +2296,8 @@ def log_approach_activity(
             previous_status=current_status,
             status=target_status,
             note=payload.note,
-            report_sent_to=payload.report_sent_to,
-            report_sent_branch=payload.report_sent_branch,
+            report_sent_to=resolved_sent_to,
+            report_sent_branch=resolved_sent_branch,
             salesperson_name=user_name,
             salesperson_email=user_email,
             created_at=now_iso,
@@ -2282,8 +2349,8 @@ def log_approach_activity(
             "previous_status": current_status.value,
             "status": target_status.value,
             "note": payload.note,
-            "report_sent_to": payload.report_sent_to,
-            "report_sent_branch": payload.report_sent_branch,
+            "report_sent_to": resolved_sent_to,
+            "report_sent_branch": resolved_sent_branch,
             "company_name": payload.company_name,
             "salesperson_name": user_name,
             "salesperson_email": user_email,
@@ -2309,8 +2376,8 @@ def log_approach_activity(
         note=payload.note,
         user_name=user_name,
         user_email=user_email,
-        report_sent_to=payload.report_sent_to,
-        report_sent_branch=payload.report_sent_branch,
+        report_sent_to=resolved_sent_to,
+        report_sent_branch=resolved_sent_branch,
     )
 
     logger.info(

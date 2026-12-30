@@ -95,11 +95,6 @@ REPORT_ASSIGNEE_CANONICAL_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
         ("narendra gupta", "narendra.gupta@jfll.com", "narendra"),
     ),
     (
-        "Parag Mehta",
-        "Mumbai Branch",
-        ("parag mehta", "parag.mehta@jfll.com", "parag"),
-    ),
-    (
         "Irfan Buran Shaikh",
         "Mumbai Branch - Perishables",
         ("irfan buran shaikh", "irfan.shaikh@jfll.com", "irfan shaikh", "irfan"),
@@ -165,6 +160,8 @@ CANONICAL_REPORT_BRANCH_BY_KEY: dict[str, str] = {
     "mumbai branch": "Mumbai Branch",
     "mumbai - perishables": "Mumbai Branch - Perishables",
     "mumbai branch - perishables": "Mumbai Branch - Perishables",
+    "mumbai perishable": "Mumbai Branch - Perishables",
+    "mumbai branch - perishable": "Mumbai Branch - Perishables",
     "perishables": "Mumbai Branch - Perishables",
     "brazil": "Brazil Region",
     "brazil region": "Brazil Region",
@@ -174,15 +171,25 @@ CANONICAL_REPORT_BRANCH_BY_KEY: dict[str, str] = {
     "pune branch": "Pune Branch",
 }
 
+FORMER_REPORT_ASSIGNEE_KEYS: frozenset[str] = frozenset(
+    {"parag mehta", "parag.mehta@jfll.com", "parag"}
+)
+
 UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
     "new delhi branch": "Sidhartha Charan Jana",
     "ahmedabad branch": "Hetal Shah",
     "hyderabad branch": "Avinash Kumar Kaswan",
     "chennai branch": "Avinash Kumar Kaswan",
     "calicut branch": "Ranjith Kaniyil",
+    "mumbai branch": "Edward Dsouza",
     "mumbai branch - perishables": "Irfan Buran Shaikh",
     "brazil region": "Alexander",
 }
+
+
+def is_perishable_commodity(commodity_category: str | None) -> bool:
+    """Return True when the commodity/logistics category indicates perishables."""
+    return "perish" in (commodity_category or "").strip().lower()
 
 
 def normalize_report_branch(branch: str | None) -> str | None:
@@ -193,11 +200,18 @@ def normalize_report_branch(branch: str | None) -> str | None:
     return CANONICAL_REPORT_BRANCH_BY_KEY.get(clean.lower(), clean)
 
 
-def resolve_report_assignee_canonical(assignee: str | None) -> tuple[str, str] | None:
-    """Resolve exact, short, or email directory entry to (canonical_name, canonical_branch)."""
+def resolve_report_assignee_canonical(
+    assignee: str | None,
+    commodity_category: str | None = None,
+) -> tuple[str, str] | None:
+    """Resolve exact, short, former, or email directory entry to (canonical_name, canonical_branch)."""
     clean = (assignee or "").strip().lower()
     if not clean:
         return None
+    if clean in FORMER_REPORT_ASSIGNEE_KEYS:
+        if is_perishable_commodity(commodity_category):
+            return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
+        return ("Edward Dsouza", "Mumbai Branch")
     return REPORT_ASSIGNEE_CANONICAL_BY_KEY.get(clean)
 
 
@@ -213,9 +227,10 @@ def resolve_coordinator_branch(name: str | None, email: str | None = None) -> st
 def resolve_report_sent_branch_for_assignee(
     assignee: str | None,
     current_branch: str | None = None,
+    commodity_category: str | None = None,
 ) -> str | None:
     """Resolve report_sent_branch for a directory recipient, preserving Avinash's Chennai Branch cadence."""
-    resolved = resolve_report_assignee_canonical(assignee)
+    resolved = resolve_report_assignee_canonical(assignee, commodity_category=commodity_category)
     if not resolved:
         return None
     canonical_name, canonical_branch = resolved
@@ -225,12 +240,52 @@ def resolve_report_sent_branch_for_assignee(
     return canonical_branch
 
 
-def resolve_unique_assignee_for_report_branch(branch: str | None) -> str | None:
-    """Return the unique report assignee name when a branch maps 1-to-1."""
+def resolve_unique_assignee_for_report_branch(
+    branch: str | None,
+    commodity_category: str | None = None,
+) -> str | None:
+    """Return the default report assignee when a branch maps directly."""
     normalized = normalize_report_branch(branch)
     if not normalized:
         return None
+    if normalized.lower() == "mumbai branch" and is_perishable_commodity(commodity_category):
+        return "Irfan Buran Shaikh"
     return UNIQUE_ASSIGNEE_BY_REPORT_BRANCH.get(normalized.lower())
+
+
+def resolve_report_sent_routing(
+    report_sent_to: str | None,
+    report_sent_branch: str | None,
+    commodity_category: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve (report_sent_to, report_sent_branch) with Parag retirement & Mumbai Perishable routing."""
+    clean_to = (report_sent_to or "").strip() or None
+    clean_br = (report_sent_branch or "").strip() or None
+    norm_br = normalize_report_branch(clean_br)
+    perish = is_perishable_commodity(commodity_category)
+
+    if clean_to:
+        is_former = clean_to.lower() in FORMER_REPORT_ASSIGNEE_KEYS
+        canonical_pair = resolve_report_assignee_canonical(clean_to, commodity_category=commodity_category)
+        if canonical_pair:
+            resolved_to, canonical_br = canonical_pair
+            resolved_br = (
+                resolve_report_sent_branch_for_assignee(resolved_to, norm_br or clean_br, commodity_category=commodity_category)
+                or canonical_br
+            )
+            if perish and (is_former or resolved_to == "Edward Dsouza") and (norm_br in (None, "Mumbai Branch")):
+                return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
+            return (resolved_to, resolved_br)
+        if perish and norm_br == "Mumbai Branch":
+            return (clean_to, "Mumbai Branch - Perishables")
+        return (clean_to, norm_br)
+
+    if norm_br:
+        if norm_br == "Mumbai Branch" and perish:
+            return ("Irfan Buran Shaikh", "Mumbai Branch - Perishables")
+        return (resolve_unique_assignee_for_report_branch(norm_br, commodity_category=commodity_category), norm_br)
+
+    return (None, None)
 
 
 def find_default_excel_path() -> Path | None:
