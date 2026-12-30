@@ -1,16 +1,19 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   getAssigneesForReportBranch,
   JET_FREIGHT_REPORT_BRANCHES,
   JET_FREIGHT_REPORT_DIRECTORY,
-  resolveReportBranchForAssignee,
   resolveUniqueAssigneeForBranch,
+  splitReportBranch,
+  splitReportRecipient,
 } from '@/types/leadTracker';
 
 export interface ReportRecipientBranchFieldsProps {
   idPrefix: string;
-  reportSentTo: string;
-  onChangeReportSentTo: (value: string) => void;
+  reportSentToSelect: string;
+  onChangeReportSentToSelect: (value: string) => void;
+  reportSentToCustom: string;
+  onChangeReportSentToCustom: (value: string) => void;
   reportSentBranchSelect: string;
   onChangeReportSentBranchSelect: (value: string) => void;
   reportSentBranchCustom: string;
@@ -20,13 +23,70 @@ export interface ReportRecipientBranchFieldsProps {
   className?: string;
 }
 
+export function useReportRecipientBranch(
+  initialTo?: string | null,
+  initialBranch?: string | null
+) {
+  const [reportSentToSelect, setReportSentToSelect] = useState(
+    () => splitReportRecipient(initialTo).select
+  );
+  const [reportSentToCustom, setReportSentToCustom] = useState(
+    () => splitReportRecipient(initialTo).custom
+  );
+  const [reportSentBranchSelect, setReportSentBranchSelect] = useState(
+    () => splitReportBranch(initialBranch).select
+  );
+  const [reportSentBranchCustom, setReportSentBranchCustom] = useState(
+    () => splitReportBranch(initialBranch).custom
+  );
+
+  const syncFromValues = (toVal?: string | null, branchVal?: string | null) => {
+    const parsedTo = splitReportRecipient(toVal);
+    setReportSentToSelect(parsedTo.select);
+    setReportSentToCustom(parsedTo.custom);
+    const parsedBranch = splitReportBranch(branchVal);
+    setReportSentBranchSelect(parsedBranch.select);
+    setReportSentBranchCustom(parsedBranch.custom);
+  };
+
+  const reset = () => {
+    setReportSentToSelect('');
+    setReportSentToCustom('');
+    setReportSentBranchSelect('');
+    setReportSentBranchCustom('');
+  };
+
+  const resolvedReportTo =
+    reportSentToSelect === 'Other' ? reportSentToCustom.trim() : reportSentToSelect.trim();
+  const resolvedReportBranch =
+    reportSentBranchSelect === 'Other' ? reportSentBranchCustom.trim() : reportSentBranchSelect.trim();
+
+  return {
+    reportSentToSelect,
+    setReportSentToSelect,
+    reportSentToCustom,
+    setReportSentToCustom,
+    reportSentBranchSelect,
+    setReportSentBranchSelect,
+    reportSentBranchCustom,
+    setReportSentBranchCustom,
+    resolvedReportTo,
+    resolvedReportBranch,
+    syncFromValues,
+    reset,
+  };
+}
+
 /**
- * Shared Report Recipient <-> Branch fields with bidirectional auto-fill.
+ * Shared Report Recipient <-> Branch dropdown pair with bidirectional auto-fill.
+ * Custom text inputs remain hidden unless 'Other' is explicitly chosen.
  */
 export function renderReportRecipientBranchFields({
   idPrefix,
-  reportSentTo,
-  onChangeReportSentTo,
+  reportSentToSelect,
+  onChangeReportSentToSelect,
+  reportSentToCustom,
+  onChangeReportSentToCustom,
   reportSentBranchSelect,
   onChangeReportSentBranchSelect,
   reportSentBranchCustom,
@@ -35,43 +95,27 @@ export function renderReportRecipientBranchFields({
   compact = false,
   className = '',
 }: ReportRecipientBranchFieldsProps): React.ReactElement {
-  const toInputId = `${idPrefix}-report-sent-to`;
-  const assigneeSelectId = `${idPrefix}-report-sent-assignee`;
+  const toSelectId = `${idPrefix}-report-sent-to`;
+  const toCustomId = `${idPrefix}-report-sent-to-custom`;
   const branchSelectId = `${idPrefix}-report-sent-branch`;
   const branchCustomId = `${idPrefix}-report-sent-branch-custom`;
-  const datalistId = `${idPrefix}-report-sent-datalist`;
-
-  const cleanTo = reportSentTo.trim().toLowerCase();
-  const selectedDirectoryEntry = cleanTo
-    ? JET_FREIGHT_REPORT_DIRECTORY.find(
-        (entry) =>
-          entry.name.toLowerCase() === cleanTo ||
-          (entry.email && entry.email.toLowerCase() === cleanTo)
-      ) || null
-    : null;
 
   const branchAssignees = getAssigneesForReportBranch(reportSentBranchSelect);
   const matchedNames = new Set(branchAssignees.map((e) => e.name));
   const otherAssignees = JET_FREIGHT_REPORT_DIRECTORY.filter((e) => !matchedNames.has(e.name));
 
   const handleAssigneeSelectChange = (value: string) => {
+    onChangeReportSentToSelect(value);
+    if (value === 'Other') {
+      return;
+    }
+    onChangeReportSentToCustom('');
     if (!value) {
-      onChangeReportSentTo('');
       return;
     }
     const matched = JET_FREIGHT_REPORT_DIRECTORY.find((entry) => entry.name === value);
-    onChangeReportSentTo(value);
     if (matched) {
       onChangeReportSentBranchSelect(matched.branch);
-      onChangeReportSentBranchCustom('');
-    }
-  };
-
-  const handleToInputChange = (value: string) => {
-    onChangeReportSentTo(value);
-    const mappedBranch = resolveReportBranchForAssignee(value);
-    if (mappedBranch) {
-      onChangeReportSentBranchSelect(mappedBranch);
       onChangeReportSentBranchCustom('');
     }
   };
@@ -83,16 +127,18 @@ export function renderReportRecipientBranchFields({
     }
     const uniqueAssignee = resolveUniqueAssigneeForBranch(newBranch);
     if (uniqueAssignee) {
-      onChangeReportSentTo(uniqueAssignee);
+      onChangeReportSentToSelect(uniqueAssignee);
+      onChangeReportSentToCustom('');
       return;
     }
-    // Clear stale employee from another branch while keeping external/custom recipients untouched
-    if (selectedDirectoryEntry) {
+    // Clear stale employee from another branch while keeping 'Other' external recipients untouched
+    if (reportSentToSelect && reportSentToSelect !== 'Other') {
       const stillInBranch = getAssigneesForReportBranch(newBranch).some(
-        (e) => e.name === selectedDirectoryEntry.name
+        (e) => e.name === reportSentToSelect
       );
       if (!stillInBranch) {
-        onChangeReportSentTo('');
+        onChangeReportSentToSelect('');
+        onChangeReportSentToCustom('');
       }
     }
   };
@@ -111,7 +157,7 @@ export function renderReportRecipientBranchFields({
       } bg-slate-50 border border-slate-200 ${className}`}
     >
       <div>
-        <label htmlFor={assigneeSelectId} className={labelClass}>
+        <label htmlFor={toSelectId} className={labelClass}>
           Report sent to{' '}
           {required ? (
             <span className="text-rose-600">*</span>
@@ -119,57 +165,51 @@ export function renderReportRecipientBranchFields({
             <span className="text-[10px] font-normal normal-case text-slate-500">(Optional)</span>
           )}
         </label>
-        <div className="space-y-1.5">
-          <select
-            id={assigneeSelectId}
-            aria-label="Report sent to assignee"
-            value={selectedDirectoryEntry ? selectedDirectoryEntry.name : ''}
-            onChange={(e) => handleAssigneeSelectChange(e.target.value)}
-            className={`${controlClass} cursor-pointer`}
-          >
-            <option value="">
-              {branchAssignees.length > 1
-                ? `Select assignee in ${reportSentBranchSelect} (${branchAssignees.length})...`
-                : 'Select team assignee (or type below)...'}
-            </option>
-            {branchAssignees.length > 0 && (
-              <optgroup label={`${reportSentBranchSelect} Assignees`}>
-                {branchAssignees.map((entry) => (
-                  <option key={entry.name} value={entry.name}>
-                    {entry.name} ({entry.branch})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            <optgroup label={branchAssignees.length > 0 ? 'Other Branches' : 'Team Directory'}>
-              {otherAssignees.map((entry) => (
+        <select
+          id={toSelectId}
+          aria-label="Report sent to"
+          required={required}
+          value={reportSentToSelect}
+          onChange={(e) => handleAssigneeSelectChange(e.target.value)}
+          className={`${controlClass} cursor-pointer`}
+        >
+          <option value="">
+            {branchAssignees.length > 1
+              ? `Select assignee in ${reportSentBranchSelect} (${branchAssignees.length})...`
+              : 'Select assignee...'}
+          </option>
+          {branchAssignees.length > 0 && (
+            <optgroup label={`${reportSentBranchSelect} Assignees`}>
+              {branchAssignees.map((entry) => (
                 <option key={entry.name} value={entry.name}>
                   {entry.name} ({entry.branch})
                 </option>
               ))}
             </optgroup>
-          </select>
+          )}
+          <optgroup label={branchAssignees.length > 0 ? 'Other Branches' : 'Team Directory'}>
+            {otherAssignees.map((entry) => (
+              <option key={entry.name} value={entry.name}>
+                {entry.name} ({entry.branch})
+              </option>
+            ))}
+          </optgroup>
+          <option value="Other">Other / External recipient...</option>
+        </select>
 
+        {reportSentToSelect === 'Other' && (
           <input
-            id={toInputId}
-            aria-label="Report sent to recipient name or email"
+            id={toCustomId}
+            aria-label="Specify external recipient name or email"
             type="text"
             maxLength={255}
             required={required}
-            list={datalistId}
-            value={reportSentTo}
-            onChange={(e) => handleToInputChange(e.target.value)}
-            placeholder="Assignee or external recipient name / email"
-            className={controlClass}
+            value={reportSentToCustom}
+            onChange={(e) => onChangeReportSentToCustom(e.target.value)}
+            placeholder="Recipient name or email"
+            className={`mt-1.5 ${controlClass}`}
           />
-          <datalist id={datalistId}>
-            {JET_FREIGHT_REPORT_DIRECTORY.map((entry) => (
-              <option key={entry.name} value={entry.name}>
-                {entry.branchLabel}
-              </option>
-            ))}
-          </datalist>
-        </div>
+        )}
       </div>
 
       <div>
@@ -197,7 +237,7 @@ export function renderReportRecipientBranchFields({
         </select>
         {branchAssignees.length > 1 && (
           <p className="mt-1 text-[11px] text-slate-600">
-            {branchAssignees.length} assignees in {reportSentBranchSelect} — pick from list on the left.
+            {branchAssignees.length} assignees in {reportSentBranchSelect} — select from left dropdown.
           </p>
         )}
         {reportSentBranchSelect === 'Other' && (

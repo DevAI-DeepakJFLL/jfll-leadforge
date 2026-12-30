@@ -1666,6 +1666,171 @@ def test_remove_deepak_emo_trans_test_log_in_json_and_sqlite(clean_approach_stor
     assert get_activities_for_lead(dpk_emo["id"], db_path=db_file) == []
 
 
+def test_backfill_branch_from_assignee_and_logs_in_dsql(monkeypatch):
+    """Idempotently aligns report_sent_branch and lead branch with assignee/coordinator branch in Aurora DSQL."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import backfill_branch_from_assignee_and_logs
+    from src.api.dsql_schema import init_dsql_tables
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    try:
+        conn.executemany(
+            """
+            INSERT INTO prospect_approach_logs (
+                id, entity_type, entity_id, company_name, action, status, note,
+                report_sent_to, report_sent_branch, logged_by, logged_by_email, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("l1", "datamyne", "dm-1", "COMP ONE", "Sent report", "Report Sent", "", "Hetal Shah", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:00:00+00:00"),
+                ("l2", "datamyne", "dm-2", "COMP TWO", "Sent report", "Report Sent", "", "Alexander", "", "Alexander", "alexander@jfll.com", "2026-12-28T10:05:00+00:00"),
+                ("l3", "datamyne", "dm-3", "COMP THREE", "Sent report", "Report Sent", "", "", "Calicut", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:10:00+00:00"),
+                ("l4", "datamyne", "dm-4", "COMP FOUR", "Sent report", "Report Sent", "", "Maira Carrara", "Delhi NCR", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:15:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, branch, assigned_to, assigned_to_email, status,
+                transport_mode, routing_type, linked_entity_type, linked_entity_id,
+                report_sent_to, report_sent_branch, created_at, updated_at, is_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("t1", "COMP ONE", "Mumbai", "Sidhartha Charan Jana", "sidhartha.jana@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-1", "Hetal Shah", "Mumbai", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+                ("t2", "COMP TWO", "Mumbai", "Alexander", "alexander@jfll.com", "Report Sent", "Ocean FCL", "Freehand", "datamyne", "dm-2", "Alexander", "", "2026-12-28T10:05:00+00:00", "2026-12-28T10:05:00+00:00", False),
+                ("t3", "COMP THREE", "Mumbai", "Irfan Buran Shaikh", "irfan.shaikh@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-3", "", "Calicut", "2026-12-28T10:10:00+00:00", "2026-12-28T10:10:00+00:00", False),
+                ("t4", "COMP FOUR", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-4", "Maira Carrara", "Delhi NCR", "2026-12-28T10:15:00+00:00", "2026-12-28T10:15:00+00:00", False),
+            ],
+        )
+        conn.commit()
+
+        updated = backfill_branch_from_assignee_and_logs(db_path=None)
+        assert updated > 0
+        # Repeat run is strictly idempotent
+        assert backfill_branch_from_assignee_and_logs(db_path=None) == 0
+
+        logs_by_id = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
+        }
+        assert logs_by_id["l1"]["report_sent_branch"] == "Ahmedabad"
+        assert logs_by_id["l2"]["report_sent_branch"] == "Brazil"
+        assert logs_by_id["l3"]["report_sent_to"] == "Ranjith Kaniyil"
+        assert logs_by_id["l3"]["report_sent_branch"] == "Calicut"
+        assert logs_by_id["l4"]["report_sent_to"] == "Maira Carrara"
+        assert logs_by_id["l4"]["report_sent_branch"] == "Delhi NCR"
+
+        items_by_id = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
+        }
+        assert items_by_id["t1"]["branch"] == "Delhi NCR"
+        assert items_by_id["t1"]["report_sent_branch"] == "Ahmedabad"
+        assert items_by_id["t2"]["branch"] == "Brazil"
+        assert items_by_id["t2"]["report_sent_branch"] == "Brazil"
+        assert items_by_id["t3"]["branch"] == "Mumbai - Perishables"
+        assert items_by_id["t3"]["report_sent_to"] == "Ranjith Kaniyil"
+        assert items_by_id["t4"]["branch"] == "Mumbai"
+        assert items_by_id["t4"]["report_sent_branch"] == "Delhi NCR"
+    finally:
+        conn.close()
+
+
+def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approach_store, tmp_path, monkeypatch):
+    """Aligns JSON approach logs, SQLite tracker rows, and new approach sync branch to the assignee's branch."""
+    from src.api.approach_models import SalesStatus
+    from src.api.approach_routes import (
+        _sync_to_lead_tracker,
+        backfill_branch_from_assignee_and_logs,
+        load_approach_data,
+        save_approach_data,
+    )
+    from src.api.lead_tracker_db import create_lead, get_all_leads, get_lead_by_id, init_db
+
+    db_file = tmp_path / "tracker_branch_sync.db"
+    init_db(db_file)
+
+    save_approach_data(
+        {
+            "version": 1,
+            "entities": {
+                "datamyne:dm-hetal-1": {
+                    "entity_type": "datamyne",
+                    "entity_id": "dm-hetal-1",
+                    "company_name": "SUN PHARMA",
+                    "current_status": "Report Sent",
+                    "is_active_converted": False,
+                    "logs": [
+                        {
+                            "id": "log-h1",
+                            "action": "Sent report",
+                            "status": "Report Sent",
+                            "note": "Sent to Hetal",
+                            "report_sent_to": "Hetal Shah",
+                            "report_sent_branch": "Mumbai",
+                            "salesperson_name": "Snehal Birje",
+                            "salesperson_email": "snehal.birje@jfll.com",
+                            "created_at": "2026-12-28T10:00:00+00:00",
+                        }
+                    ],
+                }
+            },
+        }
+    )
+
+    tyra_lead = create_lead(
+        {
+            "company_name": "TYRA TEST CORP",
+            "assigned_to": "Tyra Theknath",
+            "assigned_to_email": "tyra.theknath@jfll.com",
+            "branch": "Delhi",
+            "status": "Report Sent",
+            "report_sent_to": "Sidhartha Charan Jana",
+            "report_sent_branch": "Mumbai",
+        },
+        db_path=db_file,
+    )
+
+    updated = backfill_branch_from_assignee_and_logs(db_path=db_file)
+    assert updated > 0
+    assert backfill_branch_from_assignee_and_logs(db_path=db_file) == 0
+
+    store = load_approach_data()
+    assert store["entities"]["datamyne:dm-hetal-1"]["logs"][0]["report_sent_branch"] == "Ahmedabad"
+
+    refreshed = get_lead_by_id(tyra_lead["id"], db_path=db_file)
+    assert refreshed["branch"] == "Mumbai"
+    assert refreshed["report_sent_branch"] == "Delhi NCR"
+
+    # New sync for Alexander should create row with branch='Brazil' automatically
+    monkeypatch.setenv("LEAD_TRACKER_DB_PATH", str(db_file))
+    _sync_to_lead_tracker(
+        entity_type="datamyne",
+        entity_id="dm-bra-999",
+        company_name="BRAZIL FREIGHT SA",
+        status=SalesStatus.REPORT_SENT,
+        action="Sent report",
+        note="Sent to Brazil",
+        user_name="Alexander",
+        user_email="alexander@jfll.com",
+        report_sent_to="Alexander",
+        report_sent_branch="Brazil",
+    )
+    leads = get_all_leads(db_path=db_file)
+    alex_rows = [l for l in leads if l["company_name"] == "BRAZIL FREIGHT SA"]
+    assert len(alex_rows) == 1
+    assert alex_rows[0]["branch"] == "Brazil"
+
+
+
 
 
 

@@ -28,7 +28,10 @@ import {
   createTrackedLead,
 } from '@/services/leadTrackerService';
 import { useDebounce } from '@/hooks/useDebounce';
-import { renderReportRecipientBranchFields } from './ReportRecipientBranchFields';
+import {
+  renderReportRecipientBranchFields,
+  useReportRecipientBranch,
+} from './ReportRecipientBranchFields';
 import { useAssignableReps } from './useAssignableReps';
 
 export interface QuickAddLeadModalProps {
@@ -69,9 +72,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   const [transportMode, setTransportMode] = useState<TransportMode>('Air Freight');
   const [nextFollowupDate, setNextFollowupDate] = useState('');
   const [initialStatus, setInitialStatus] = useState<TrackerStatus>('Contacted');
-  const [reportSentTo, setReportSentTo] = useState('');
-  const [reportSentBranchSelect, setReportSentBranchSelect] = useState('');
-  const [reportSentBranchCustom, setReportSentBranchCustom] = useState('');
+  const reportMeta = useReportRecipientBranch();
 
   // Admin / Coordinator-only assignment selector
   const assignableReps = useAssignableReps(isOpen && canAssignOthers);
@@ -99,9 +100,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
     setTransportMode('Air Freight');
     setNextFollowupDate('');
     setInitialStatus('Contacted');
-    setReportSentTo('');
-    setReportSentBranchSelect('');
-    setReportSentBranchCustom('');
+    reportMeta.reset();
     setAssignedTo(currentUser?.name || STANDARD_SALES_REPS[0]?.name || 'Snehal Birje');
     setDuplicateMatches([]);
     setErrorMessage(null);
@@ -155,8 +154,8 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
   };
 
   const isReportSent = initialStatus === 'Report Sent';
-  const resolvedReportBranch =
-    reportSentBranchSelect === 'Other' ? reportSentBranchCustom.trim() : reportSentBranchSelect.trim();
+  const resolvedReportTo = reportMeta.resolvedReportTo;
+  const resolvedReportBranch = reportMeta.resolvedReportBranch;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,7 +172,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
     }
 
     if (isReportSent) {
-      if (!reportSentTo.trim()) {
+      if (!resolvedReportTo) {
         setErrorMessage("Please enter who the report was sent to ('Report sent to').");
         return;
       }
@@ -204,7 +203,7 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
       status: initialStatus,
       ...(isReportSent
         ? {
-            report_sent_to: reportSentTo.trim(),
+            report_sent_to: resolvedReportTo,
             report_sent_branch: resolvedReportBranch,
           }
         : {}),
@@ -554,12 +553,14 @@ export const QuickAddLeadModal: React.FC<QuickAddLeadModalProps> = ({
                   idPrefix: 'quick-lead',
                   compact: true,
                   required: true,
-                  reportSentTo,
-                  onChangeReportSentTo: setReportSentTo,
-                  reportSentBranchSelect,
-                  onChangeReportSentBranchSelect: setReportSentBranchSelect,
-                  reportSentBranchCustom,
-                  onChangeReportSentBranchCustom: setReportSentBranchCustom,
+                  reportSentToSelect: reportMeta.reportSentToSelect,
+                  onChangeReportSentToSelect: reportMeta.setReportSentToSelect,
+                  reportSentToCustom: reportMeta.reportSentToCustom,
+                  onChangeReportSentToCustom: reportMeta.setReportSentToCustom,
+                  reportSentBranchSelect: reportMeta.reportSentBranchSelect,
+                  onChangeReportSentBranchSelect: reportMeta.setReportSentBranchSelect,
+                  reportSentBranchCustom: reportMeta.reportSentBranchCustom,
+                  onChangeReportSentBranchCustom: reportMeta.setReportSentBranchCustom,
                 })}
 
               {canAssignOthers && (

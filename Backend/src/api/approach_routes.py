@@ -47,6 +47,8 @@ _DEEPAK_TEST_NAMES = ("deepak naidu",)
 _EMO_TRANS_SUBSTRING = "emo trans"
 _DEEPAK_EMO_CLEANUP_DONE = False
 _DEEPAK_EMO_CLEANUP_LOCK = threading.Lock()
+_BRANCH_BACKFILL_DONE = False
+_BRANCH_BACKFILL_LOCK = threading.Lock()
 
 
 def _is_s3_not_found(err: Exception) -> bool:
@@ -350,6 +352,7 @@ def get_bulk_statuses(
     """
     user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
     _run_deepak_emo_cleanup_once()
+    _run_branch_backfill_once()
     is_admin = _is_admin_caller(user)
     caller_email = str(user.get("sub") or "").strip().lower()
     clean_entity_ids = [eid.strip() for eid in (entity_ids or []) if eid and eid.strip()][:200]
@@ -865,6 +868,7 @@ def get_entity_approach_history(
     """
     user = _authorize_approach_access(entity_type, authorization, x_device_fingerprint, Permission.VIEW_LEADS)
     _run_deepak_emo_cleanup_once()
+    _run_branch_backfill_once()
     is_admin = _is_admin_caller(user)
     caller_email = str(user.get("sub") or "").strip().lower()
 
@@ -1039,6 +1043,21 @@ def _sync_to_lead_tracker(
         clean_sent_to = (report_sent_to or "").strip() or None
         clean_sent_branch = (report_sent_branch or "").strip() or None
 
+        from src.api.lead_tracker_seeder import (
+            resolve_coordinator_branch,
+            resolve_report_sent_branch_for_assignee,
+            resolve_unique_assignee_for_report_branch,
+        )
+
+        if clean_sent_to:
+            mapped_sent_branch = resolve_report_sent_branch_for_assignee(clean_sent_to, clean_sent_branch)
+            if mapped_sent_branch:
+                clean_sent_branch = mapped_sent_branch
+        elif clean_sent_branch:
+            clean_sent_to = resolve_unique_assignee_for_report_branch(clean_sent_branch)
+
+        owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai"
+
         from src.api.relational_store import bool_literal
         from src.api.relational_store import fetch_all as store_fetch_all
 
@@ -1120,7 +1139,7 @@ def _sync_to_lead_tracker(
                     "country": resolved_country,
                     "report_sent_to": clean_sent_to,
                     "report_sent_branch": clean_sent_branch,
-                    "branch": "Mumbai",
+                    "branch": owner_branch,
                     "history": [
                         {
                             "author_name": user_name,
@@ -1380,6 +1399,184 @@ def _run_deepak_emo_cleanup_once(db_path: Path | None = None) -> None:
             logger.warning("Deepak EMO Trans cleanup notice: %s", err)
 
 
+def _run_branch_backfill_once(db_path: Path | None = None) -> None:
+    global _BRANCH_BACKFILL_DONE
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    if _BRANCH_BACKFILL_DONE:
+        return
+    with _BRANCH_BACKFILL_LOCK:
+        if _BRANCH_BACKFILL_DONE:
+            return
+        try:
+            updated = backfill_branch_from_assignee_and_logs(db_path=db_path)
+            if updated:
+                logger.info("Backfilled branch metadata on %d historical records", updated)
+            _BRANCH_BACKFILL_DONE = True
+        except Exception as err:
+            logger.warning("Branch backfill notice: %s", err)
+
+
+def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) -> int:
+    """Idempotently aligns historical approach log and tracker branches with assignee/coordinator branches."""
+    from src.api.dsql_client import execute_dsql_query, is_dsql_enabled, run_dsql_transaction
+    from src.api.lead_tracker_db import _DB_LOCK, backup_db_to_s3, get_db_connection
+    from src.api.lead_tracker_seeder import (
+        resolve_coordinator_branch,
+        resolve_report_sent_branch_for_assignee,
+        resolve_unique_assignee_for_report_branch,
+    )
+    from src.api.relational_store import bool_literal
+
+    def _compute_sent_patch(sent_to: Any, sent_branch: Any) -> dict[str, str]:
+        clean_to = str(sent_to or "").strip()
+        clean_br = str(sent_branch or "").strip()
+        patch: dict[str, str] = {}
+        if clean_to:
+            mapped_br = resolve_report_sent_branch_for_assignee(clean_to, clean_br)
+            if mapped_br and clean_br.lower() != mapped_br.lower():
+                patch["report_sent_branch"] = mapped_br
+        elif clean_br:
+            unique_to = resolve_unique_assignee_for_report_branch(clean_br)
+            if unique_to:
+                patch["report_sent_to"] = unique_to
+        return patch
+
+    if db_path is None and is_dsql_enabled():
+        now_iso = datetime.now(UTC).isoformat()
+        log_rows = execute_dsql_query(
+            """
+            SELECT id, report_sent_to, report_sent_branch
+            FROM prospect_approach_logs
+            WHERE COALESCE(TRIM(report_sent_to), '') != ''
+               OR COALESCE(TRIM(report_sent_branch), '') != ''
+            """,
+            fetch_all=True,
+        ) or []
+        log_updates: list[tuple[str, dict[str, str]]] = []
+        for r in log_rows:
+            patch = _compute_sent_patch(r.get("report_sent_to"), r.get("report_sent_branch"))
+            if patch:
+                log_updates.append((str(r["id"]), patch))
+
+        tracker_rows = execute_dsql_query(
+            f"""
+            SELECT id, branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
+            FROM lead_tracker_items
+            WHERE is_archived = {bool_literal(False, use_dsql=True)}
+            """,
+            fetch_all=True,
+        ) or []
+        tracker_updates: list[tuple[str, dict[str, str]]] = []
+        for r in tracker_rows:
+            patch = _compute_sent_patch(r.get("report_sent_to"), r.get("report_sent_branch"))
+            owner_br = resolve_coordinator_branch(r.get("assigned_to"), r.get("assigned_to_email"))
+            curr_br = str(r.get("branch") or "").strip()
+            if owner_br and curr_br.lower() != owner_br.lower():
+                patch["branch"] = owner_br
+            if patch:
+                tracker_updates.append((str(r["id"]), patch))
+
+        if not log_updates and not tracker_updates:
+            return 0
+
+        updated_total = 0
+        chunk_size = 20
+
+        for start in range(0, len(log_updates), chunk_size):
+            batch = log_updates[start : start + chunk_size]
+
+            def _tx_logs(tx: Any, ops: list[tuple[str, dict[str, str]]] = batch) -> int:
+                cnt = 0
+                for rid, patch in ops:
+                    sets = [f"{col} = ?" for col in patch]
+                    tx.execute(
+                        f"UPDATE prospect_approach_logs SET {', '.join(sets)} WHERE id = ?",
+                        (*patch.values(), rid),
+                    )
+                    cnt += 1
+                return cnt
+
+            updated_total += int(run_dsql_transaction(_tx_logs))
+
+        for start in range(0, len(tracker_updates), chunk_size):
+            batch = tracker_updates[start : start + chunk_size]
+
+            def _tx_items(tx: Any, ops: list[tuple[str, dict[str, str]]] = batch) -> int:
+                cnt = 0
+                for rid, patch in ops:
+                    sets = [f"{col} = ?" for col in patch] + ["updated_at = ?"]
+                    tx.execute(
+                        f"UPDATE lead_tracker_items SET {', '.join(sets)} WHERE id = ?",
+                        (*patch.values(), now_iso, rid),
+                    )
+                    cnt += 1
+                return cnt
+
+            updated_total += int(run_dsql_transaction(_tx_items))
+
+        return updated_total
+
+    updated_json = 0
+    with _FILE_LOCK:
+        data = load_approach_data()
+        changed_json = False
+        for ent in data.get("entities", {}).values():
+            for log in ent.get("logs") or []:
+                patch = _compute_sent_patch(log.get("report_sent_to"), log.get("report_sent_branch"))
+                if patch:
+                    log.update(patch)
+                    changed_json = True
+                    updated_json += 1
+        if changed_json:
+            save_approach_data(data, force_s3=True)
+
+    updated_sqlite = 0
+    now_iso = datetime.now(UTC).isoformat()
+    with _DB_LOCK:
+        conn = get_db_connection(db_path)
+        try:
+            has_items = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lead_tracker_items'"
+            ).fetchone()
+            if has_items:
+                rows = conn.execute(
+                    """
+                    SELECT id, branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
+                    FROM lead_tracker_items
+                    WHERE is_archived = 0
+                    """
+                ).fetchall()
+                updates: list[tuple[str, dict[str, str]]] = []
+                for r in rows:
+                    patch = _compute_sent_patch(r["report_sent_to"], r["report_sent_branch"])
+                    owner_br = resolve_coordinator_branch(r["assigned_to"], r["assigned_to_email"])
+                    curr_br = str(r["branch"] or "").strip()
+                    if owner_br and curr_br.lower() != owner_br.lower():
+                        patch["branch"] = owner_br
+                    if patch:
+                        updates.append((str(r["id"]), patch))
+                if updates:
+                    with conn:
+                        for rid, patch in updates:
+                            sets = [f"{col} = ?" for col in patch] + ["updated_at = ?"]
+                            conn.execute(
+                                f"UPDATE lead_tracker_items SET {', '.join(sets)} WHERE id = ?",
+                                (*patch.values(), now_iso, rid),
+                            )
+                            updated_sqlite += 1
+        finally:
+            conn.close()
+
+    if updated_sqlite > 0 and db_path is None:
+        try:
+            backup_db_to_s3()
+        except Exception as err:
+            logger.debug("SQLite S3 backup notice after branch backfill: %s", err)
+
+    return updated_json + updated_sqlite
+
+
 def seed_snehal_phase2_approach_logs_if_missing() -> int:
     """Idempotently seed Snehal Birje's Phase 2 sheet remarks into Aurora DSQL approach logs."""
     from src.api.dsql_client import execute_dsql_query, is_dsql_enabled
@@ -1443,7 +1640,12 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
         resolve_entity_country,
         update_lead,
     )
-    from src.api.lead_tracker_seeder import SALES_REP_EMAILS
+    from src.api.lead_tracker_seeder import (
+        SALES_REP_EMAILS,
+        resolve_coordinator_branch,
+        resolve_report_sent_branch_for_assignee,
+        resolve_unique_assignee_for_report_branch,
+    )
     from src.api.relational_store import bool_literal
     from src.api.relational_store import fetch_all as store_fetch_all
 
@@ -1624,6 +1826,15 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 created_count += 1
             continue
         deterministic_id = f"trk_{uuid.uuid5(uuid.NAMESPACE_DNS, f'tracker-backfill:{et}:{eid}:{u_email}').hex[:12]}"
+        backfill_sent_to = entry.get("report_sent_to")
+        backfill_sent_branch = entry.get("report_sent_branch")
+        if backfill_sent_to:
+            mapped_sb = resolve_report_sent_branch_for_assignee(backfill_sent_to, backfill_sent_branch)
+            if mapped_sb:
+                backfill_sent_branch = mapped_sb
+        elif backfill_sent_branch:
+            backfill_sent_to = resolve_unique_assignee_for_report_branch(backfill_sent_branch)
+
         created_lead = create_lead(
             lead_data={
                 "id": deterministic_id,
@@ -1636,9 +1847,9 @@ def backfill_missing_per_user_tracker_rows(db_path: Path | None = None) -> int:
                 "linked_entity_type": et,
                 "linked_entity_id": eid,
                 "country": resolve_entity_country(et, eid, clean_company),
-                "report_sent_to": entry.get("report_sent_to"),
-                "report_sent_branch": entry.get("report_sent_branch"),
-                "branch": "Mumbai",
+                "report_sent_to": backfill_sent_to,
+                "report_sent_branch": backfill_sent_branch,
+                "branch": resolve_coordinator_branch(entry["user_name"], u_email) or "Mumbai",
                 "history": [
                     {
                         "author_name": entry["user_name"],

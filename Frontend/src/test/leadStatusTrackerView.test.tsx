@@ -1134,20 +1134,31 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       await flush();
       expect(patchPayload).toBeNull();
 
-      // Fill Report sent to & Other -> custom branch + submit
-      const sentToInput = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-to')[0];
+      // Fill Report sent to (Other -> custom) & Other -> custom branch + submit
+      const sentToSelect = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-to')[0];
       const sentBranchSelect = findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-branch')[0];
-      expect(sentToInput).toBeDefined();
+      expect(sentToSelect).toBeDefined();
       expect(sentBranchSelect).toBeDefined();
-      sentToInput.props.onChange({ target: { value: 'Ahmet Yilmaz' } });
+      // Custom recipient input must NOT appear until Other is chosen
+      expect(
+        findElements(drawer.getTree(), (el) => el.props?.id === 'drawer-report-sent-to-custom').length
+      ).toBe(0);
+
+      sentToSelect.props.onChange({ target: { value: 'Other' } });
       sentBranchSelect.props.onChange({ target: { value: 'Other' } });
       await flush();
 
+      const customToInput = findElements(
+        drawer.getTree(),
+        (el) => el.props?.id === 'drawer-report-sent-to-custom'
+      )[0];
       const customBranchInput = findElements(
         drawer.getTree(),
         (el) => el.props?.id === 'drawer-report-sent-branch-custom'
       )[0];
+      expect(customToInput).toBeDefined();
       expect(customBranchInput).toBeDefined();
+      customToInput.props.onChange({ target: { value: 'Ahmet Yilmaz' } });
       customBranchInput.props.onChange({ target: { value: 'Vizag Desk' } });
       await flush();
 
@@ -1455,15 +1466,18 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       ]);
     });
 
-    it('auto-fills branch <-> assignee bidirectionally in ReportRecipientBranchFields, Drawer, QuickAdd, and LogApproachModal', async () => {
+    it('auto-fills branch <-> assignee bidirectionally in ReportRecipientBranchFields without showing an extra textbox unless Other is selected', async () => {
       const Harness: React.FC = () => {
-        const [to, setTo] = React.useState('');
+        const [toSelect, setToSelect] = React.useState('');
+        const [toCustom, setToCustom] = React.useState('');
         const [branch, setBranch] = React.useState('');
         const [custom, setCustom] = React.useState('');
         return renderReportRecipientBranchFields({
           idPrefix: 'test-bidir',
-          reportSentTo: to,
-          onChangeReportSentTo: setTo,
+          reportSentToSelect: toSelect,
+          onChangeReportSentToSelect: setToSelect,
+          reportSentToCustom: toCustom,
+          onChangeReportSentToCustom: setToCustom,
           reportSentBranchSelect: branch,
           onChangeReportSentBranchSelect: setBranch,
           reportSentBranchCustom: custom,
@@ -1475,40 +1489,46 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       const getBranchSelect = () =>
         findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-branch')[0];
       const getAssigneeSelect = () =>
-        findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-assignee')[0];
-      const getToInput = () =>
         findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-to')[0];
+      const getCustomToInput = () =>
+        findElements(harness.getTree(), (el) => el.props?.id === 'test-bidir-report-sent-to-custom')[0];
+
+      // Initially no custom textbox is rendered below the dropdown
+      expect(getCustomToInput()).toBeUndefined();
 
       // 1. Selecting Branch 'Brazil' auto-fills Assignee 'Alexander'
       getBranchSelect().props.onChange({ target: { value: 'Brazil' } });
       await flush();
-      expect(getToInput().props.value).toBe('Alexander');
       expect(getAssigneeSelect().props.value).toBe('Alexander');
+      expect(getCustomToInput()).toBeUndefined();
 
       // 2. Selecting Assignee 'Hetal Shah' auto-fills Branch 'Ahmedabad'
       getAssigneeSelect().props.onChange({ target: { value: 'Hetal Shah' } });
       await flush();
-      expect(getToInput().props.value).toBe('Hetal Shah');
+      expect(getAssigneeSelect().props.value).toBe('Hetal Shah');
       expect(getBranchSelect().props.value).toBe('Ahmedabad');
 
-      // 3. Typing known employee name or email auto-fills Branch ('Mumbai - Perishables')
-      getToInput().props.onChange({ target: { value: 'Irfan Buran Shaikh' } });
+      // 3. Selecting Assignee 'Irfan Buran Shaikh' auto-fills Branch 'Mumbai - Perishables'
+      getAssigneeSelect().props.onChange({ target: { value: 'Irfan Buran Shaikh' } });
       await flush();
       expect(getBranchSelect().props.value).toBe('Mumbai - Perishables');
 
-      // 4. Switching to multi-rep 'Mumbai' clears stale out-of-branch employee while keeping custom external names
+      // 4. Switching to multi-rep 'Mumbai' clears stale out-of-branch employee while keeping 'Other' external names
       getBranchSelect().props.onChange({ target: { value: 'Mumbai' } });
       await flush();
-      expect(getToInput().props.value).toBe('');
+      expect(getAssigneeSelect().props.value).toBe('');
 
-      getToInput().props.onChange({ target: { value: 'External Client Roberto' } });
+      getAssigneeSelect().props.onChange({ target: { value: 'Other' } });
+      await flush();
+      expect(getCustomToInput()).toBeDefined();
+      getCustomToInput().props.onChange({ target: { value: 'External Client Roberto' } });
       await flush();
       getBranchSelect().props.onChange({ target: { value: 'Other' } });
       await flush();
-      expect(getToInput().props.value).toBe('External Client Roberto');
+      expect(getCustomToInput().props.value).toBe('External Client Roberto');
       harness.unmount();
 
-      // Verify LogApproachModal renders the bidirectional assignee control
+      // Verify LogApproachModal renders the clean single dropdown without permanent textbox
       const approachHtml = renderToString(
         <ToastProvider>
           <LogApproachModal
@@ -1521,7 +1541,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
           />
         </ToastProvider>
       );
-      expect(approachHtml).toContain('id="approach-report-sent-assignee"');
+      expect(approachHtml).toContain('id="approach-report-sent-to"');
+      expect(approachHtml).not.toContain('id="approach-report-sent-to-custom"');
       expect(approachHtml).toContain('Alexander');
 
       const quickHtml = renderToString(

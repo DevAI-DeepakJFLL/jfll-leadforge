@@ -20,7 +20,10 @@ import {
 } from '@/types/approachLog';
 import { logApproachActivity } from '@/services/approachLogService';
 import { getStoredSession } from '@/services/authService';
-import { renderReportRecipientBranchFields } from '@/components/tracker/ReportRecipientBranchFields';
+import {
+  renderReportRecipientBranchFields,
+  useReportRecipientBranch,
+} from '@/components/tracker/ReportRecipientBranchFields';
 import { useToast } from '@/components/ui';
 import { SalesStatusBadge } from './SalesStatusBadge';
 
@@ -48,9 +51,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
 
   const [selectedStatus, setSelectedStatus] = useState<SalesStatus>(currentStatus);
   const [note, setNote] = useState('');
-  const [reportSentTo, setReportSentTo] = useState('');
-  const [reportSentBranchSelect, setReportSentBranchSelect] = useState('');
-  const [reportSentBranchCustom, setReportSentBranchCustom] = useState('');
+  const reportMeta = useReportRecipientBranch();
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -59,9 +60,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
     if (isOpen) {
       setSelectedStatus(currentStatus);
       setNote('');
-      setReportSentTo('');
-      setReportSentBranchSelect('');
-      setReportSentBranchCustom('');
+      reportMeta.reset();
       setErrorMessage(null);
     }
   }, [isOpen, currentStatus]);
@@ -85,8 +84,8 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
   const isMandatoryStatus = MANDATORY_NOTE_STATUSES.has(selectedStatus);
   const isNoteRequired = isBackward || isMandatoryStatus;
   const isReportSent = selectedStatus === 'Report Sent';
-  const resolvedReportBranch =
-    reportSentBranchSelect === 'Other' ? reportSentBranchCustom.trim() : reportSentBranchSelect.trim();
+  const resolvedReportTo = reportMeta.resolvedReportTo;
+  const resolvedReportBranch = reportMeta.resolvedReportBranch;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -103,7 +102,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
     }
 
     if (isReportSent) {
-      if (!reportSentTo.trim()) {
+      if (!resolvedReportTo) {
         setErrorMessage("Please enter who the report was sent to ('Report sent to').");
         return;
       }
@@ -132,7 +131,7 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
         company_name: companyName,
         ...(isReportSent
           ? {
-              report_sent_to: reportSentTo.trim(),
+              report_sent_to: resolvedReportTo,
               report_sent_branch: resolvedReportBranch,
             }
           : {}),
@@ -263,12 +262,14 @@ export const LogApproachModal: React.FC<LogApproachModalProps> = ({
             renderReportRecipientBranchFields({
               idPrefix: 'approach',
               required: true,
-              reportSentTo,
-              onChangeReportSentTo: setReportSentTo,
-              reportSentBranchSelect,
-              onChangeReportSentBranchSelect: setReportSentBranchSelect,
-              reportSentBranchCustom,
-              onChangeReportSentBranchCustom: setReportSentBranchCustom,
+              reportSentToSelect: reportMeta.reportSentToSelect,
+              onChangeReportSentToSelect: reportMeta.setReportSentToSelect,
+              reportSentToCustom: reportMeta.reportSentToCustom,
+              onChangeReportSentToCustom: reportMeta.setReportSentToCustom,
+              reportSentBranchSelect: reportMeta.reportSentBranchSelect,
+              onChangeReportSentBranchSelect: reportMeta.setReportSentBranchSelect,
+              reportSentBranchCustom: reportMeta.reportSentBranchCustom,
+              onChangeReportSentBranchCustom: reportMeta.setReportSentBranchCustom,
             })}
 
           {/* Note Field */}

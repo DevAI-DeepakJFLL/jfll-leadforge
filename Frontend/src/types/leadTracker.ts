@@ -300,6 +300,27 @@ export function resolveUniqueAssigneeForBranch(branch: string | null | undefined
   return matches.length === 1 ? matches[0].name : null;
 }
 
+export function splitReportRecipient(val?: string | null): { select: string; custom: string } {
+  const clean = (val || '').trim();
+  if (!clean) return { select: '', custom: '' };
+  const lower = clean.toLowerCase();
+  const match = JET_FREIGHT_REPORT_DIRECTORY.find(
+    (entry) =>
+      entry.name.toLowerCase() === lower || (entry.email && entry.email.toLowerCase() === lower)
+  );
+  if (match) return { select: match.name, custom: '' };
+  return { select: 'Other', custom: clean };
+}
+
+export function splitReportBranch(val?: string | null): { select: string; custom: string } {
+  const clean = (val || '').trim();
+  if (!clean) return { select: '', custom: '' };
+  if (JET_FREIGHT_REPORT_BRANCHES.includes(clean) && clean !== 'Other') {
+    return { select: clean, custom: '' };
+  }
+  return { select: 'Other', custom: clean };
+}
+
 export type TrackerFollowupStatus = 'overdue' | 'due_today' | 'upcoming' | 'none';
 
 export type RateValidityStatus = 'valid' | 'expiring_soon' | 'expired' | 'none';

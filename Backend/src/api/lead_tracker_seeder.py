@@ -47,6 +47,100 @@ SALES_REP_EMAILS: dict[str, str] = {
     "alexander": "alexander@jfll.com",
 }
 
+# Authoritative Report Sent To -> Branch map from Phase2/employee_details_table.md + Alexander (Brazil)
+REPORT_ASSIGNEE_BRANCH_BY_KEY: dict[str, str] = {
+    "sidhartha charan jana": "Delhi NCR",
+    "sidhartha.jana@jfll.com": "Delhi NCR",
+    "mohnish sunil arora": "Mumbai",
+    "mohnish.arora@jfll.com": "Mumbai",
+    "hetal shah": "Ahmedabad",
+    "hetal.shah@jfll.com": "Ahmedabad",
+    "avinash kumar kaswan": "Hyderabad",
+    "avinash.kaswan@jfll.com": "Hyderabad",
+    "samuel prabhu kumar w": "Bengaluru",
+    "samuel.prabhu@jfll.com": "Bengaluru",
+    "jayanthra rao ls": "Bengaluru",
+    "jay@jfll.com": "Bengaluru",
+    "ranjith kaniyil": "Calicut",
+    "ranjith.kaniyil@jfll.com": "Calicut",
+    "edward dsouza": "Mumbai",
+    "edward.dsouza@jfll.com": "Mumbai",
+    "narendra gupta": "Mumbai",
+    "narendra.gupta@jfll.com": "Mumbai",
+    "parag mehta": "Mumbai",
+    "parag.mehta@jfll.com": "Mumbai",
+    "irfan buran shaikh": "Mumbai - Perishables",
+    "irfan.shaikh@jfll.com": "Mumbai - Perishables",
+    "sweety lalitkumar soni": "Mumbai",
+    "sweety.soni@jfll.com": "Mumbai",
+    "alexander": "Brazil",
+    "alexander@jfll.com": "Brazil",
+}
+
+# Full coordinator/assignee branch ownership map (preserves legacy short names from Excel seeder)
+COORDINATOR_BRANCH_BY_KEY: dict[str, str] = {
+    **REPORT_ASSIGNEE_BRANCH_BY_KEY,
+    "snehal birje": "Mumbai",
+    "snehal.birje@jfll.com": "Mumbai",
+    "akash dhara": "Mumbai",
+    "akash.dhara@jfll.com": "Mumbai",
+    "deepak naidu": "Mumbai",
+    "deepak@jfll.com": "Mumbai",
+    "deepak.naidu@jfll.com": "Mumbai",
+    "tyra theknath": "Mumbai",
+    "tyra.theknath@jfll.com": "Mumbai",
+}
+
+UNIQUE_ASSIGNEE_BY_REPORT_BRANCH: dict[str, str] = {
+    "delhi ncr": "Sidhartha Charan Jana",
+    "new delhi branch": "Sidhartha Charan Jana",
+    "ahmedabad": "Hetal Shah",
+    "ahmedabad branch": "Hetal Shah",
+    "hyderabad": "Avinash Kumar Kaswan",
+    "hyderabad branch": "Avinash Kumar Kaswan",
+    "chennai": "Avinash Kumar Kaswan",
+    "calicut": "Ranjith Kaniyil",
+    "calicut branch": "Ranjith Kaniyil",
+    "mumbai - perishables": "Irfan Buran Shaikh",
+    "mumbai branch - perishables": "Irfan Buran Shaikh",
+    "brazil": "Alexander",
+    "brazil region": "Alexander",
+}
+
+
+def resolve_coordinator_branch(name: str | None, email: str | None = None) -> str | None:
+    """Resolve canonical branch for a known sales coordinator or directory employee."""
+    for candidate in (email, name):
+        clean = (candidate or "").strip().lower()
+        if clean and clean in COORDINATOR_BRANCH_BY_KEY:
+            return COORDINATOR_BRANCH_BY_KEY[clean]
+    return None
+
+
+def resolve_report_sent_branch_for_assignee(
+    assignee: str | None,
+    current_branch: str | None = None,
+) -> str | None:
+    """Resolve report_sent_branch for a directory recipient, preserving Avinash's Chennai cadence."""
+    clean = (assignee or "").strip().lower()
+    if not clean:
+        return None
+    mapped = REPORT_ASSIGNEE_BRANCH_BY_KEY.get(clean)
+    if not mapped:
+        return None
+    curr_clean = (current_branch or "").strip()
+    if clean in ("avinash kumar kaswan", "avinash.kaswan@jfll.com") and curr_clean.lower() == "chennai":
+        return "Chennai"
+    return mapped
+
+
+def resolve_unique_assignee_for_report_branch(branch: str | None) -> str | None:
+    """Return the unique report assignee name when a branch maps 1-to-1."""
+    clean = (branch or "").strip().lower()
+    if not clean:
+        return None
+    return UNIQUE_ASSIGNEE_BY_REPORT_BRANCH.get(clean)
+
 
 def find_default_excel_path() -> Path | None:
     """Find Phase2/Lead_Tracker.xlsx using standard repository search paths."""
