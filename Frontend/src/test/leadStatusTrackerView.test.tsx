@@ -29,6 +29,8 @@ import {
   LeadTrackerItem,
   resolveReportBranchForAssignee,
   resolveUniqueAssigneeForBranch,
+  splitReportBranch,
+  splitReportRecipient,
 } from '@/types/leadTracker';
 
 describe('Lead Status Tracker (Phase 2) Component Suite', () => {
@@ -1549,6 +1551,15 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
         <QuickAddLeadModal isOpen={true} onClose={() => {}} />
       );
       expect(quickHtml).toContain('Quick');
+
+      // Short/variant employee names and legacy branch strings normalize cleanly for UI dropdowns
+      expect(splitReportRecipient('Hetal')).toEqual({ select: 'Hetal Shah', custom: '' });
+      expect(splitReportRecipient('Sidharth')).toEqual({ select: 'Sidhartha Charan Jana', custom: '' });
+      expect(splitReportRecipient('Jay')).toEqual({ select: 'Jayanthra Rao LS', custom: '' });
+      expect(splitReportRecipient('Maira Carrara')).toEqual({ select: 'Other', custom: 'Maira Carrara' });
+      expect(splitReportBranch('Delhi')).toEqual({ select: 'Delhi NCR', custom: '' });
+      expect(splitReportBranch('Bangalore')).toEqual({ select: 'Bengaluru', custom: '' });
+      expect(resolveReportBranchForAssignee('Irfan')).toBe('Mumbai - Perishables');
     });
   });
 });

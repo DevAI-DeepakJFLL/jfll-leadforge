@@ -1044,16 +1044,24 @@ def _sync_to_lead_tracker(
         clean_sent_branch = (report_sent_branch or "").strip() or None
 
         from src.api.lead_tracker_seeder import (
+            normalize_report_branch,
             resolve_coordinator_branch,
+            resolve_report_assignee_canonical,
             resolve_report_sent_branch_for_assignee,
             resolve_unique_assignee_for_report_branch,
         )
 
         if clean_sent_to:
-            mapped_sent_branch = resolve_report_sent_branch_for_assignee(clean_sent_to, clean_sent_branch)
-            if mapped_sent_branch:
-                clean_sent_branch = mapped_sent_branch
+            canonical_pair = resolve_report_assignee_canonical(clean_sent_to)
+            if canonical_pair:
+                clean_sent_to = canonical_pair[0]
+                mapped_sent_branch = resolve_report_sent_branch_for_assignee(clean_sent_to, clean_sent_branch)
+                if mapped_sent_branch:
+                    clean_sent_branch = mapped_sent_branch
+            elif clean_sent_branch:
+                clean_sent_branch = normalize_report_branch(clean_sent_branch)
         elif clean_sent_branch:
+            clean_sent_branch = normalize_report_branch(clean_sent_branch)
             clean_sent_to = resolve_unique_assignee_for_report_branch(clean_sent_branch)
 
         owner_branch = resolve_coordinator_branch(user_name, user_email) or "Mumbai"
@@ -1422,7 +1430,9 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
     from src.api.dsql_client import execute_dsql_query, is_dsql_enabled, run_dsql_transaction
     from src.api.lead_tracker_db import _DB_LOCK, backup_db_to_s3, get_db_connection
     from src.api.lead_tracker_seeder import (
+        normalize_report_branch,
         resolve_coordinator_branch,
+        resolve_report_assignee_canonical,
         resolve_report_sent_branch_for_assignee,
         resolve_unique_assignee_for_report_branch,
     )
@@ -1431,13 +1441,23 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
     def _compute_sent_patch(sent_to: Any, sent_branch: Any) -> dict[str, str]:
         clean_to = str(sent_to or "").strip()
         clean_br = str(sent_branch or "").strip()
+        norm_br = normalize_report_branch(clean_br) or ""
         patch: dict[str, str] = {}
         if clean_to:
-            mapped_br = resolve_report_sent_branch_for_assignee(clean_to, clean_br)
-            if mapped_br and clean_br.lower() != mapped_br.lower():
-                patch["report_sent_branch"] = mapped_br
-        elif clean_br:
-            unique_to = resolve_unique_assignee_for_report_branch(clean_br)
+            canonical_pair = resolve_report_assignee_canonical(clean_to)
+            if canonical_pair:
+                canonical_name = canonical_pair[0]
+                if clean_to != canonical_name:
+                    patch["report_sent_to"] = canonical_name
+                mapped_br = resolve_report_sent_branch_for_assignee(canonical_name, norm_br)
+                if mapped_br and clean_br != mapped_br:
+                    patch["report_sent_branch"] = mapped_br
+            elif norm_br and clean_br != norm_br:
+                patch["report_sent_branch"] = norm_br
+        elif norm_br:
+            if clean_br != norm_br:
+                patch["report_sent_branch"] = norm_br
+            unique_to = resolve_unique_assignee_for_report_branch(norm_br)
             if unique_to:
                 patch["report_sent_to"] = unique_to
         return patch

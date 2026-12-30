@@ -1830,6 +1830,91 @@ def test_backfill_branch_from_assignee_and_logs_in_json_and_sqlite(clean_approac
     assert alex_rows[0]["branch"] == "Brazil"
 
 
+def test_backfill_normalizes_short_team_names_and_legacy_branches(monkeypatch):
+    """Normalizes short employee names, variant spellings, and legacy branch names while leaving client contacts intact."""
+    import sqlite3
+
+    from src.api import dsql_client
+    from src.api.approach_routes import backfill_branch_from_assignee_and_logs
+    from src.api.dsql_schema import init_dsql_tables
+
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    init_dsql_tables(conn)
+    monkeypatch.setattr(dsql_client, "is_dsql_enabled", lambda: True)
+    monkeypatch.setattr(dsql_client, "get_connection", lambda: conn)
+
+    try:
+        conn.executemany(
+            """
+            INSERT INTO prospect_approach_logs (
+                id, entity_type, entity_id, company_name, action, status, note,
+                report_sent_to, report_sent_branch, logged_by, logged_by_email, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("va-1", "datamyne", "dm-v1", "COMP V1", "Sent report", "Report Sent", "", "Hetal", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:00:00+00:00"),
+                ("va-2", "datamyne", "dm-v2", "COMP V2", "Sent report", "Report Sent", "", "Sidharth", "Delhi", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:05:00+00:00"),
+                ("va-3", "datamyne", "dm-v3", "COMP V3", "Sent report", "Report Sent", "", "Irfan", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:10:00+00:00"),
+                ("va-4", "datamyne", "dm-v4", "COMP V4", "Sent report", "Report Sent", "", "", "Delhi", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:15:00+00:00"),
+                ("va-5", "datamyne", "dm-v5", "COMP V5", "Sent report", "Report Sent", "", "Jay", "Bangalore", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:20:00+00:00"),
+                ("va-6", "datamyne", "dm-v6", "COMP V6", "Sent report", "Report Sent", "", "Maira Carrara", "Delhi", "Snehal Birje", "snehal.birje@jfll.com", "2026-12-28T10:25:00+00:00"),
+            ],
+        )
+        conn.executemany(
+            """
+            INSERT INTO lead_tracker_items (
+                id, company_name, branch, assigned_to, assigned_to_email, status,
+                transport_mode, routing_type, linked_entity_type, linked_entity_id,
+                report_sent_to, report_sent_branch, created_at, updated_at, is_archived
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                ("tv-1", "COMP V1", "Mumbai", "Hetal", "", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-v1", "Parag", "Ahmedabad Branch", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+                ("tv-2", "COMP V2", "Delhi", "Sidhartha", "", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-v2", "", "Bangalore", "2026-12-28T10:05:00+00:00", "2026-12-28T10:05:00+00:00", False),
+                ("tv-3", "COMP V3", "Mumbai", "Snehal Birje", "snehal.birje@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-v3", "Maira Carrara", "New Delhi", "2026-12-28T10:25:00+00:00", "2026-12-28T10:25:00+00:00", False),
+            ],
+        )
+        conn.commit()
+
+        updated = backfill_branch_from_assignee_and_logs(db_path=None)
+        assert updated > 0
+        assert backfill_branch_from_assignee_and_logs(db_path=None) == 0
+
+        logs = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, report_sent_to, report_sent_branch FROM prospect_approach_logs").fetchall()
+        }
+        assert logs["va-1"]["report_sent_to"] == "Hetal Shah"
+        assert logs["va-1"]["report_sent_branch"] == "Ahmedabad"
+        assert logs["va-2"]["report_sent_to"] == "Sidhartha Charan Jana"
+        assert logs["va-2"]["report_sent_branch"] == "Delhi NCR"
+        assert logs["va-3"]["report_sent_to"] == "Irfan Buran Shaikh"
+        assert logs["va-3"]["report_sent_branch"] == "Mumbai - Perishables"
+        assert logs["va-4"]["report_sent_to"] == "Sidhartha Charan Jana"
+        assert logs["va-4"]["report_sent_branch"] == "Delhi NCR"
+        assert logs["va-5"]["report_sent_to"] == "Jayanthra Rao LS"
+        assert logs["va-5"]["report_sent_branch"] == "Bengaluru"
+        # External client contact preserved; legacy branch label normalized
+        assert logs["va-6"]["report_sent_to"] == "Maira Carrara"
+        assert logs["va-6"]["report_sent_branch"] == "Delhi NCR"
+
+        items = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
+        }
+        assert items["tv-1"]["branch"] == "Ahmedabad"
+        assert items["tv-1"]["report_sent_to"] == "Parag Mehta"
+        assert items["tv-1"]["report_sent_branch"] == "Mumbai"
+        assert items["tv-2"]["branch"] == "Delhi NCR"
+        assert items["tv-2"]["report_sent_branch"] == "Bengaluru"
+        assert items["tv-3"]["report_sent_to"] == "Maira Carrara"
+        assert items["tv-3"]["report_sent_branch"] == "Delhi NCR"
+    finally:
+        conn.close()
+
+
+
 
 
 

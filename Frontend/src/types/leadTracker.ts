@@ -151,6 +151,7 @@ export interface ReportBranchDirectoryEntry {
   phone?: string;
   branchLabel: string;
   branch: string;
+  secondaryBranches?: readonly string[];
   cadre?: string;
   aliases?: readonly string[];
 }
@@ -164,6 +165,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'New Delhi Branch',
     branch: 'Delhi NCR',
     cadre: 'Vice President',
+    aliases: ['Sidhartha Jana', 'Sidharth Jana', 'Sidhartha', 'Sidharth'],
   },
   {
     employeeCode: 'JFL203',
@@ -173,6 +175,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch',
     branch: 'Mumbai',
     cadre: 'Associate Vice President',
+    aliases: ['Mohnish Arora', 'Mohnish'],
   },
   {
     employeeCode: 'JFL1001',
@@ -182,6 +185,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Ahmedabad Branch',
     branch: 'Ahmedabad',
     cadre: 'Vice President',
+    aliases: ['Hetal'],
   },
   {
     employeeCode: 'JFL1171',
@@ -190,8 +194,9 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     phone: '7799974141',
     branchLabel: 'Hyderabad Branch',
     branch: 'Hyderabad',
+    secondaryBranches: ['Chennai'],
     cadre: 'Branch Manager - Hyderabad and Chennai',
-    aliases: ['Chennai'],
+    aliases: ['Avinash Kaswan', 'Avinash'],
   },
   {
     employeeCode: 'JFL1172',
@@ -201,6 +206,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Bangalore Branch',
     branch: 'Bengaluru',
     cadre: 'General Manager',
+    aliases: ['Samuel Prabhu', 'Samuel'],
   },
   {
     employeeCode: 'JFL1131',
@@ -210,6 +216,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Bangalore Branch',
     branch: 'Bengaluru',
     cadre: 'General Manager',
+    aliases: ['Jayanthra Rao', 'Jayanthra', 'Jay'],
   },
   {
     employeeCode: 'JFL687',
@@ -219,6 +226,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Calicut Branch',
     branch: 'Calicut',
     cadre: 'Assistant General Manager',
+    aliases: ['Ranjith'],
   },
   {
     employeeCode: 'JFL596',
@@ -228,6 +236,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch',
     branch: 'Mumbai',
     cadre: 'Assistant General Manager',
+    aliases: ["Edward D'Souza", 'Edward'],
   },
   {
     employeeCode: 'JFL612',
@@ -237,6 +246,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch',
     branch: 'Mumbai',
     cadre: 'Assistant General Manager',
+    aliases: ['Narendra'],
   },
   {
     employeeCode: 'JFL367',
@@ -246,6 +256,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch',
     branch: 'Mumbai',
     cadre: 'Vice President',
+    aliases: ['Parag'],
   },
   {
     employeeCode: 'JFL188',
@@ -255,6 +266,7 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch - Perishables',
     branch: 'Mumbai - Perishables',
     cadre: 'Assistant General Manager',
+    aliases: ['Irfan Shaikh', 'Irfan'],
   },
   {
     employeeCode: 'JFL786',
@@ -264,34 +276,78 @@ export const JET_FREIGHT_REPORT_DIRECTORY: readonly ReportBranchDirectoryEntry[]
     branchLabel: 'Mumbai Branch',
     branch: 'Mumbai',
     cadre: 'Assistant General Manager',
+    aliases: ['Sweety Soni', 'Sweety'],
   },
   {
     name: 'Alexander',
     branchLabel: 'Brazil Region',
     branch: 'Brazil',
     cadre: 'Brazil Region Lead',
+    aliases: ['Alex'],
   },
 ];
 
+const LEGACY_REPORT_BRANCH_MAP: Record<string, string> = {
+  delhi: 'Delhi NCR',
+  'new delhi': 'Delhi NCR',
+  'new delhi branch': 'Delhi NCR',
+  'delhi branch': 'Delhi NCR',
+  'delhi ncr': 'Delhi NCR',
+  ncr: 'Delhi NCR',
+  ahmedabad: 'Ahmedabad',
+  'ahmedabad branch': 'Ahmedabad',
+  hyderabad: 'Hyderabad',
+  'hyderabad branch': 'Hyderabad',
+  chennai: 'Chennai',
+  'chennai branch': 'Chennai',
+  bangalore: 'Bengaluru',
+  'bangalore branch': 'Bengaluru',
+  bengaluru: 'Bengaluru',
+  'bengaluru branch': 'Bengaluru',
+  calicut: 'Calicut',
+  'calicut branch': 'Calicut',
+  kozhikode: 'Calicut',
+  mumbai: 'Mumbai',
+  'mumbai branch': 'Mumbai',
+  'mumbai - perishables': 'Mumbai - Perishables',
+  'mumbai branch - perishables': 'Mumbai - Perishables',
+  perishables: 'Mumbai - Perishables',
+  brazil: 'Brazil',
+  'brazil region': 'Brazil',
+  kolkata: 'Kolkata',
+  pune: 'Pune',
+};
+
+export function normalizeReportBranch(branch: string | null | undefined): string {
+  const clean = (branch || '').trim();
+  if (!clean) return '';
+  return LEGACY_REPORT_BRANCH_MAP[clean.toLowerCase()] || clean;
+}
+
+function findDirectoryEntry(val: string | null | undefined): ReportBranchDirectoryEntry | undefined {
+  const lower = (val || '').trim().toLowerCase();
+  if (!lower) return undefined;
+  return JET_FREIGHT_REPORT_DIRECTORY.find(
+    (entry) =>
+      entry.name.toLowerCase() === lower ||
+      (entry.email && entry.email.toLowerCase() === lower) ||
+      Boolean(entry.aliases?.some((alias) => alias.toLowerCase() === lower))
+  );
+}
+
 export function getAssigneesForReportBranch(branch: string | null | undefined): ReportBranchDirectoryEntry[] {
-  const clean = (branch || '').trim().toLowerCase();
-  if (!clean) return [];
+  const normalized = normalizeReportBranch(branch).toLowerCase();
+  if (!normalized) return [];
   return JET_FREIGHT_REPORT_DIRECTORY.filter(
     (entry) =>
-      entry.branch.toLowerCase() === clean ||
-      entry.branchLabel.toLowerCase() === clean ||
-      Boolean(entry.aliases?.some((alias) => alias.toLowerCase() === clean))
+      entry.branch.toLowerCase() === normalized ||
+      entry.branchLabel.toLowerCase() === normalized ||
+      Boolean(entry.secondaryBranches?.some((sec) => sec.toLowerCase() === normalized))
   );
 }
 
 export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
-  const clean = (assignee || '').trim().toLowerCase();
-  if (!clean) return null;
-  const match = JET_FREIGHT_REPORT_DIRECTORY.find(
-    (entry) =>
-      entry.name.toLowerCase() === clean ||
-      (entry.email && entry.email.toLowerCase() === clean)
-  );
+  const match = findDirectoryEntry(assignee);
   return match ? match.branch : null;
 }
 
@@ -303,17 +359,13 @@ export function resolveUniqueAssigneeForBranch(branch: string | null | undefined
 export function splitReportRecipient(val?: string | null): { select: string; custom: string } {
   const clean = (val || '').trim();
   if (!clean) return { select: '', custom: '' };
-  const lower = clean.toLowerCase();
-  const match = JET_FREIGHT_REPORT_DIRECTORY.find(
-    (entry) =>
-      entry.name.toLowerCase() === lower || (entry.email && entry.email.toLowerCase() === lower)
-  );
+  const match = findDirectoryEntry(clean);
   if (match) return { select: match.name, custom: '' };
   return { select: 'Other', custom: clean };
 }
 
 export function splitReportBranch(val?: string | null): { select: string; custom: string } {
-  const clean = (val || '').trim();
+  const clean = normalizeReportBranch(val);
   if (!clean) return { select: '', custom: '' };
   if (JET_FREIGHT_REPORT_BRANCHES.includes(clean) && clean !== 'Other') {
     return { select: clean, custom: '' };
