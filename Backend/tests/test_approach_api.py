@@ -2174,6 +2174,8 @@ def test_akash_brazil_logs_replace_alexander_with_only_brazil(monkeypatch):
             [
                 ("ab-1", "datamyne", "dm-bra-00292", "ALTHAIA INDUSTRIA FARMACEUTICA", "Sent report", "Report Sent", "", "Alexander", "Brazil Region", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:00:00+00:00"),
                 ("ab-2", "datamyne", "dm-bra-00292", "ALTHAIA INDUSTRIA FARMACEUTICA", "Sent report", "Report Sent", "", "Maira Carrara", "Brazil Region", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:05:00+00:00"),
+                ("ab-3", "datamyne", "dm-bra-00006", "JSW STEEL LIMITED", "Sent report", "Report Sent", "", "Brazil sales rep.", "Mumbai", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:10:00+00:00"),
+                ("ab-4", "custom", "cust-bra-1", "BRAZIL CLIENT CO", "Sent report", "Report Sent", "", "Brazil Sales Representative", "", "Akash Dhara", "akash.dhara@jfll.com", "2026-12-28T10:15:00+00:00"),
             ],
         )
         conn.executemany(
@@ -2186,12 +2188,13 @@ def test_akash_brazil_logs_replace_alexander_with_only_brazil(monkeypatch):
             """,
             [
                 ("tab-1", "ALTHAIA INDUSTRIA FARMACEUTICA", "Brazil", "Mumbai", "Akash Dhara", "akash.dhara@jfll.com", "Report Sent", "Air Freight", "Freehand", "datamyne", "dm-bra-00292", "Alexander", "Brazil Region", "2026-12-28T10:00:00+00:00", "2026-12-28T10:00:00+00:00", False),
+                ("tab-2", "BRAZIL CLIENT CO", None, "Mumbai", "Akash Dhara", "akash.dhara@jfll.com", "Report Sent", "Air Freight", "Freehand", "custom", "cust-bra-1", "Brazil Sales Rep (Alexander)", "Mumbai Branch", "2026-12-28T10:15:00+00:00", "2026-12-28T10:15:00+00:00", False),
             ],
         )
         conn.commit()
 
         updated = backfill_branch_from_assignee_and_logs(db_path=None)
-        assert updated == 3
+        assert updated == 6
         assert backfill_branch_from_assignee_and_logs(db_path=None) == 0
 
         logs = {
@@ -2200,11 +2203,15 @@ def test_akash_brazil_logs_replace_alexander_with_only_brazil(monkeypatch):
         }
         assert logs["ab-1"] == {"id": "ab-1", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
         assert logs["ab-2"] == {"id": "ab-2", "report_sent_to": "Maira Carrara", "report_sent_branch": "Brazil"}
+        assert logs["ab-3"] == {"id": "ab-3", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert logs["ab-4"] == {"id": "ab-4", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
 
-        item = dict(
-            conn.execute("SELECT branch, report_sent_to, report_sent_branch FROM lead_tracker_items WHERE id = 'tab-1'").fetchone()
-        )
-        assert item == {"branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        items = {
+            r["id"]: dict(r)
+            for r in conn.execute("SELECT id, branch, report_sent_to, report_sent_branch FROM lead_tracker_items").fetchall()
+        }
+        assert items["tab-1"] == {"id": "tab-1", "branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
+        assert items["tab-2"] == {"id": "tab-2", "branch": "Mumbai Branch", "report_sent_to": "Brazil", "report_sent_branch": "Brazil"}
     finally:
         conn.close()
 

@@ -370,7 +370,28 @@ const ALEXANDER_TO_BRAZIL_KEYS = new Set([
   'alexander@jfll.com',
   'alex',
   'brazil sales rep',
+  'brazil sales representative',
+  'brazil rep',
+  'brazil region lead',
+  'brazil sales lead',
 ]);
+
+export function isBrazilRepLabel(val: string | null | undefined): boolean {
+  const clean = (val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9@.\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return false;
+  if (ALEXANDER_TO_BRAZIL_KEYS.has(clean)) return true;
+  if (/\balexander\b/.test(clean)) return true;
+  const words = clean.split(' ');
+  return (
+    clean.includes('brazil') &&
+    words.some((w) => ['rep', 'representative', 'sales', 'lead', 'region'].includes(w))
+  );
+}
 
 export function isPerishableCommodity(category: string | null | undefined): boolean {
   return (category || '').trim().toLowerCase().includes('perish');
@@ -378,7 +399,7 @@ export function isPerishableCommodity(category: string | null | undefined): bool
 
 export function resolveReportBranchForAssignee(assignee: string | null | undefined): string | null {
   const lower = (assignee || '').trim().toLowerCase();
-  if (lower && ALEXANDER_TO_BRAZIL_KEYS.has(lower)) {
+  if (isBrazilRepLabel(assignee)) {
     return 'Brazil';
   }
   if (lower && REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {
@@ -426,7 +447,7 @@ export function splitReportRecipient(
   const clean = (val || '').trim();
   if (!clean) return { select: '', custom: '' };
   const lower = clean.toLowerCase();
-  if (ALEXANDER_TO_BRAZIL_KEYS.has(lower)) {
+  if (isBrazilRepLabel(clean)) {
     return { select: 'Brazil', custom: '' };
   }
   if (REDIRECTED_MUMBAI_RECIPIENT_KEYS.has(lower)) {

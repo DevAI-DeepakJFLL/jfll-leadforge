@@ -72,6 +72,7 @@ def _normalize_lead_dict(row: Any, activities: list[dict[str, Any]] | None = Non
         d[field] = _serialize_temporal(d.get(field))
     d["is_archived"] = bool(d.get("is_archived", 0))
     d["history"] = activities or []
+    dm_country: str | None = None
     if not d.get("commodity_category"):
         et = str(d.get("linked_entity_type") or "").strip().lower()
         eid = str(d.get("linked_entity_id") or "").strip().lower()
@@ -79,6 +80,21 @@ def _normalize_lead_dict(row: Any, activities: list[dict[str, Any]] | None = Non
             dm_meta = resolve_entity_datamyne_meta(et, eid, d.get("company_name"))
             if dm_meta.get("category"):
                 d["commodity_category"] = dm_meta["category"]
+            if dm_meta.get("country"):
+                dm_country = dm_meta["country"]
+    if d.get("report_sent_to") or d.get("report_sent_branch"):
+        from src.api.lead_tracker_seeder import resolve_report_sent_routing
+
+        norm_to, norm_br = resolve_report_sent_routing(
+            d.get("report_sent_to"),
+            d.get("report_sent_branch"),
+            commodity_category=d.get("commodity_category"),
+            entity_country=d.get("country") or dm_country,
+            logged_by_name=d.get("assigned_to"),
+            logged_by_email=d.get("assigned_to_email"),
+        )
+        d["report_sent_to"] = norm_to
+        d["report_sent_branch"] = norm_br
     return d
 
 

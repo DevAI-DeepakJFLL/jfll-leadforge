@@ -651,9 +651,25 @@ def _build_dsql_entity_history(
         if comp_val:
             latest_company = comp_val
 
+        logged_name = r.get("logged_by") or "Sales Coordinator"
         logged_email = (r.get("logged_by_email") or "sales@jfll.com").strip()
         user_key = logged_email.lower()
         user_prev_status = prev_by_user.get(user_key, SalesStatus.NOT_CONTACTED)
+        raw_sent_to = (r.get("report_sent_to") or "").strip() or None
+        raw_sent_branch = (r.get("report_sent_branch") or "").strip() or None
+        if raw_sent_to or raw_sent_branch:
+            from src.api.lead_tracker_db import resolve_entity_datamyne_meta
+            from src.api.lead_tracker_seeder import resolve_report_sent_routing
+
+            dm_meta = resolve_entity_datamyne_meta(entity_type, entity_id, comp_val or latest_company)
+            raw_sent_to, raw_sent_branch = resolve_report_sent_routing(
+                raw_sent_to,
+                raw_sent_branch,
+                commodity_category=dm_meta.get("category"),
+                entity_country=dm_meta.get("country"),
+                logged_by_name=logged_name,
+                logged_by_email=logged_email,
+            )
 
         dsql_logs.append(
             ApproachLogEntry(
@@ -662,9 +678,9 @@ def _build_dsql_entity_history(
                 previous_status=user_prev_status,
                 status=st_enum,
                 note=note_val,
-                report_sent_to=(r.get("report_sent_to") or "").strip() or None,
-                report_sent_branch=(r.get("report_sent_branch") or "").strip() or None,
-                salesperson_name=r.get("logged_by") or "Sales Coordinator",
+                report_sent_to=raw_sent_to,
+                report_sent_branch=raw_sent_branch,
+                salesperson_name=logged_name,
                 salesperson_email=r.get("logged_by_email") or "sales@jfll.com",
                 created_at=created_str,
             )
@@ -1508,6 +1524,7 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             WHERE COALESCE(TRIM(report_sent_to), '') != ''
                OR COALESCE(TRIM(report_sent_branch), '') != ''
                OR LOWER(TRIM(COALESCE(logged_by_email, ''))) = 'akash.dhara@jfll.com'
+               OR LOWER(TRIM(COALESCE(logged_by, ''))) LIKE '%akash%'
             """,
             fetch_all=True,
         ) or []
@@ -1530,7 +1547,7 @@ def backfill_branch_from_assignee_and_logs(db_path: Path | str | None = None) ->
             SELECT id, company_name, country, linked_entity_type, linked_entity_id,
                    branch, assigned_to, assigned_to_email, report_sent_to, report_sent_branch
             FROM lead_tracker_items
-            WHERE is_archived = {bool_literal(False, use_dsql=True)}
+            WHERE COALESCE(is_archived, {bool_literal(False, use_dsql=True)}) = {bool_literal(False, use_dsql=True)}
             """,
             fetch_all=True,
         ) or []

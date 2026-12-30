@@ -175,8 +175,30 @@ FORMER_REPORT_ASSIGNEE_KEYS: frozenset[str] = frozenset(
 )
 
 ALEXANDER_TO_BRAZIL_KEYS: frozenset[str] = frozenset(
-    {"alexander", "alexander@jfll.com", "alex", "brazil sales rep"}
+    {
+        "alexander",
+        "alexander@jfll.com",
+        "alex",
+        "brazil sales rep",
+        "brazil sales representative",
+        "brazil rep",
+        "brazil region lead",
+        "brazil sales lead",
+    }
 )
+
+
+def is_brazil_rep_label(val: str | None) -> bool:
+    """Return True for legacy Alexander / 'Brazil sales rep' / 'Brazil rep' label variants."""
+    clean = re.sub(r"[^a-z0-9@.\s]+", " ", (val or "").strip().lower())
+    clean = " ".join(clean.split())
+    if not clean:
+        return False
+    if clean in ALEXANDER_TO_BRAZIL_KEYS:
+        return True
+    if re.search(r"\balexander\b", clean):
+        return True
+    return "brazil" in clean and any(tok in clean.split() for tok in ("rep", "representative", "sales", "lead", "region"))
 
 AKASH_USER_KEYS: frozenset[str] = frozenset(
     {"akash", "akash dhara", "akash.dhara@jfll.com"}
@@ -252,7 +274,7 @@ def resolve_report_assignee_canonical(
     clean = (assignee or "").strip().lower()
     if not clean:
         return None
-    if clean in ALEXANDER_TO_BRAZIL_KEYS:
+    if is_brazil_rep_label(clean):
         return ("Brazil", "Brazil")
     if clean in FORMER_REPORT_ASSIGNEE_KEYS or clean in MUMBAI_COORDINATOR_RECIPIENT_KEYS:
         if is_perishable_commodity(commodity_category):
@@ -316,15 +338,16 @@ def resolve_report_sent_routing(
     perish = is_perishable_commodity(commodity_category)
 
     low_to = (clean_to or "").lower()
+    is_bra_label = is_brazil_rep_label(clean_to)
     is_brazil_record_by_akash = is_akash_user(logged_by_name, logged_by_email) and (
         norm_br == "Brazil"
-        or low_to in ALEXANDER_TO_BRAZIL_KEYS
+        or is_bra_label
         or (entity_country or "").strip().lower() == "brazil"
     )
     if is_brazil_record_by_akash:
         is_internal_or_blank = (
             not clean_to
-            or low_to in ALEXANDER_TO_BRAZIL_KEYS
+            or is_bra_label
             or low_to in FORMER_REPORT_ASSIGNEE_KEYS
             or low_to in MUMBAI_COORDINATOR_RECIPIENT_KEYS
             or low_to in REPORT_ASSIGNEE_CANONICAL_BY_KEY

@@ -1597,6 +1597,8 @@ describe('Lead Status Tracker (Phase 2) Component Suite', () => {
       expect(splitReportRecipient('Snehal Birje')).toEqual({ select: 'Edward Dsouza', custom: '' });
       expect(splitReportRecipient('Edward', 'Perishables')).toEqual({ select: 'Irfan Buran Shaikh', custom: '' });
       expect(splitReportRecipient('Alexander')).toEqual({ select: 'Brazil', custom: '' });
+      expect(splitReportRecipient('Brazil sales rep')).toEqual({ select: 'Brazil', custom: '' });
+      expect(splitReportRecipient('Brazil Sales Representative')).toEqual({ select: 'Brazil', custom: '' });
       expect(splitReportRecipient('Maira Carrara')).toEqual({ select: 'Other', custom: 'Maira Carrara' });
       expect(splitReportBranch('Delhi')).toEqual({ select: 'New Delhi Branch', custom: '' });
       expect(splitReportBranch('Bangalore')).toEqual({ select: 'Bangalore Branch', custom: '' });
